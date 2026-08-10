@@ -2,47 +2,20 @@ import { formatInTimeZone } from "date-fns-tz";
 import { decrypt } from "@/lib/crypto/envelope";
 import { prisma } from "@/lib/db";
 import { fetchSummaryData } from "./client";
+import { calendarDateToUtcMidnight, shiftCalendarDate } from "./date-ranges";
 import { TripleWhaleRequestGate } from "./request-gate";
-import { currentTripleWhaleHour, DEFAULT_TRIPLE_WHALE_TIMEZONE } from "./timezone";
+import { DEFAULT_TRIPLE_WHALE_TIMEZONE, TRIPLE_WHALE_FULL_DAY_HOUR } from "./timezone";
 import type { TWDailyRecord } from "./types";
 
-export async function syncStoreRange(input: {
-  credentialId: string;
-  from: string;
-  to: string;
-}): Promise<void> {
-  const credential = await prisma.tripleWhaleCredential.findUnique({
-    where: { id: input.credentialId },
-    include: { tenant: true },
-  });
-  if (!credential) throw new Error(`No Triple Whale credential for ID ${input.credentialId}`);
-
-  const timezone = credential.tenant.twTimezone ?? DEFAULT_TRIPLE_WHALE_TIMEZONE;
-  const requestGate = new TripleWhaleRequestGate();
-  let records: TWDailyRecord[];
-  try {
-    records = await fetchSummaryData({
-      apiKey: decrypt(credential.apiKeyEncrypted),
-      shopDomain: credential.shopDomain,
-      startDate: input.from,
-      endDate: input.to,
-      todayHour: currentTripleWhaleHour(timezone),
-      requestGate,
-    });
-  } finally {
-    requestGate.close();
-  }
-
+async function upsertDailyRecords(credentialId: string, records: TWDailyRecord[]): Promise<void> {
   for (const record of records) {
     if (!record.date) continue;
-    // The Prisma column is PostgreSQL DATE; keep the upstream calendar date
-    // independent from the tenant timezone used for request boundaries.
-    const date = new Date(`${record.date}T00:00:00.000Z`);
+    const date = calendarDateToUtcMidnight(record.date);
 
     await prisma.tripleWhaleDailyStat.upsert({
-      where: { credentialId_date: { credentialId: input.credentialId, date } },
+      where: { credentialId_date: { credentialId, date } },
       create: {
-        credentialId: input.credentialId,
+        credentialId,
         date,
         orderRevenue: record.orderRevenue,
         netProfit: record.netProfit,
@@ -67,6 +40,63 @@ export async function syncStoreRange(input: {
         syncedAt: new Date(),
       },
     });
+  }
+}
+
+export async function syncStoreRange(input: {
+  credentialId: string;
+  from: string;
+  to: string;
+}): Promise<void> {
+  const credential = await prisma.tripleWhaleCredential.findUnique({
+    where: { id: input.credentialId },
+    include: { tenant: true },
+  });
+  if (!credential) throw new Error(`No Triple Whale credential for ID ${input.credentialId}`);
+
+  const timezone = credential.tenant.twTimezone ?? DEFAULT_TRIPLE_WHALE_TIMEZONE;
+  const today = formatInTimeZone(new Date(), timezone, "yyyy-MM-dd");
+  const yesterday = shiftCalendarDate(today, -1);
+  const requests: Array<{
+    startDate: string;
+    endDate: string;
+    localDate?: string;
+  }> = [];
+
+  // Completed days retain the provider's calendar dates. Triple Whale's
+  // current-day endpoint uses the next calendar date, so that day is fetched
+  // separately and remapped to the tenant-local reporting date below.
+  if (input.from <= yesterday) {
+    requests.push({
+      startDate: input.from,
+      endDate: input.to < yesterday ? input.to : yesterday,
+    });
+  }
+  if (input.from <= today && input.to >= today) {
+    const apiDate = shiftCalendarDate(today, 1);
+    requests.push({ startDate: apiDate, endDate: apiDate, localDate: today });
+  }
+
+  const requestGate = new TripleWhaleRequestGate();
+  try {
+    for (const request of requests) {
+      const records = await fetchSummaryData({
+        apiKey: decrypt(credential.apiKeyEncrypted),
+        shopDomain: credential.shopDomain,
+        startDate: request.startDate,
+        endDate: request.endDate,
+        todayHour: TRIPLE_WHALE_FULL_DAY_HOUR,
+        requestGate,
+      });
+      let recordsForDatabase = records;
+      if (request.localDate) {
+        const localDate = request.localDate;
+        recordsForDatabase = records.map((record) => ({ ...record, date: localDate }));
+      }
+      await upsertDailyRecords(input.credentialId, recordsForDatabase);
+    }
+  } finally {
+    requestGate.close();
   }
 }
 

@@ -5,6 +5,9 @@ export const FIXED_GMT_MINUS_7 = "Etc/GMT+7" as const;
 
 export const DEFAULT_TRIPLE_WHALE_TIMEZONE = FIXED_GMT_MINUS_7;
 
+/** Triple Whale accepts 1-25; 25 requests the complete current-day window. */
+export const TRIPLE_WHALE_FULL_DAY_HOUR = 25;
+
 export const TRIPLE_WHALE_TIMEZONE_OPTIONS = [
   { value: FIXED_GMT_MINUS_7, label: "UTC-07:00 (GMT-7 fixed)" },
   { value: "America/Los_Angeles", label: "America/Los_Angeles (PT)" },

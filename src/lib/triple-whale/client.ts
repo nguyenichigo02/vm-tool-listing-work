@@ -3,7 +3,7 @@ import {
   type TripleWhaleRateLimitMetadata,
   type TripleWhaleRequestGate,
 } from "./request-gate";
-import { currentTripleWhaleHour, DEFAULT_TRIPLE_WHALE_TIMEZONE } from "./timezone";
+import { TRIPLE_WHALE_FULL_DAY_HOUR } from "./timezone";
 import type { TWDailyRecord, TWMetric, TWSummaryResponse } from "./types";
 
 const TW_API_BASE = "https://api.triplewhale.com/api/v2";
@@ -29,9 +29,21 @@ function eachDay(startDate: string, endDate: string): string[] {
   return days;
 }
 
-function chartValue(metric: TWMetric | undefined, index: number): number {
-  const point = Array.isArray(metric?.charts?.current) ? metric.charts.current[index] : undefined;
-  if (point && typeof point === "object" && "y" in point) return toNumber(point.y);
+function chartPointValue(point: unknown): number | null {
+  if (point && typeof point === "object" && "y" in point) {
+    return toNumber(point.y);
+  }
+  return null;
+}
+
+function chartValue(metric: TWMetric | undefined, index: number, dayCount: number): number {
+  const chart = Array.isArray(metric?.charts?.current) ? metric.charts.current : [];
+  if (dayCount === 1 && chart.length > 1) {
+    const points = chart.map(chartPointValue).filter((value): value is number => value !== null);
+    if (points.length > 0) return points.reduce((total, value) => total + value, 0);
+  }
+  const point = chartPointValue(chart[index]);
+  if (point !== null) return point;
   return index === 0 ? toNumber(metric?.values?.current) : 0;
 }
 
@@ -47,17 +59,25 @@ function metricsToRecords(
       [metric.id, metric],
     ]),
   );
-  return eachDay(startDate, endDate).map((date, index) => {
-    const orderRevenue = chartValue(byMetric.totalSales ?? byMetric.sales, index);
-    const netProfit = chartValue(byMetric.totalNetProfit, index);
-    const orders = Math.round(chartValue(byMetric.totalOrders ?? byMetric.orders, index));
+  const days = eachDay(startDate, endDate);
+  return days.map((date, index) => {
+    const orderRevenue = chartValue(byMetric.totalSales ?? byMetric.sales, index, days.length);
+    const netProfit = chartValue(byMetric.totalNetProfit, index, days.length);
+    const orders = Math.round(
+      chartValue(byMetric.totalOrders ?? byMetric.orders, index, days.length),
+    );
     const paymentGateways = chartValue(
       byMetric.totalPaymentGatewayCosts ?? byMetric.paymentGateways,
       index,
+      days.length,
     );
-    const shipping = chartValue(byMetric.totalShippingCosts ?? byMetric.shipping, index);
-    const blendedAdSpend = chartValue(byMetric.blendedAds ?? byMetric.adsSpend, index);
-    const cogs = chartValue(byMetric.totalProductCosts ?? byMetric.cogs, index);
+    const shipping = chartValue(
+      byMetric.totalShippingCosts ?? byMetric.shipping,
+      index,
+      days.length,
+    );
+    const blendedAdSpend = chartValue(byMetric.blendedAds ?? byMetric.adsSpend, index, days.length);
+    const cogs = chartValue(byMetric.totalProductCosts ?? byMetric.cogs, index, days.length);
     const totalCost = paymentGateways + shipping + blendedAdSpend + cogs;
 
     return {
@@ -121,8 +141,7 @@ export async function fetchSummaryData(opts: {
         start: opts.startDate,
         end: opts.endDate,
       },
-      todayHour:
-        opts.todayHour ?? currentTripleWhaleHour(opts.timezone ?? DEFAULT_TRIPLE_WHALE_TIMEZONE),
+      todayHour: opts.todayHour ?? TRIPLE_WHALE_FULL_DAY_HOUR,
     }),
   });
   const rateLimit = parseTripleWhaleRateLimitHeaders(res.headers);

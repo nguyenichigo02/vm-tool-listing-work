@@ -30,7 +30,7 @@ function formatDate(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
-function shiftDays(date: string, days: number): string {
+export function shiftCalendarDate(date: string, days: number): string {
   const shifted = parseDate(date);
   shifted.setUTCDate(shifted.getUTCDate() + days);
   return formatDate(shifted);
@@ -65,11 +65,11 @@ export function comparisonRange(range: DateRange, mode: ComparisonMode): DateRan
   assertOrdered(range);
   if (mode === "none") return null;
   if (mode === "previous_period") {
-    const to = shiftDays(range.from, -1);
-    return { from: shiftDays(to, -(inclusiveDayCount(range) - 1)), to };
+    const to = shiftCalendarDate(range.from, -1);
+    return { from: shiftCalendarDate(to, -(inclusiveDayCount(range) - 1)), to };
   }
   if (mode === "previous_week") {
-    return { from: shiftDays(range.from, -7), to: shiftDays(range.to, -7) };
+    return { from: shiftCalendarDate(range.from, -7), to: shiftCalendarDate(range.to, -7) };
   }
   const months = mode === "previous_month" ? -1 : mode === "previous_quarter" ? -3 : -12;
   return { from: shiftMonths(range.from, months), to: shiftMonths(range.to, months) };
@@ -79,12 +79,12 @@ export function presetRange(preset: DatePreset, timezone: string, now = new Date
   const today = formatInTimeZone(now, timezone, "yyyy-MM-dd");
   if (preset === "today") return { from: today, to: today };
   if (preset === "yesterday") {
-    const yesterday = shiftDays(today, -1);
+    const yesterday = shiftCalendarDate(today, -1);
     return { from: yesterday, to: yesterday };
   }
   if (preset === "this_month") return { from: `${today.slice(0, 7)}-01`, to: today };
   const days = Number.parseInt(preset, 10);
-  return { from: shiftDays(today, -(days - 1)), to: today };
+  return { from: shiftCalendarDate(today, -(days - 1)), to: today };
 }
 
 /** Convert a calendar date to the UTC midnight representation used by PostgreSQL DATE. */

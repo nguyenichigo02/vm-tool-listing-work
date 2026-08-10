@@ -32,6 +32,129 @@ describe("Triple Whale summary client", () => {
     });
   });
 
+  it("uses the full-day todayHour when none is provided", async () => {
+    const requests: RequestInit[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      requests.push(init);
+      return new Response(JSON.stringify({ metrics: [] }), { status: 200 });
+    });
+
+    await fetchSummaryData({
+      apiKey: "secret",
+      shopDomain: "a.myshopify.com",
+      startDate: "2026-07-01",
+      endDate: "2026-07-01",
+    });
+
+    expect(JSON.parse(String(requests[0]?.body))).toMatchObject({ todayHour: 25 });
+  });
+
+  it("aggregates hourly chart points for a one-day response", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            metrics: [
+              {
+                id: "totalSales",
+                title: "Total sales",
+                metricId: "totalSales",
+                services: [],
+                type: "currency",
+                delta: 0,
+                values: { current: 999, previous: 0 },
+                charts: { current: [{ y: 10 }, { y: 20 }, { y: 7 }], previous: [] },
+              },
+              {
+                id: "totalNetProfit",
+                title: "Net profit",
+                metricId: "totalNetProfit",
+                services: [],
+                type: "currency",
+                delta: 0,
+                values: { current: 999, previous: 0 },
+                charts: { current: [{ y: 4 }, { y: 6 }, { y: 2 }], previous: [] },
+              },
+              {
+                id: "totalOrders",
+                title: "Orders",
+                metricId: "totalOrders",
+                services: [],
+                type: "number",
+                delta: 0,
+                values: { current: 999, previous: 0 },
+                charts: { current: [{ y: 1 }, { y: 2 }, { y: 1 }], previous: [] },
+              },
+              {
+                id: "totalPaymentGatewayCosts",
+                title: "Payment gateways",
+                metricId: "totalPaymentGatewayCosts",
+                services: [],
+                type: "currency",
+                delta: 0,
+                values: { current: 999, previous: 0 },
+                charts: { current: [{ y: 1 }], previous: [] },
+              },
+              {
+                id: "totalShippingCosts",
+                title: "Shipping",
+                metricId: "totalShippingCosts",
+                services: [],
+                type: "currency",
+                delta: 0,
+                values: { current: 999, previous: 0 },
+                charts: { current: [{ y: 2 }], previous: [] },
+              },
+              {
+                id: "blendedAds",
+                title: "Ads",
+                metricId: "blendedAds",
+                services: [],
+                type: "currency",
+                delta: 0,
+                values: { current: 999, previous: 0 },
+                charts: { current: [{ y: 3 }], previous: [] },
+              },
+              {
+                id: "totalProductCosts",
+                title: "COGS",
+                metricId: "totalProductCosts",
+                services: [],
+                type: "currency",
+                delta: 0,
+                values: { current: 999, previous: 0 },
+                charts: { current: [{ y: 4 }], previous: [] },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+
+    await expect(
+      fetchSummaryData({
+        apiKey: "secret",
+        shopDomain: "a.myshopify.com",
+        startDate: "2026-08-11",
+        endDate: "2026-08-11",
+      }),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        date: "2026-08-11",
+        orderRevenue: 37,
+        netProfit: 12,
+        netMargin: 12 / 37,
+        orders: 4,
+        paymentGateways: 1,
+        shipping: 2,
+        blendedAdSpend: 3,
+        cogs: 4,
+        totalCost: 10,
+      }),
+    ]);
+  });
+
   it("preserves Retry-After and quota headers on a 429", async () => {
     vi.stubGlobal(
       "fetch",
