@@ -2,7 +2,7 @@
 
 ## Canonical flow
 
-`pod-observation/v1` records are append-only capture events. The extension aggregates them and exports one `pod-keyword-signal/v1` line per normalized keyword. The skill produces `pod-idea-card/v1`.
+`pod-observation/v1` records are append-only capture events. The default extension export is one NDJSON file: one `pod-run-header/v2` line followed by `pod-keyword-signal/v2` lines. The skill also accepts legacy headerless `pod-keyword-signal/v1` JSONL and produces `pod-idea-card/v1`.
 
 CSV is a human-readable summary and is not a canonical skill input.
 
@@ -31,15 +31,21 @@ CSV is a human-readable summary and is not a canonical skill input.
 - Missing metrics are `null` or absent. They are never fabricated as zero.
 - Weekly demand uses the best rank inside that week, not the lifetime best rank.
 
+## Run header v2
+
+The first line records run ID, extension version, US/en-US/USD target, start/end
+timestamps, run status, warning counts, and every source status. `blocked`,
+`login-required`, `rate-limited`, `unsupported-region`, and `parser-error` are
+data-quality states; they are never converted to empty or success.
+
 ## Keyword signal
 
-Each `pod-keyword-signal/v1` includes:
+Each v2 signal includes:
 
 - stable keyword ID, aliases, first/last seen;
 - source and observation counts;
-- independent weekly snapshots;
-- platform-specific signal envelopes;
-- compact provenance entries;
+- compact observation evidence with canonical source, evidence class, query,
+  URL, capture time, locale, geo confidence, metrics, raw labels, and warnings;
 - completeness and warning metadata.
 
 ## Idea status
@@ -56,7 +62,8 @@ Do not export cookies, access tokens, authorization headers, account identifiers
 
 ## Schema migration
 
-Readers fail closed on unknown schema versions. A v2 migration must:
+Readers fail closed on unknown or mixed schema versions. A v2 file contains the
+header first and signals afterward; a v1 file is headerless. A migration must:
 
 1. preserve original inputs;
 2. map fields explicitly;

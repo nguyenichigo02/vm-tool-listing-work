@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import AclClient from "./AclClient";
 
-export const metadata = { title: "Permissions — MockupAI" };
+export const metadata = { title: "Permissions — VMG Tool Listing" };
 
 export default async function AclPage() {
   const session = await validateSession();

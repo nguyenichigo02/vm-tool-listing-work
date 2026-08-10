@@ -6,7 +6,7 @@ import { DEFAULT_TRIPLE_WHALE_TIMEZONE } from "@/lib/triple-whale/timezone";
 import DashboardClient from "./DashboardClient";
 
 export const metadata = {
-  title: "Dashboard — MockupAI",
+  title: "Dashboard — VMG Tool Listing",
   description: "Tổng quan hoạt động kinh doanh POD",
 };
 

@@ -5,7 +5,7 @@ import { listStores } from "@/lib/stores/store-service";
 import StoresClient from "./StoresClient";
 
 export const metadata = {
-  title: "Stores — MockupAI",
+  title: "Stores — VMG Tool Listing",
   description: "Quản lý kết nối Shopify + Printify",
 };
 

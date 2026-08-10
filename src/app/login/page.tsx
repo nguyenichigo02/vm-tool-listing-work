@@ -54,7 +54,7 @@ export default function LoginPage() {
             <Sparkles size={20} style={{ color: "var(--color-wise-dark-green)" }} />
           </div>
           <h1 className="text-sub-heading" style={{ color: "var(--text-primary)" }}>
-            MockupAI
+            VMG Tool Listing
           </h1>
         </div>
 

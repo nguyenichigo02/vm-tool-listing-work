@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import MockupUploadClient from "./MockupUploadClient";
 
 export const metadata = {
-  title: "Upload Mockups - MockupAI",
+  title: "Upload Mockups - VMG Tool Listing",
 };
 
 export default async function MockupUploadPage({

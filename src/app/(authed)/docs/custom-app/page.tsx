@@ -15,7 +15,7 @@ export default function CustomAppGuidePage() {
 
       <h1 className="page-title">Hướng dẫn tạo Shopify App</h1>
       <p className="page-subtitle" style={{ marginBottom: 32 }}>
-        Bạn không cần tạo app thủ công. MockupAI sử dụng OAuth — chỉ cần nhập domain và authorize.
+        Bạn không cần tạo app thủ công. VMG Tool Listing sử dụng OAuth — chỉ cần nhập domain và authorize.
       </p>
 
       <div className="card" style={{ padding: 32 }}>
@@ -33,7 +33,7 @@ export default function CustomAppGuidePage() {
           <li>Nhập Shopify domain (VD: <code>mystore</code>)</li>
           <li>Click &quot;Kết nối với Shopify&quot;</li>
           <li>Trên Shopify, click &quot;Install app&quot; để authorize</li>
-          <li>Tự động quay về MockupAI — store đã kết nối!</li>
+          <li>Tự động quay về VMG Tool Listing — store đã kết nối!</li>
         </ol>
 
         <div

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import MailboxesClient from "./MailboxesClient";
 
 export const metadata = {
-  title: "Mailboxes — MockupAI",
+  title: "Mailboxes — VMG Tool Listing",
   description: "Quản lý email từ nhiều mailbox trong một giao diện",
 };
 

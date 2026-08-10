@@ -29,6 +29,7 @@ model Tenant {
   responseMetrics     MailboxResponseMetric[]
   aiHubWorkspaces     AiHubWorkspace[]
   colorGroupOverrides ColorGroupOverride[]
+  salesTargets        SalesTarget[]
 
   @@map("tenants")
 }
@@ -264,6 +265,7 @@ model Store {
   mockupLibraryItems MockupLibraryItem[]
   mailboxes          Mailbox[]
   responseMetrics    MailboxResponseMetric[]
+  salesTargets       SalesTarget[]
 
   @@unique([tenantId, shopifyDomain])
   @@unique([tenantId, inkhubShopId])
@@ -276,6 +278,41 @@ enum StoreStatus {
   ACTIVE
   TOKEN_EXPIRED
   ERROR
+}
+
+enum SalesTargetScope {
+  WORKSPACE
+  STORE
+}
+
+enum SalesTargetPeriodType {
+  MONTH
+  QUARTER
+}
+
+model SalesTarget {
+  id            String                @id @default(cuid())
+  tenantId      String                @map("tenant_id")
+  scope         SalesTargetScope
+  scopeKey      String                @map("scope_key")
+  storeId       String?               @map("store_id")
+  periodType    SalesTargetPeriodType @map("period_type")
+  periodStart   DateTime              @map("period_start") @db.Date
+  periodEnd     DateTime              @map("period_end") @db.Date
+  currencyCode  String                @map("currency_code")
+  targetAmount  Decimal               @map("target_amount") @db.Decimal(14, 2)
+  createdBy     String?               @map("created_by")
+  updatedBy     String?               @map("updated_by")
+  createdAt     DateTime              @default(now()) @map("created_at")
+  updatedAt     DateTime              @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store  Store? @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, scopeKey, periodType, periodStart])
+  @@index([tenantId, periodType, periodStart])
+  @@index([storeId, periodType, periodStart])
+  @@map("sales_targets")
 }
 
 model StoreCredentials {

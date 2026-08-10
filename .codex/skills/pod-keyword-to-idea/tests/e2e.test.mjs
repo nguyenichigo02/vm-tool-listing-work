@@ -22,7 +22,10 @@ test('JSONL to seven run artifacts preserves risks, evidence, and declining hist
   assert.equal(nurse.platformSignals.etsyMarketplace.competition.isLowerBound, true);
 
   const clusters = clusterKeywords(normalized.records);
-  const generated = generateIdeas(clusters, { generatedAt: '2026-07-31T04:00:00.000Z' });
+  const generated = generateIdeas(clusters, {
+    generatedAt: '2026-07-31T04:00:00.000Z',
+    signalById: new Map(normalized.records.map((record) => [record.keywordId, record])),
+  });
   const evaluated = evaluateIdeas(generated);
   assert.ok(evaluated.some((idea) => idea.status === 'research-qualified'));
   assert.ok(evaluated.some((idea) =>

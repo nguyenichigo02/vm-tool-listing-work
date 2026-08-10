@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import UploadDesignClient from "./UploadDesignClient";
 
 export const metadata = {
-  title: "Upload Designs - MockupAI",
+  title: "Upload Designs - VMG Tool Listing",
 };
 
 export default async function UploadDesignPage({

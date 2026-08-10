@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import ListingsClient from "./ListingsClient";
 
 export const metadata = {
-  title: "Listings — MockupAI",
+  title: "Listings — VMG Tool Listing",
   description: "Quản lý sản phẩm đã publish",
 };
 

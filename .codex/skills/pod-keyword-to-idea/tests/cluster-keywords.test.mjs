@@ -54,3 +54,30 @@ test('clustering is deterministic regardless of input order', () => {
   ];
   assert.deepEqual(clusterKeywords(inputs), clusterKeywords([...inputs].reverse()));
 });
+
+test('filters irrelevant intent and quarantines named IP before grouping', () => {
+  const clusters = clusterKeywords([
+    signal('kw_safe', 'nurse shirt'),
+    signal('kw_salary', 'nurse salary'),
+    signal('kw_jobs', 'nurse jobs near me'),
+    signal('kw_barbie', 'nurse barbie shirt'),
+    signal('kw_pokemon', 'nurse joy pokemon'),
+  ]);
+  const clusterOf = (keyword) => clusters.find((cluster) => cluster.memberKeywords.includes(keyword));
+
+  assert.ok(clusterOf('nurse shirt'));
+  assert.equal(clusterOf('nurse salary'), undefined);
+  assert.equal(clusterOf('nurse jobs near me'), undefined);
+  assert.equal(clusterOf('nurse barbie shirt').quarantined, true);
+  assert.equal(clusterOf('nurse joy pokemon').quarantined, true);
+  assert.notEqual(clusterOf('nurse shirt').clusterId, clusterOf('nurse barbie shirt').clusterId);
+});
+
+test('never creates an oversized catch-all cluster', () => {
+  const inputs = Array.from({ length: 45 }, (_, index) =>
+    signal(`kw_${index}`, `nurse shirt design ${index + 1}`));
+  const clusters = clusterKeywords(inputs, { maxClusterSize: 40 });
+
+  assert.ok(clusters.every((cluster) => cluster.memberKeywordIds.length <= 40));
+  assert.equal(clusters.flatMap((cluster) => cluster.memberKeywordIds).length, 45);
+});

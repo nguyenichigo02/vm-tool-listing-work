@@ -20,7 +20,7 @@ import { comparisonRange, presetRange } from "@/lib/triple-whale/date-ranges";
 import AnalyticsCharts from "./AnalyticsCharts";
 import AnalyticsStatCard from "./AnalyticsStatCard";
 import DashboardFilters, { type DashboardFilterValue } from "./DashboardFilters";
-import DashboardOrderAnalytics from "./DashboardOrderAnalytics";
+import SalesTargetCard from "./SalesTargetCard";
 import ShopifyProductSalesTable from "./ShopifyProductSalesTable";
 import SyncStatusBanner from "./SyncStatusBanner";
 
@@ -394,11 +394,7 @@ export default function TripleWhaleDashboard({ timezone }: { timezone: string })
             to={filters.to}
           />
 
-          <DashboardOrderAnalytics
-            from={filters.from}
-            selectedShopId={filters.selectedShopId}
-            to={filters.to}
-          />
+          <SalesTargetCard selectedShopId={filters.selectedShopId} timezone={timezone} />
 
           <AnalyticsCharts
             daily={data.analytics.daily}

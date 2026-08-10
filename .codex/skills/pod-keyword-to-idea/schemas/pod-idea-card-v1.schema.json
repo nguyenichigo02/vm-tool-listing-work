@@ -20,6 +20,7 @@
     "conceptType",
     "creativeBrief",
     "evidence",
+    "evidenceVector",
     "scores",
     "gates",
     "rejectionReasons",
@@ -64,12 +65,37 @@
     "evidence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["supportingKeywordIds", "sourceTypes", "reasons", "caveats"],
+      "required": ["supportingKeywordIds", "sourceTypes", "relevanceStatus", "reasons", "caveats"],
       "properties": {
         "supportingKeywordIds": { "type": "array", "items": { "type": "string" } },
         "sourceTypes": { "type": "array", "items": { "type": "string" } },
+        "relevanceStatus": { "enum": ["relevant", "review", "irrelevant"] },
         "reasons": { "type": "array", "items": { "type": "string" } },
         "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "evidenceVector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "searchLanguage",
+        "trendDirection",
+        "discussionDepth",
+        "socialAttention",
+        "culturalVelocity",
+        "purchaseIntent",
+        "competitionPressure",
+        "podFit"
+      ],
+      "properties": {
+        "searchLanguage": { "$ref": "#/$defs/evidenceDimension" },
+        "trendDirection": { "$ref": "#/$defs/evidenceDimension" },
+        "discussionDepth": { "$ref": "#/$defs/evidenceDimension" },
+        "socialAttention": { "$ref": "#/$defs/evidenceDimension" },
+        "culturalVelocity": { "$ref": "#/$defs/evidenceDimension" },
+        "purchaseIntent": { "$ref": "#/$defs/evidenceDimension" },
+        "competitionPressure": { "$ref": "#/$defs/evidenceDimension" },
+        "podFit": { "$ref": "#/$defs/evidenceDimension" }
       }
     },
     "scores": {
@@ -108,7 +134,8 @@
         "productFit",
         "creativeDepth",
         "singleSourceTrend",
-        "purchaseIntent"
+        "purchaseIntent",
+        "podRelevance"
       ],
       "properties": {
         "ipRisk": { "enum": ["pass", "review", "fail"] },
@@ -117,13 +144,27 @@
         "productFit": { "enum": ["pass", "fail"] },
         "creativeDepth": { "enum": ["pass", "fail"] },
         "singleSourceTrend": { "enum": ["pass", "review", "fail"] },
-        "purchaseIntent": { "enum": ["pass", "review", "fail"] }
+        "purchaseIntent": { "enum": ["pass", "review", "fail"] },
+        "podRelevance": { "enum": ["pass", "review", "fail"] }
       }
     },
     "rejectionReasons": { "type": "array", "items": { "type": "string" } },
     "generatedAt": { "type": "string", "format": "date-time" }
   },
   "$defs": {
-    "score": { "type": "number", "minimum": 0, "maximum": 5 }
+    "score": { "type": "number", "minimum": 0, "maximum": 5 },
+    "evidenceDimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "confidence", "value", "observationIds", "reasons", "caveats"],
+      "properties": {
+        "state": { "enum": ["supported", "weak", "missing", "not-comparable"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "value": { "type": ["number", "null"] },
+        "observationIds": { "type": "array", "items": { "type": "string" } },
+        "reasons": { "type": "array", "items": { "type": "string" } },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    }
   }
 }

@@ -4,7 +4,7 @@ import { hasFeature } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import InkhubConfigClient from "./InkhubConfigClient";
 
-export const metadata = { title: "InkHub Config — MockupAI" };
+export const metadata = { title: "InkHub Config — VMG Tool Listing" };
 
 export default async function InkhubConfigPage() {
   const session = await validateSession();

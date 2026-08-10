@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-enriched-run-v1.schema.json",
+  "title": "POD Enriched Validation Run v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "recordType", "mode", "runId", "discoveryRunId", "validationPlanId", "targetMarket", "sourceRuns", "warnings"],
+  "properties": { "schemaVersion": { "const": "pod-enriched-run/v1" }, "recordType": { "enum": ["run-header", "observation"] }, "mode": { "const": "validation" }, "runId": { "type": "string" }, "discoveryRunId": { "type": "string" }, "validationPlanId": { "type": "string" }, "extensionVersion": { "type": "string" }, "candidateId": { "type": "string" }, "observationIds": { "type": "array", "items": { "type": "string" } }, "targetMarket": { "const": { "geo": "US", "locale": "en-US", "currency": "USD" } }, "sourceRuns": { "type": "array" }, "warnings": { "type": "object" } }
+}

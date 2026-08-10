@@ -31,6 +31,7 @@ test('generated cards satisfy required buyer, product, evidence, and claim-level
   assert.ok(ideas.every((idea) => idea.buyer && idea.wearerOrUser));
   assert.ok(ideas.every((idea) => idea.productTypes.length));
   assert.ok(ideas.every((idea) => idea.evidence.supportingKeywordIds.length));
+  assert.ok(ideas.every((idea) => idea.evidenceVector.podFit.state === 'supported'));
   assert.ok(ideas.every((idea) => idea.evidence.reasons.every((reason) =>
     /^(observed|inference|recommendation):/.test(reason))));
 });

@@ -4,7 +4,7 @@ import { listDrafts } from "@/lib/wizard/state";
 import WizardListClient from "./WizardListClient";
 
 export const metadata = {
-  title: "Wizard — MockupAI",
+  title: "Wizard — VMG Tool Listing",
   description: "Tạo listing sản phẩm POD",
 };
 

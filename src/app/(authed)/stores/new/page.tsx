@@ -35,7 +35,7 @@ const REQUIRED_SCOPES = [
 const SETUP_STEPS = [
   {
     label: "Tạo app trong Dev Dashboard",
-    desc: 'Vào Settings → Apps and sales channels → Develop apps → chọn "Build apps in Dev Dashboard". Chọn "Start from Dev Dashboard", nhập tên app (VD: MockupAI) → bấm Create.',
+    desc: 'Vào Settings → Apps and sales channels → Develop apps → chọn "Build apps in Dev Dashboard". Chọn "Start from Dev Dashboard", nhập tên app (VD: VMG Tool Listing) → bấm Create.',
     image: "/guides/shopify/step1-create-app.png",
   },
   {

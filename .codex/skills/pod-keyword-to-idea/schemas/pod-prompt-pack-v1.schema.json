@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-prompt-pack-v1.schema.json",
+  "title": "POD Prompt Pack v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "opportunityId", "canonical", "adapters", "light", "dark"],
+  "properties": { "schemaVersion": { "const": "pod-prompt-pack/v1" }, "opportunityId": { "type": "string" }, "canonical": { "type": "object" }, "adapters": { "type": "object", "required": ["chatgpt-image", "ideogram", "midjourney"] }, "light": { "type": "object" }, "dark": { "type": "object" }, "provenanceWarnings": { "type": "array" } }
+}

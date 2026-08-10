@@ -42,10 +42,19 @@ export function evaluateIdea(input) {
   const idea = structuredClone(input);
   const text = ideaText(idea);
   const sources = [...new Set(idea.evidence?.sourceTypes || [])];
-  const onlySocial = sources.length > 0 && sources.every((source) => SOCIAL_RE.test(source));
-  const hasMarketplace = sources.some((source) => MARKETPLACE_RE.test(source));
-  const hasIndependentEvidence = sources.some((source) =>
-    !MARKETPLACE_RE.test(source) && !/^meta-ad-library$/i.test(source));
+  const vector = idea.evidenceVector || {};
+  const independentDimensions = [
+    ['search', vector.searchLanguage],
+    ['trend', vector.trendDirection],
+    ['discussion', vector.discussionDepth],
+    ['social', vector.socialAttention],
+    ['cultural', vector.culturalVelocity],
+  ].filter(([, dimension]) => dimension?.state === 'supported' && dimension.observationIds?.length > 0);
+  const onlySocial = independentDimensions.length > 0
+    && independentDimensions.every(([name]) => ['discussion', 'social', 'cultural'].includes(name));
+  const hasMarketplace = vector.purchaseIntent?.state === 'supported';
+  const hasIndependentEvidence = independentDimensions.some(([name, dimension]) =>
+    name !== 'cultural' || dimension.confidence === 'high');
   const exactCopy = idea.evidence?.caveats?.includes('exact-artwork-copy');
   const suspiciousPhrase = idea.evidence?.caveats?.includes('ip-phrase-review');
 
@@ -58,6 +67,8 @@ export function evaluateIdea(input) {
     creativeDepth: !idea.creativeBrief?.hook || !idea.creativeBrief?.visualDirection ? 'fail' : 'pass',
     singleSourceTrend: sources.length === 1 && SOCIAL_RE.test(sources[0]) ? 'review' : 'pass',
     purchaseIntent: hasMarketplace ? 'pass' : (onlySocial ? 'review' : 'fail'),
+    podRelevance: idea.evidence?.relevanceStatus === 'review' ? 'review'
+      : idea.evidence?.relevanceStatus === 'irrelevant' ? 'fail' : 'pass',
   };
 
   const rejectionReasons = [];
@@ -67,6 +78,7 @@ export function evaluateIdea(input) {
   if (gates.productFit === 'fail') rejectionReasons.push('Product fit is unclear');
   if (gates.creativeDepth === 'fail') rejectionReasons.push('Creative depth is insufficient');
   if (gates.purchaseIntent === 'fail') rejectionReasons.push('No purchase-intent or marketplace evidence');
+  if (gates.podRelevance === 'fail') rejectionReasons.push('Keyword intent is not relevant to POD');
 
   const hardFailure = Object.values(gates).includes('fail');
   const needsReview = Object.values(gates).includes('review');
@@ -81,3 +93,7 @@ export function evaluateIdea(input) {
 export function evaluateIdeas(ideas) {
   return (ideas || []).map(evaluateIdea).sort((a, b) => a.ideaId.localeCompare(b.ideaId));
 }
+
+// New discovery runs use explicit lifecycle/source-group gates. The legacy
+// idea-card evaluator above remains unchanged for pod-keyword-signal v1/v2.
+export { evaluateOpportunityGate } from './select-opportunities.mjs';

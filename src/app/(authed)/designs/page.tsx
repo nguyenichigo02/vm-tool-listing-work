@@ -5,7 +5,7 @@ import { getStorage } from "@/lib/storage/local-disk";
 import DesignsClient from "./DesignsClient";
 
 export const metadata = {
-  title: "Designs — MockupAI",
+  title: "Designs — VMG Tool Listing",
   description: "Thư viện thiết kế POD",
 };
 

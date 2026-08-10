@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-discovery-run-v1.schema.json",
+  "title": "POD Discovery Run v1 NDJSON record",
+  "oneOf": [
+    { "type": "object", "additionalProperties": false, "required": ["schemaVersion", "recordType", "mode", "runId", "discoveryRunId", "extensionVersion", "planId", "targetMarket", "status", "startedAt", "endedAt", "cursor", "observationCount", "sourceRuns", "warnings"], "properties": { "schemaVersion": { "const": "pod-discovery-run/v1" }, "recordType": { "const": "run-header" }, "mode": { "const": "discovery" }, "runId": { "type": "string" }, "discoveryRunId": { "type": "string" }, "extensionVersion": { "type": "string" }, "planId": { "type": "string" }, "targetMarket": { "const": { "geo": "US", "locale": "en-US", "currency": "USD" } }, "status": { "type": "string" }, "startedAt": { "type": "string", "format": "date-time" }, "endedAt": { "type": ["string", "null"], "format": "date-time" }, "cursor": { "type": "integer", "minimum": 0 }, "observationCount": { "type": "integer", "minimum": 0 }, "sourceRuns": { "type": "array" }, "warnings": { "type": "object" } } },
+    { "type": "object", "additionalProperties": false, "required": ["schemaVersion", "observationId", "source", "sourceGroup", "sourceType", "sourceUrl", "capturedAt", "geoConfidence", "metrics", "rawEvidence", "warnings", "mode"], "properties": { "schemaVersion": { "const": "pod-observation/v1" }, "observationId": { "type": "string" }, "source": { "type": "string" }, "sourceGroup": { "type": "string" }, "sourceType": { "type": "string" }, "sourceUrl": { "type": "string", "format": "uri" }, "capturedAt": { "type": "string", "format": "date-time" }, "geoConfidence": { "enum": ["explicit", "page", "unknown"] }, "metrics": { "type": "object" }, "rawEvidence": { "type": "object" }, "warnings": { "type": "array", "items": { "type": "string" } }, "mode": { "const": "discovery" } } }
+  ]
+}

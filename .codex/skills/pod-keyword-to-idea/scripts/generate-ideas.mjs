@@ -1,3 +1,5 @@
+import { deriveEvidenceVector } from './derive-evidence.mjs';
+
 function fnv1a(value) {
   let hash = 0x811c9dc5;
   for (let i = 0; i < value.length; i++) {
@@ -83,15 +85,22 @@ export function validateIdeaContract(idea) {
   if (!Array.isArray(idea?.evidence?.sourceTypes) || !idea.evidence.sourceTypes.length) {
     errors.push('evidence.sourceTypes is required');
   }
+  if (!idea?.evidenceVector || typeof idea.evidenceVector !== 'object') {
+    errors.push('evidenceVector is required');
+  }
   if (!idea?.scores || !idea?.gates || !Array.isArray(idea?.rejectionReasons)) {
     errors.push('scores, gates, and rejectionReasons are required');
   }
   return errors;
 }
 
-export function generateIdeas(clusters, { generatedAt = new Date().toISOString() } = {}) {
+export function generateIdeas(clusters, {
+  generatedAt = new Date().toISOString(),
+  signalById = new Map(),
+} = {}) {
   const ideas = [];
   for (const cluster of clusters || []) {
+    const evidenceVector = deriveEvidenceVector(cluster, signalById);
     for (const conceptType of conceptsFor(cluster.facets)) {
       const definition = CONCEPTS[conceptType];
       const product = cluster.facets.product || 'product-review-required';
@@ -120,6 +129,7 @@ export function generateIdeas(clusters, { generatedAt = new Date().toISOString()
         evidence: {
           supportingKeywordIds: [...cluster.memberKeywordIds],
           sourceTypes: [...(cluster.provenanceSummary?.sources || [])],
+          relevanceStatus: cluster.reviewFlags?.includes('pod-relevance-review') ? 'review' : 'relevant',
           reasons: [
             `observed: keywords ${cluster.memberKeywords.join(', ')} (${cluster.memberKeywordIds.join(', ')}) share the ${cluster.facets.audience} audience.`,
             `inference: ${conceptType} is a distinct creative mechanic for this intent.`,
@@ -127,6 +137,7 @@ export function generateIdeas(clusters, { generatedAt = new Date().toISOString()
           ],
           caveats: [...(cluster.reviewFlags || [])],
         },
+        evidenceVector,
         scores: scoreVector(cluster),
         gates: {
           ipRisk: cluster.reviewFlags?.includes('ip-phrase-review') ? 'review' : 'pass',
@@ -137,6 +148,7 @@ export function generateIdeas(clusters, { generatedAt = new Date().toISOString()
           singleSourceTrend:
             (cluster.provenanceSummary?.sources?.length || 0) > 1 ? 'pass' : 'review',
           purchaseIntent: 'review',
+          podRelevance: cluster.reviewFlags?.includes('pod-relevance-review') ? 'review' : 'pass',
         },
         rejectionReasons: [],
         generatedAt,

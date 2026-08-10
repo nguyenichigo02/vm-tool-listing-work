@@ -2,6 +2,8 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
+import { classifyPodRelevance } from './classify-relevance.mjs';
+
 function fnv1a(value) {
   let hash = 0x811c9dc5;
   for (let i = 0; i < value.length; i++) {
@@ -74,6 +76,15 @@ function flagsFor(keyword, facets) {
   return flags;
 }
 
+const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|nfl|nba|mlb|nhl|nike|adidas)\b/i;
+
+export function classifyIpRisk(signal) {
+  const text = [signal?.keyword, ...(signal?.aliases || [])].filter(Boolean).join(' ');
+  if (NAMED_IP_RE.test(text)) return { status: 'review', reasons: ['named-ip-term'] };
+  if (/\bmama bear\b/i.test(text)) return { status: 'review', reasons: ['ip-phrase-review'] };
+  return { status: 'pass', reasons: [] };
+}
+
 function platformSources(signal) {
   const sources = [];
   const platform = signal.platformSignals || {};
@@ -86,19 +97,38 @@ function platformSources(signal) {
   return sources;
 }
 
-export function clusterKeywords(signals) {
+export function clusterKeywords(signals, { maxClusterSize = 40 } = {}) {
+  if (!Number.isInteger(maxClusterSize) || maxClusterSize < 1) {
+    throw new TypeError('maxClusterSize must be a positive integer');
+  }
   const groups = new Map();
   [...(signals || [])]
     .sort((a, b) => a.keywordId.localeCompare(b.keywordId))
     .forEach((signal) => {
+      const relevance = signal.relevance || classifyPodRelevance(signal);
+      if (relevance.status === 'irrelevant') return;
       const facets = classifyFacets(signal.keyword);
-      const signature = signatureFor(facets);
-      const group = groups.get(signature) || { facets, members: [] };
-      group.members.push(signal);
+      const ipRisk = classifyIpRisk(signal);
+      const quarantined = ipRisk.status !== 'pass';
+      const signature = quarantined
+        ? `quarantine|${signal.keywordId}`
+        : signatureFor(facets);
+      const group = groups.get(signature) || { facets, members: [], quarantined };
+      group.members.push({ ...signal, relevance, ipRisk });
       groups.set(signature, group);
     });
 
-  return [...groups.entries()].map(([signature, group]) => {
+  const chunkedGroups = [];
+  for (const [signature, group] of groups.entries()) {
+    for (let index = 0; index < group.members.length; index += maxClusterSize) {
+      chunkedGroups.push([
+        group.members.length > maxClusterSize ? `${signature}|part-${Math.floor(index / maxClusterSize) + 1}` : signature,
+        { ...group, members: group.members.slice(index, index + maxClusterSize) },
+      ]);
+    }
+  }
+
+  return chunkedGroups.map(([signature, group]) => {
     const memberKeywordIds = group.members.map((item) => item.keywordId).sort();
     const sources = [...new Set(group.members.flatMap((item) =>
       [
@@ -106,9 +136,13 @@ export function clusterKeywords(signals) {
         ...platformSources(item),
       ]))].sort();
     const observationIds = [...new Set(group.members.flatMap((item) =>
-      item.provenance?.map((entry) => entry.observationId) || []))].sort();
+      (item.provenance || item.evidenceObservations || []).map((entry) => entry.observationId)))].sort();
     const reviewFlags = [...new Set(group.members.flatMap((item) =>
-      flagsFor(item.keyword, group.facets)))].sort();
+      [
+        ...flagsFor(item.keyword, group.facets),
+        ...(item.ipRisk?.reasons || []),
+        ...(item.relevance?.status === 'review' ? ['pod-relevance-review'] : []),
+      ]))].sort();
 
     return {
       clusterId: `cluster_${fnv1a(signature)}`,
@@ -117,9 +151,13 @@ export function clusterKeywords(signals) {
       memberKeywordIds,
       memberKeywords: group.members.map((item) => item.keyword).sort(),
       provenanceSummary: { sources, observationIds },
+      quarantined: !!group.quarantined,
       ambiguous: reviewFlags.includes('ambiguous-intent-review'),
       reviewFlags,
-      clusterReason: `Shared ${group.facets.audience} audience with ${group.facets.emotion} / ${group.facets.occasion || 'evergreen'} intent.`,
+      clusterReason: group.quarantined
+        ? 'Isolated before grouping because the keyword contains named or suspicious IP language.'
+        : `Shared ${group.facets.audience} audience with ${group.facets.emotion} / ${group.facets.occasion || 'evergreen'} intent.`,
+      splitReasons: group.members.length === maxClusterSize ? ['maximum-cluster-size'] : [],
     };
   }).sort((a, b) => a.clusterId.localeCompare(b.clusterId));
 }

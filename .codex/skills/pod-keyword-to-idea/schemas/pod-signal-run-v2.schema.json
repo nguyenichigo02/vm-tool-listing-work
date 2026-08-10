@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-signal-run-v2.schema.json",
+  "title": "POD signal run v2",
+  "type": "object",
+  "required": ["recordType", "schemaVersion", "runId", "extensionVersion", "targetMarket", "startedAt", "endedAt", "status", "sourceRuns", "warningCounts"],
+  "properties": {
+    "recordType": { "const": "run-header" },
+    "schemaVersion": { "const": "pod-run-header/v2" },
+    "runId": { "type": "string", "minLength": 1 },
+    "extensionVersion": { "type": "string", "minLength": 1 },
+    "targetMarket": {
+      "type": "object",
+      "required": ["geo", "locale", "currency"],
+      "properties": {
+        "geo": { "const": "US" },
+        "locale": { "const": "en-US" },
+        "currency": { "const": "USD" }
+      },
+      "additionalProperties": false
+    },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "endedAt": { "type": ["string", "null"], "format": "date-time" },
+    "status": { "enum": ["planned", "running", "completed", "partial", "stopped"] },
+    "sourceRuns": { "type": "array", "items": { "type": "object" } },
+    "warningCounts": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+  },
+  "additionalProperties": false
+}

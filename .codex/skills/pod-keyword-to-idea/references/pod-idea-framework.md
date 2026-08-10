@@ -6,6 +6,10 @@ Keep these facets explicit: audience/identity, buyer, wearer or user, occasion, 
 
 Related keywords do not automatically share one buying intent. Keep broad identity, humor, gift/occasion, memorial, and personalization directions separate unless every facet that changes the purchase decision matches.
 
+Exclude irrelevant records before clustering. Quarantine named IP before safe
+grouping. Require shared product plus buyer or occasion intent for automatic
+grouping, cap a cluster at 40 members, and retain deterministic split reasons.
+
 ## Idea mechanics
 
 Use a distinct concept mechanic, not word swaps:

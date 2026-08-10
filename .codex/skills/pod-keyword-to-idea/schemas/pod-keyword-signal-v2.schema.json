@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-keyword-signal-v2.schema.json",
+  "title": "POD keyword signal v2",
+  "type": "object",
+  "required": ["recordType", "schemaVersion", "keywordId", "keyword", "aliases", "firstSeenAt", "lastSeenAt", "sourceSummary", "evidenceObservations", "quality"],
+  "properties": {
+    "recordType": { "const": "keyword-signal" },
+    "schemaVersion": { "const": "pod-keyword-signal/v2" },
+    "keywordId": { "type": "string", "minLength": 1 },
+    "keyword": { "type": "string", "minLength": 1 },
+    "aliases": { "type": "array", "items": { "type": "string" } },
+    "firstSeenAt": { "type": "string", "format": "date-time" },
+    "lastSeenAt": { "type": "string", "format": "date-time" },
+    "sourceSummary": { "type": "object" },
+    "evidenceObservations": { "type": "array", "minItems": 1, "items": { "type": "object" } },
+    "quality": { "type": "object", "required": ["warnings"], "properties": { "warnings": { "type": "array", "items": { "type": "string" } } } }
+  },
+  "additionalProperties": true
+}

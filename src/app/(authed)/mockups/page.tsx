@@ -6,7 +6,7 @@ import { storageUrl } from "@/lib/mockup/custom-library";
 import MockupsClient from "./MockupsClient";
 
 export const metadata = {
-  title: "Mockups - MockupAI",
+  title: "Mockups - VMG Tool Listing",
 };
 
 type MockupCompositeRegion = {

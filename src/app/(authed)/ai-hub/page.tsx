@@ -5,7 +5,7 @@ import { hasFeature } from "@/lib/auth/roles";
 import { validateSession } from "@/lib/auth/session";
 
 export const metadata = {
-  title: "AI Hub — MockupAI",
+  title: "AI Hub — VMG Tool Listing",
 };
 
 export default async function AiHubPage() {

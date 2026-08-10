@@ -11,7 +11,7 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "MockupAI — POD Automation Platform",
+  title: "VMG Tool Listing",
   description:
     "Nền tảng tự động hóa Print-on-Demand: Design → Mockup → Shopify → Printify",
 };

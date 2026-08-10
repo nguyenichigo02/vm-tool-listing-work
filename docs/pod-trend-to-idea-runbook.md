@@ -4,18 +4,18 @@
 
 1. Load `tools/POD all /pod-trend-harvester` from `edge://extensions`.
 2. Start with small queues and the intended US context.
-3. Capture Etsy/Google autocomplete, then enrich selected keywords with Etsy SERP and Google Trends.
-4. Capture TikTok and Meta as supporting evidence only.
-5. Review the Health tab after each source.
+3. Add one or more seeds, set a bounded query cap, and choose `Preview plan`.
+4. Confirm Google, Etsy, Trends, Reddit, TikTok, and X are represented, then choose `Start full-source`.
+5. Watch per-source status and checkpoint count. A gated source does not stop the others.
+6. Use `Stop` to finish the current query and make the checkpoint exportable. Use `Resume` after a stop, dashboard reload, or MV3 worker restart.
 
 Do not change VPN/session mid-capture without starting a new run context. Record whether geo is explicit, page-derived, IP-derived, or unknown.
 
 ## 2. Export
 
-In Keywords, choose `Export POD keyword signals (JSONL)`. Keep both downloaded files:
-
-- `pod-keyword-signals-YYYY-MM-DD.jsonl`
-- `pod-keyword-signals-YYYY-MM-DD-run-manifest.json`
+Choose `Export current run` for the checkpointed full-source job. The default
+download is one `pod-signal-run-<run-id>.ndjson` containing header plus signals.
+The generic Keywords export remains a snapshot export for compatibility.
 
 Use CSV only for review.
 
@@ -44,7 +44,10 @@ Before production, perform official IP/policy checks and a real buyer/listing te
 | Parser returns no rows | Check Health, page login/gating, selector drift, and the Edge checklist |
 | Etsy shows `1,000+` | Treat as lower bound; do not restore exact-score thresholds |
 | Geo missing | Keep `null`/warning; rerun with explicit US selector if the source supports it |
-| Worker restarted | Confirm the last flushed batch exists; rerun only the missing capture |
+| Worker restarted | Reopen dashboard; the persisted `running`/`stopped` job exposes Resume at the next query checkpoint |
+| Reddit blocked | Keep `blocked`; continue other sources and retry only by an explicit later Resume/new run |
+| X login required | Sign in manually if desired, then explicitly Resume; never retry-loop the gate |
+| TikTok discovery caveat | Treat the current Creative Center page as trend discovery, not a keyword-search result |
 | JSONL line corrupt | Validator reports file and line; fix/export again, never skip silently |
 | Unknown schema | Run an explicit migration; do not rename fields by guesswork |
 | Social trend dominates | Keep it as hypothesis until marketplace/buyer evidence exists |
@@ -61,7 +64,7 @@ cd '/Users/tuyen.tq/Documents/freelancer/vietminhglobal/app'
 node --test .codex/skills/pod-keyword-to-idea/tests/*.test.mjs
 ```
 
-Real-page verification follows `tools/POD all /pod-trend-harvester/MANUAL-TEST-CHECKLIST.md`.
+Real-page verification follows `tools/POD all /pod-trend-harvester/MANUAL-TEST-CHECKLIST.md`; results belong in `FULL-SOURCE-LIVE-VERIFICATION.md`.
 
 For source expansion and competitor research:
 

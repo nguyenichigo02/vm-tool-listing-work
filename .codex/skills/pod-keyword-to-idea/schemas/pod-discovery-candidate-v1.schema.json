@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-discovery-candidate-v1.schema.json",
+  "title": "POD Discovery Candidate v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "candidateId", "theme", "observationIds", "sourceGroups", "usConfidence", "lifecycle", "facets", "podTranslation", "ipDecision", "qualificationReasons"],
+  "properties": {
+    "schemaVersion": { "const": "pod-discovery-candidate/v1" },
+    "candidateId": { "type": "string", "minLength": 1 },
+    "theme": { "type": "string", "minLength": 1 },
+    "rawPhrases": { "type": "array", "items": { "type": "string" } },
+    "observationIds": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "sourceGroups": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "usConfidence": { "enum": ["explicit", "page", "unknown"] },
+    "lifecycle": { "enum": ["flash", "rising", "durable", "seasonal", "unknown"] },
+    "lifecycleEvidence": { "type": "object" },
+    "facets": { "type": "object", "additionalProperties": false, "required": ["audience", "buyer", "wearerOrUser", "occasion", "emotion", "product", "personalization"], "properties": {
+      "audience": { "type": ["string", "null"] }, "buyer": { "type": ["string", "null"] }, "wearerOrUser": { "type": ["string", "null"] }, "occasion": { "type": ["string", "null"] }, "emotion": { "type": ["string", "null"] }, "product": { "type": ["string", "null"] }, "personalization": { "type": ["string", "null"] }
+    } },
+    "podTranslation": { "type": "object", "additionalProperties": false, "required": ["productType", "buyerUseMoment", "printability"], "properties": { "productType": { "type": "string" }, "buyerUseMoment": { "type": "string" }, "printability": { "type": "string" } } },
+    "ipDecision": { "enum": ["clear-for-ideation", "review", "watchlist", "blocked"] },
+    "ipReasons": { "type": "array", "items": { "type": "string" } },
+    "qualificationReasons": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "caveats": { "type": "array", "items": { "type": "string" } },
+    "filterMatches": { "type": "array", "items": { "type": "string" } },
+    "filterExclusions": { "type": "array", "items": { "type": "string" } }
+  }
+}

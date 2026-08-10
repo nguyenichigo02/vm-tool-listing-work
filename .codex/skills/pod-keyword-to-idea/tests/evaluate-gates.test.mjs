@@ -3,6 +3,27 @@ import assert from 'node:assert/strict';
 
 import { evaluateIdea, validateScoreVector } from '../scripts/evaluate-gates.mjs';
 
+const missing = () => ({
+  state: 'missing', confidence: 'low', value: null, observationIds: [], reasons: [], caveats: [],
+});
+const supported = (ids = ['obs_1']) => ({
+  state: 'supported', confidence: 'high', value: null, observationIds: ids, reasons: [], caveats: [],
+});
+
+function evidenceVector(overrides = {}) {
+  return {
+    searchLanguage: supported(['obs_google']),
+    trendDirection: supported(['obs_trends']),
+    discussionDepth: missing(),
+    socialAttention: missing(),
+    culturalVelocity: missing(),
+    purchaseIntent: supported(['obs_etsy']),
+    competitionPressure: supported(['obs_etsy']),
+    podFit: supported([]),
+    ...overrides,
+  };
+}
+
 function idea(overrides = {}) {
   return {
     schemaVersion: 'pod-idea-card/v1',
@@ -24,7 +45,9 @@ function idea(overrides = {}) {
       supportingKeywordIds: ['kw_1'],
       reasons: [],
       caveats: [],
+      relevanceStatus: 'relevant',
     },
+    evidenceVector: evidenceVector(),
     scores: {
       sourceDiversity: 3,
       recency: 4,
@@ -59,7 +82,9 @@ test('Meta longevity cannot satisfy purchase-intent gate', () => {
       supportingKeywordIds: ['kw_1'],
       reasons: ['observed: ad ran for 40 days'],
       caveats: [],
+      relevanceStatus: 'relevant',
     },
+    evidenceVector: evidenceVector({ purchaseIntent: missing(), competitionPressure: missing() }),
     scores: { ...idea().scores, marketplaceEvidence: 0, purchaseIntent: 1 },
   }));
   assert.notEqual(result.status, 'research-qualified');
@@ -73,7 +98,15 @@ test('single-source TikTok trend stays review-only', () => {
       supportingKeywordIds: ['kw_1'],
       reasons: [],
       caveats: [],
+      relevanceStatus: 'relevant',
     },
+    evidenceVector: evidenceVector({
+      searchLanguage: missing(),
+      trendDirection: missing(),
+      socialAttention: supported(['obs_tiktok']),
+      purchaseIntent: missing(),
+      competitionPressure: missing(),
+    }),
   }));
   assert.equal(result.status, 'hypothesis');
   assert.equal(result.gates.singleSourceTrend, 'review');
@@ -83,6 +116,43 @@ test('qualified idea requires marketplace plus independent evidence', () => {
   const result = evaluateIdea(idea());
   assert.equal(result.status, 'research-qualified');
   assert.ok(Object.values(result.gates).every((gate) => gate === 'pass'));
+});
+
+test('source names cannot qualify an idea when purchase evidence dimension is missing', () => {
+  const result = evaluateIdea(idea({
+    evidenceVector: evidenceVector({ purchaseIntent: missing(), competitionPressure: missing() }),
+  }));
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.gates.purchaseIntent, 'fail');
+});
+
+test('review relevance cannot become research-qualified automatically', () => {
+  const result = evaluateIdea(idea({
+    evidence: { ...idea().evidence, relevanceStatus: 'review' },
+  }));
+  assert.equal(result.status, 'hypothesis');
+  assert.equal(result.gates.podRelevance, 'review');
+});
+
+test('unclear product is rejected even with Etsy and TikTok evidence', () => {
+  const result = evaluateIdea(idea({
+    productTypes: ['product-review-required'],
+    evidenceVector: evidenceVector({ socialAttention: supported(['obs_tiktok']) }),
+  }));
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.gates.productFit, 'fail');
+});
+
+test('unknown-market X evidence cannot be the independent qualifier', () => {
+  const result = evaluateIdea(idea({
+    evidence: { ...idea().evidence, sourceTypes: ['etsy-marketplace', 'x'] },
+    evidenceVector: evidenceVector({
+      searchLanguage: missing(),
+      trendDirection: missing(),
+      culturalVelocity: { ...supported(['obs_x']), confidence: 'medium', caveats: ['x-region-not-visible'] },
+    }),
+  }));
+  assert.equal(result.status, 'hypothesis');
 });
 
 test('score vector is rubric-bounded from 0 to 5', () => {

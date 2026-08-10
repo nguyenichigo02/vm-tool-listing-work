@@ -2,9 +2,26 @@
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-import { normalizeInputFiles } from './validate-input.mjs';
+import { attachRelevanceDecisions } from './classify-relevance.mjs';
+import { normalizeInputFiles as validateAndNormalizeInputFiles } from './validate-input.mjs';
 
-export { normalizeInputFiles };
+export async function normalizeInputFiles(paths) {
+  const result = await validateAndNormalizeInputFiles(paths);
+  const records = result.records.map((record) => record.keywordId
+    ? attachRelevanceDecisions([record])[0]
+    : record);
+  const observations = records.filter((record) => record.observationId && !record.keywordId);
+  const relevanceCounts = {};
+  records.forEach((record) => {
+    const status = record.relevance.status;
+    relevanceCounts[status] = (relevanceCounts[status] || 0) + 1;
+  });
+  return {
+    records,
+    observations,
+    manifest: { ...result.manifest, relevanceCounts },
+  };
+}
 
 async function main() {
   const [outputPath, ...inputPaths] = process.argv.slice(2);

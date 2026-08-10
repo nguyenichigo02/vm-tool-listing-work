@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-validation-plan-v1.schema.json",
+  "title": "POD Candidate Validation Plan v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "planId", "discoveryRunId", "targetMarket", "createdAt", "candidates", "steps"],
+  "properties": { "schemaVersion": { "const": "pod-validation-plan/v1" }, "planId": { "type": "string" }, "discoveryRunId": { "type": "string" }, "targetMarket": { "const": { "geo": "US", "locale": "en-US", "currency": "USD" } }, "createdAt": { "type": "string", "format": "date-time" }, "candidates": { "type": "array", "minItems": 1 }, "steps": { "type": "array", "minItems": 1 } }
+}

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pod-design-opportunity-v1.schema.json",
+  "title": "POD Design Opportunity v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "opportunityId", "candidateId", "lifecycle", "premise", "buyer", "wearerOrUser", "useMoment", "observationIds", "ipDecision", "qualificationReasons", "routes", "lightDarkTokens"],
+  "properties": { "schemaVersion": { "const": "pod-design-opportunity/v1" }, "opportunityId": { "type": "string" }, "candidateId": { "type": "string" }, "lifecycle": { "enum": ["flash", "rising", "durable", "seasonal", "unknown"] }, "expiresAt": { "type": ["string", "null"], "format": "date-time" }, "premise": { "type": "string" }, "buyer": { "type": "string" }, "wearerOrUser": { "type": "string" }, "useMoment": { "type": "string" }, "observationIds": { "type": "array", "minItems": 1, "items": { "type": "string" } }, "ipDecision": { "const": "clear-for-ideation" }, "qualificationReasons": { "type": "array", "minItems": 1 }, "caveats": { "type": "array" }, "routes": { "type": "array", "minItems": 5, "maxItems": 5 }, "lightDarkTokens": { "type": "object" } }
+}

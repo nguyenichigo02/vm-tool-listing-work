@@ -1,0 +1,74 @@
+{
+  "sha256": "a1a320bd8e4f93e605cf911ab65fb67731ba89a4ac496bbd56cc1931d814d413",
+  "recordCount": 97,
+  "inputFileCount": 1,
+  "schemaVersions": [
+    "pod-keyword-signal/v2"
+  ],
+  "runHeaders": [
+    {
+      "recordType": "run-header",
+      "schemaVersion": "pod-run-header/v2",
+      "runId": "podrun_1786253964893_49dd28",
+      "extensionVersion": "0.2.0",
+      "targetMarket": {
+        "geo": "US",
+        "locale": "en-US",
+        "currency": "USD"
+      },
+      "startedAt": "2026-08-09T05:39:24.895Z",
+      "endedAt": "2026-08-09T05:46:57.577Z",
+      "status": "completed",
+      "sourceRuns": [
+        {
+          "source": "etsy-autocomplete",
+          "status": "success",
+          "observationCount": 33
+        },
+        {
+          "source": "etsy-marketplace",
+          "status": "success",
+          "observationCount": 2
+        },
+        {
+          "source": "google-autocomplete",
+          "status": "success",
+          "observationCount": 30
+        },
+        {
+          "source": "google-trends",
+          "status": "success",
+          "observationCount": 43
+        },
+        {
+          "source": "reddit",
+          "status": "empty",
+          "observationCount": 0
+        },
+        {
+          "source": "tiktok",
+          "status": "success",
+          "observationCount": 16
+        },
+        {
+          "source": "x",
+          "status": "parser-error",
+          "observationCount": 0
+        }
+      ],
+      "warningCounts": {
+        "locale:unknown": 33,
+        "geo:unknown": 33,
+        "listings is a lower bound because Etsy capped the displayed count.": 2,
+        "Google Trends interest is relative within one query context, not absolute search volume.": 43,
+        "TikTok social attention is not purchase intent; require buyer or marketplace evidence.": 16,
+        "TikTok Creative Center discovery page is not a keyword search result.": 16
+      }
+    }
+  ],
+  "relevanceCounts": {
+    "relevant": 44,
+    "review": 31,
+    "irrelevant": 22
+  }
+}

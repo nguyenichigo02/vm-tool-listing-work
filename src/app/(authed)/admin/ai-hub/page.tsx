@@ -3,7 +3,7 @@ import { hasFeature } from "@/lib/auth/roles";
 import { validateSession } from "@/lib/auth/session";
 import AiHubAdminClient from "./AiHubAdminClient";
 
-export const metadata = { title: "AI Hub Admin — MockupAI" };
+export const metadata = { title: "AI Hub Admin — VMG Tool Listing" };
 
 export default async function AiHubAdminPage() {
   const session = await validateSession();

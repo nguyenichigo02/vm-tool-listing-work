@@ -265,7 +265,7 @@ export default function AuthedShell({
             <Sparkles size={16} style={{ color: "var(--color-wise-dark-green)" }} />
           </div>
           <span style={{ fontWeight: 900, fontSize: "1.25rem", letterSpacing: "-0.5px" }}>
-            MockupAI
+            VMG Tool Listing
           </span>
           {/* Mobile close */}
           <button
@@ -394,7 +394,7 @@ export default function AuthedShell({
           >
             <Menu size={18} />
           </button>
-          <span style={{ fontWeight: 700, fontSize: "1rem" }}>MockupAI</span>
+          <span style={{ fontWeight: 700, fontSize: "1rem" }}>VMG Tool Listing</span>
         </header>
 
         {/* Page content */}

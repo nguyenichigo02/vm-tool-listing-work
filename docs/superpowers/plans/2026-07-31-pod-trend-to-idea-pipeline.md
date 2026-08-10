@@ -1,5 +1,9 @@
 # POD Trend-to-Idea Pipeline Implementation Plan
 
+> Superseded for keyword/trend/social capture and idea generation by
+> `2026-08-09-pod-full-source-signal-to-idea-implementation.md`. Phase E
+> competitor/ad intelligence in this document remains separate and active.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task. Track progress with the checkboxes below.
 
 **Goal:** Biến dữ liệu keyword/trend và bằng chứng website/quảng cáo đối thủ do

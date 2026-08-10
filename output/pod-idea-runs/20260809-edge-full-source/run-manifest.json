@@ -1,0 +1,112 @@
+{
+  "runId": "20260809-edge-full-source",
+  "schemaVersion": "pod-idea-card/v1",
+  "skillVersion": "2.0.0",
+  "generatedAt": "2026-08-09T05:46:57.577Z",
+  "inputSha256": "a1a320bd8e4f93e605cf911ab65fb67731ba89a4ac496bbd56cc1931d814d413",
+  "counts": {
+    "normalizedKeywords": 97,
+    "clusters": 10,
+    "generated": 23,
+    "shortlisted": 0,
+    "candidateOnly": 2,
+    "rejected": 21
+  },
+  "rejectedReasons": {
+    "Product fit is unclear": 10,
+    "No purchase-intent or marketplace evidence": 19
+  },
+  "sourceCoverage": {
+    "etsy-autocomplete": {
+      "status": "success",
+      "observationCount": 33
+    },
+    "etsy-marketplace": {
+      "status": "success",
+      "observationCount": 2
+    },
+    "google-autocomplete": {
+      "status": "success",
+      "observationCount": 30
+    },
+    "google-trends": {
+      "status": "success",
+      "observationCount": 43
+    },
+    "reddit": {
+      "status": "empty",
+      "observationCount": 0
+    },
+    "tiktok": {
+      "status": "success",
+      "observationCount": 16
+    },
+    "x": {
+      "status": "parser-error",
+      "observationCount": 0
+    }
+  },
+  "relevanceCounts": {
+    "unknown": 97
+  },
+  "clusterStats": {
+    "quarantined": 0,
+    "split": 0
+  },
+  "dimensionCoverage": {
+    "searchLanguage": {
+      "supported": 21,
+      "missing": 2
+    },
+    "trendDirection": {
+      "supported": 11,
+      "missing": 12
+    },
+    "discussionDepth": {
+      "missing": 23
+    },
+    "socialAttention": {
+      "missing": 23
+    },
+    "culturalVelocity": {
+      "missing": 23
+    },
+    "purchaseIntent": {
+      "supported": 4,
+      "missing": 19
+    },
+    "competitionPressure": {
+      "supported": 4,
+      "missing": 19
+    },
+    "podFit": {
+      "supported": 13,
+      "weak": 10
+    }
+  },
+  "ideaIds": [
+    "idea_7d609c98",
+    "idea_e559148f",
+    "idea_7e6b7394",
+    "idea_9d1328ab",
+    "idea_558f172d",
+    "idea_a23c138e",
+    "idea_0a2388a1",
+    "idea_e12ca0a2",
+    "idea_22813a87",
+    "idea_c3d3b14f",
+    "idea_d8faeb30",
+    "idea_7572b5a3",
+    "idea_8981f3b1",
+    "idea_12d554d5",
+    "idea_44a6bbe0",
+    "idea_c67e56b7",
+    "idea_4f118d33",
+    "idea_501de084",
+    "idea_5fac6553",
+    "idea_fa811e24",
+    "idea_0335f44b",
+    "idea_1af5f29c",
+    "idea_719fc1c6"
+  ]
+}
