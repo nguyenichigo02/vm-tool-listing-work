@@ -12,10 +12,13 @@ tenant's local reporting date separate from Triple Whale's current-day API date.
 - Aggregate all hourly chart points when the response represents one current
   day; preserve the existing daily chart mapping for historical ranges.
 - Keep historical API ranges unchanged.
-- For a range containing the tenant's local current day, request the provider's
-  next calendar date and persist the response under the tenant's local date.
+- For a range containing the tenant's local trailing days, request the
+  provider's current date for local yesterday and the next calendar date for
+  local today, persisting each response under its local reporting date.
+- Move the scheduled cursor back one local day so yesterday is reconciled on
+  every scheduled run.
 - Add regression tests for the request payload, hourly aggregation, historical
-  ranges, and current-day date remapping.
+  ranges, trailing-day date remapping, and scheduled cursor behavior.
 - Do not alter production data, run a sync, deploy, or add a database migration.
 
 ## Verification

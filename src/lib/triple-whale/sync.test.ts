@@ -16,7 +16,7 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/crypto/envelope", () => ({ decrypt: () => "api-key" }));
 vi.mock("./client", () => ({ fetchSummaryData }));
 
-import { syncStoreRange } from "./sync";
+import { syncStore, syncStoreRange } from "./sync";
 
 describe("Triple Whale explicit range sync", () => {
   afterEach(() => {
@@ -112,6 +112,117 @@ describe("Triple Whale explicit range sync", () => {
             date: new Date("2026-08-10T00:00:00.000Z"),
           },
         },
+      }),
+    );
+  });
+
+  it("refreshes yesterday from the provider today period before refreshing today", async () => {
+    vi.setSystemTime(new Date("2026-08-10T08:00:00.000Z"));
+    fetchSummaryData
+      .mockResolvedValueOnce([
+        {
+          date: "2026-08-10",
+          orderRevenue: 5906.56,
+          netProfit: 0,
+          netMargin: 0,
+          orders: 91,
+          paymentGateways: 0,
+          shipping: 0,
+          blendedAdSpend: 2422.32,
+          cogs: 0,
+          totalCost: 2422.32,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          date: "2026-08-11",
+          orderRevenue: 116.98,
+          netProfit: 0,
+          netMargin: 0,
+          orders: 2,
+          paymentGateways: 0,
+          shipping: 0,
+          blendedAdSpend: 19.08,
+          cogs: 0,
+          totalCost: 19.08,
+        },
+      ]);
+
+    await syncStoreRange({ credentialId: "shop", from: "2026-08-09", to: "2026-08-10" });
+
+    expect(fetchSummaryData).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ startDate: "2026-08-10", endDate: "2026-08-10", todayHour: 25 }),
+    );
+    expect(fetchSummaryData).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ startDate: "2026-08-11", endDate: "2026-08-11", todayHour: 25 }),
+    );
+    expect(upsert).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          credentialId_date: {
+            credentialId: "shop",
+            date: new Date("2026-08-09T00:00:00.000Z"),
+          },
+        },
+      }),
+    );
+    expect(upsert).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: {
+          credentialId_date: {
+            credentialId: "shop",
+            date: new Date("2026-08-10T00:00:00.000Z"),
+          },
+        },
+      }),
+    );
+  });
+
+  it("moves the scheduled cursor back one local day to reconcile yesterday", async () => {
+    vi.setSystemTime(new Date("2026-08-10T08:00:00.000Z"));
+    const credential = {
+      id: "shop",
+      apiKeyEncrypted: Buffer.from("encrypted"),
+      shopDomain: "a.myshopify.com",
+      tenant: { twTimezone: "Etc/GMT+7" },
+      lastSyncedAt: new Date("2026-08-10T08:00:00.000Z"),
+      syncFromDate: new Date("2026-05-09T00:00:00.000Z"),
+    };
+    findUnique.mockReset();
+    findUnique.mockResolvedValueOnce(credential).mockResolvedValueOnce(credential);
+    fetchSummaryData.mockResolvedValue([
+      {
+        date: "2026-08-10",
+        orderRevenue: 5906.56,
+        netProfit: 0,
+        netMargin: 0,
+        orders: 91,
+        paymentGateways: 0,
+        shipping: 0,
+        blendedAdSpend: 2422.32,
+        cogs: 0,
+        totalCost: 2422.32,
+      },
+    ]);
+
+    await syncStore("shop");
+
+    expect(fetchSummaryData).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ startDate: "2026-08-10", endDate: "2026-08-10" }),
+    );
+    expect(fetchSummaryData).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ startDate: "2026-08-11", endDate: "2026-08-11" }),
+    );
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "shop" },
+        data: expect.objectContaining({ syncError: null }),
       }),
     );
   });

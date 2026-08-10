@@ -57,6 +57,7 @@ export async function syncStoreRange(input: {
   const timezone = credential.tenant.twTimezone ?? DEFAULT_TRIPLE_WHALE_TIMEZONE;
   const today = formatInTimeZone(new Date(), timezone, "yyyy-MM-dd");
   const yesterday = shiftCalendarDate(today, -1);
+  const dayBeforeYesterday = shiftCalendarDate(today, -2);
   const requests: Array<{
     startDate: string;
     endDate: string;
@@ -64,13 +65,16 @@ export async function syncStoreRange(input: {
   }> = [];
 
   // Completed days retain the provider's calendar dates. Triple Whale's
-  // current-day endpoint uses the next calendar date, so that day is fetched
-  // separately and remapped to the tenant-local reporting date below.
-  if (input.from <= yesterday) {
+  // trailing endpoints use the next available period, so yesterday and today
+  // are fetched separately and remapped to tenant-local reporting dates below.
+  if (input.from <= dayBeforeYesterday) {
     requests.push({
       startDate: input.from,
-      endDate: input.to < yesterday ? input.to : yesterday,
+      endDate: input.to < dayBeforeYesterday ? input.to : dayBeforeYesterday,
     });
+  }
+  if (input.from <= yesterday && input.to >= yesterday) {
+    requests.push({ startDate: today, endDate: today, localDate: yesterday });
   }
   if (input.from <= today && input.to >= today) {
     const apiDate = shiftCalendarDate(today, 1);
@@ -110,11 +114,14 @@ export async function syncStore(credentialId: string): Promise<void> {
   const timezone = credential.tenant.twTimezone ?? DEFAULT_TRIPLE_WHALE_TIMEZONE;
   const now = new Date();
   const today = formatInTimeZone(now, timezone, "yyyy-MM-dd");
-  const startDate = credential.lastSyncedAt
+  const yesterday = shiftCalendarDate(today, -1);
+  const cursorDate = credential.lastSyncedAt
     ? formatInTimeZone(credential.lastSyncedAt, timezone, "yyyy-MM-dd")
     : formatInTimeZone(credential.syncFromDate, timezone, "yyyy-MM-dd");
 
-  if (startDate > today) return;
+  if (cursorDate > today) return;
+
+  const startDate = cursorDate > yesterday ? yesterday : cursorDate;
 
   await syncStoreRange({ credentialId, from: startDate, to: today });
 
