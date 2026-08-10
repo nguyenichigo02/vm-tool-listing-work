@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
 
 export interface AiUsageEventInput {
@@ -13,6 +15,18 @@ export interface AiUsageEventInput {
 }
 
 export interface AiUsageBucket {
+  requests: number;
+  generated: number;
+  cacheHits: number;
+  failed: number;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+interface AiUsageAggregateRow {
+  date: Date | string;
+  provider: string;
+  model: string;
   requests: number;
   generated: number;
   cacheHits: number;
@@ -46,13 +60,27 @@ export async function getAiUsageSummary(tenantId: string) {
   const todayStart = startOfLocalDay(now);
   const sevenDaysStart = startOfLocalDay(new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000));
 
-  const events = await prisma.aiUsageEvent.findMany({
-    where: {
-      tenantId,
-      createdAt: { gte: sevenDaysStart },
-    },
-    orderBy: { createdAt: "asc" },
-  });
+  const rows = await prisma.$queryRaw<AiUsageAggregateRow[]>(Prisma.sql`
+    SELECT
+      DATE_TRUNC('day', created_at)::date AS "date",
+      provider,
+      model,
+      COUNT(*)::int AS "requests",
+      COUNT(*) FILTER (
+        WHERE status <> 'failed' AND cache_hit = false
+      )::int AS "generated",
+      COUNT(*) FILTER (
+        WHERE status <> 'failed' AND cache_hit = true
+      )::int AS "cacheHits",
+      COUNT(*) FILTER (WHERE status = 'failed')::int AS "failed",
+      COALESCE(SUM(tokens_in), 0)::double precision AS "tokensIn",
+      COALESCE(SUM(tokens_out), 0)::double precision AS "tokensOut"
+    FROM ai_usage_events
+    WHERE tenant_id = ${tenantId}
+      AND created_at >= ${sevenDaysStart}
+    GROUP BY 1, provider, model
+    ORDER BY 1 ASC, provider ASC, model ASC
+  `);
 
   const today = emptyBucket();
   const byProvider = new Map<string, AiUsageBucket>();
@@ -64,21 +92,31 @@ export async function getAiUsageSummary(tenantId: string) {
     sevenDays.set(formatDateKey(date), emptyBucket());
   }
 
-  for (const event of events) {
-    const bucketKey = formatDateKey(event.createdAt);
-    addToBucket(sevenDays.get(bucketKey) ?? emptyBucket(), event);
+  const todayKey = formatDateKey(todayStart);
+  for (const row of rows) {
+    const bucketKey = formatDateKey(row.date);
+    const aggregate = {
+      requests: Number(row.requests),
+      generated: Number(row.generated),
+      cacheHits: Number(row.cacheHits),
+      failed: Number(row.failed),
+      tokensIn: Number(row.tokensIn),
+      tokensOut: Number(row.tokensOut),
+    };
 
-    if (event.createdAt >= todayStart) {
-      addToBucket(today, event);
-    }
+    const dailyBucket = sevenDays.get(bucketKey) ?? emptyBucket();
+    mergeBucket(dailyBucket, aggregate);
+    sevenDays.set(bucketKey, dailyBucket);
 
-    const providerBucket = byProvider.get(event.provider) ?? emptyBucket();
-    addToBucket(providerBucket, event);
-    byProvider.set(event.provider, providerBucket);
+    if (bucketKey === todayKey) mergeBucket(today, aggregate);
 
-    const modelKey = `${event.provider}:${event.model}`;
+    const providerBucket = byProvider.get(row.provider) ?? emptyBucket();
+    mergeBucket(providerBucket, aggregate);
+    byProvider.set(row.provider, providerBucket);
+
+    const modelKey = `${row.provider}:${row.model}`;
     const modelBucket = byModel.get(modelKey) ?? emptyBucket();
-    addToBucket(modelBucket, event);
+    mergeBucket(modelBucket, aggregate);
     byModel.set(modelKey, modelBucket);
   }
 
@@ -104,18 +142,13 @@ function emptyBucket(): AiUsageBucket {
   };
 }
 
-function addToBucket(bucket: AiUsageBucket, event: {
-  status: string;
-  cacheHit: boolean;
-  tokensIn: number;
-  tokensOut: number;
-}) {
-  bucket.requests += 1;
-  if (event.status === "failed") bucket.failed += 1;
-  else if (event.cacheHit) bucket.cacheHits += 1;
-  else bucket.generated += 1;
-  bucket.tokensIn += event.tokensIn;
-  bucket.tokensOut += event.tokensOut;
+function mergeBucket(bucket: AiUsageBucket, aggregate: AiUsageBucket): void {
+  bucket.requests += aggregate.requests;
+  bucket.generated += aggregate.generated;
+  bucket.cacheHits += aggregate.cacheHits;
+  bucket.failed += aggregate.failed;
+  bucket.tokensIn += aggregate.tokensIn;
+  bucket.tokensOut += aggregate.tokensOut;
 }
 
 function startOfLocalDay(date: Date): Date {
@@ -124,7 +157,8 @@ function startOfLocalDay(date: Date): Date {
   return result;
 }
 
-function formatDateKey(date: Date): string {
+function formatDateKey(date: Date | string): string {
+  if (typeof date === "string") return date.slice(0, 10);
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");

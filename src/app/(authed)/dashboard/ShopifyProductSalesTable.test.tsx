@@ -39,6 +39,27 @@ describe("Shopify product sales dashboard table", () => {
     expect(markup).toContain("$190.04");
   });
 
+  it("keeps the product list in a ten-row scroll viewport", () => {
+    const markup = renderToStaticMarkup(
+      <ShopifyProductSalesPanel
+        data={{
+          ...baseData,
+          rows: Array.from({ length: 12 }, (_, index) => ({
+            ...baseData.rows[0],
+            productTitle: `Product ${index + 1}`,
+          })),
+        }}
+        onRetry={() => undefined}
+      />,
+    );
+
+    expect(markup).toContain('data-testid="shopify-product-sales-viewport"');
+    expect(markup).toContain('aria-label="Product sales table"');
+    expect(markup).toContain("max-height:432px");
+    expect(markup).toContain("overflow-y:auto");
+    expect(markup).toContain("Product 12");
+  });
+
   it("shows Store, preserves same-title rows, and keeps empty titles as None in All shops", () => {
     const markup = renderToStaticMarkup(
       <ShopifyProductSalesPanel

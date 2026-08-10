@@ -19,6 +19,17 @@ export type InkhubSyncInput = {
 
 type JsonRecord = Record<string, unknown>;
 
+type ListingMatch = {
+  id: string | null;
+  listingId: string | null;
+};
+
+type ListingLookup = {
+  variantById: Map<string, ListingMatch>;
+  variantBySku: Map<string, ListingMatch>;
+  listingByProductId: Map<string, ListingMatch>;
+};
+
 function record(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonRecord) : {};
 }
@@ -96,38 +107,83 @@ function printifyVariantId(item: InkhubOrderItem): string | null {
   return text(item.variantId);
 }
 
-async function findListingMatch(tenantId: string, storeId: string, item: InkhubOrderItem) {
-  const productId = printifyProductId(item);
-  const variantId = printifyVariantId(item);
-  const sku = text(item.SKU ?? item.sku);
+async function preloadListingMatches(
+  tenantId: string,
+  storeId: string,
+  orders: JsonRecord[],
+): Promise<ListingLookup> {
+  const items = orders.flatMap(asOrderItems);
+  const productIds = [...new Set(items.map(printifyProductId).filter((value): value is string => Boolean(value)))];
+  const variantIds = [...new Set(items.map(printifyVariantId).filter((value): value is string => Boolean(value)))];
+  const skus = [...new Set(items.map((item) => text(item.SKU ?? item.sku)).filter((value): value is string => Boolean(value)))];
 
+  const [variantsById, listingsByProductId, variantsBySku] = await Promise.all([
+    variantIds.length > 0
+      ? prisma.listingVariant.findMany({
+          where: {
+            printifyVariantId: { in: variantIds },
+            listing: { tenantId, storeId },
+          },
+          select: { id: true, listingId: true, printifyVariantId: true },
+        })
+      : Promise.resolve([]),
+    productIds.length > 0
+      ? prisma.listing.findMany({
+          where: { tenantId, storeId, printifyProductId: { in: productIds } },
+          select: { id: true, printifyProductId: true },
+        })
+      : Promise.resolve([]),
+    skus.length > 0
+      ? prisma.listingVariant.findMany({
+          where: {
+            sku: { in: skus },
+            listing: { tenantId, storeId },
+          },
+          select: { id: true, listingId: true, sku: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const variantById = new Map<string, ListingMatch>();
+  for (const variant of variantsById) {
+    if (variant.printifyVariantId) {
+      variantById.set(variant.printifyVariantId, { id: variant.id, listingId: variant.listingId });
+    }
+  }
+
+  const variantBySku = new Map<string, ListingMatch>();
+  for (const variant of variantsBySku) {
+    if (variant.sku) {
+      variantBySku.set(variant.sku, { id: variant.id, listingId: variant.listingId });
+    }
+  }
+
+  const listingByProductId = new Map<string, ListingMatch>();
+  for (const listing of listingsByProductId) {
+    if (listing.printifyProductId) {
+      listingByProductId.set(listing.printifyProductId, { id: null, listingId: listing.id });
+    }
+  }
+
+  return { variantById, variantBySku, listingByProductId };
+}
+
+function resolveListingMatch(item: InkhubOrderItem, lookup: ListingLookup): ListingMatch {
+  const variantId = printifyVariantId(item);
   if (variantId) {
-    const variant = await prisma.listingVariant.findFirst({
-      where: {
-        printifyVariantId: variantId,
-        listing: { tenantId, storeId },
-      },
-      select: { id: true, listingId: true },
-    });
+    const variant = lookup.variantById.get(variantId);
     if (variant) return variant;
   }
 
+  const productId = printifyProductId(item);
   if (productId) {
-    const listing = await prisma.listing.findFirst({
-      where: { tenantId, storeId, printifyProductId: productId },
-      select: { id: true },
-    });
-    if (listing) return { id: null, listingId: listing.id };
+    const listing = lookup.listingByProductId.get(productId);
+    if (listing) return listing;
   }
 
+  const sku = text(item.SKU ?? item.sku);
   if (sku) {
-    const variant = await prisma.listingVariant.findFirst({
-      where: {
-        sku,
-        listing: { tenantId, storeId },
-      },
-      select: { id: true, listingId: true },
-    });
+    const variant = lookup.variantBySku.get(sku);
     if (variant) return variant;
   }
 
@@ -154,6 +210,7 @@ async function upsertOrder(
   storeId: string,
   shopId: number,
   rawOrder: JsonRecord,
+  listingLookup: ListingLookup,
 ) {
   const inkhubOrderId = integer(rawOrder.id);
   if (inkhubOrderId === null) throw new Error("Inkhub order is missing a numeric id");
@@ -165,9 +222,7 @@ async function upsertOrder(
   const inkhubStatus = text(rawOrder.status) ?? text(rawOrder.printifyStatus);
   const costs = normalizeInkhubOrderCosts(rawOrder);
   const rawItems = asOrderItems(rawOrder);
-  const lineMatches = await Promise.all(
-    rawItems.map((item) => findListingMatch(tenantId, storeId, item)),
-  );
+  const lineMatches = rawItems.map((item) => resolveListingMatch(item, listingLookup));
 
   const existingByShopify = shopifyOrderId
     ? await prisma.order.findFirst({ where: { shopifyOrderId } })
@@ -286,9 +341,11 @@ export async function syncInkhubStore(input: InkhubSyncInput) {
     totalPages = Math.max(totalPages, result.totalPages);
     ordersSeen += result.items.length;
 
+    const syncableOrders = result.items.filter((item) => !recent || withinRecentWindow(item, cutoff));
+    const listingLookup = await preloadListingMatches(input.tenantId, input.storeId, syncableOrders);
     for (const item of result.items) {
       if (recent && !withinRecentWindow(item, cutoff)) continue;
-      await upsertOrder(input.tenantId, input.storeId, input.shopId, item);
+      await upsertOrder(input.tenantId, input.storeId, input.shopId, item, listingLookup);
       ordersSynced += 1;
     }
 

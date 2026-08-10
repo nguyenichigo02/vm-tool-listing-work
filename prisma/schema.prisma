@@ -841,6 +841,7 @@ model Listing {
   publishJobs           PublishJob[]
 
   @@index([tenantId, status])
+  @@index([tenantId, storeId, printifyProductId])
   @@index([storeId])
   @@index([wizardDraftId])
   @@index([designId])
@@ -860,6 +861,8 @@ model ListingVariant {
   listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
 
   @@index([listingId])
+  @@index([printifyVariantId, listingId])
+  @@index([sku, listingId])
   @@map("listing_variants")
 }
 
@@ -980,6 +983,7 @@ model Order {
 
   @@unique([tenantId, inkhubShopId, inkhubOrderId], name: "orders_tenant_inkhub_shop_order_key")
   @@index([tenantId, createdAt])
+  @@index([tenantId, listingId])
   @@index([storeId])
   @@index([listingId])
   @@index([tenantId, inkhubShopId, inkhubCreatedAt])
@@ -1304,6 +1308,7 @@ model MailboxConversation {
   @@unique([mailboxId, gmailThreadId])
   @@index([mailboxId, status, lastActivityAt])
   @@index([mailboxId, rtLastUpdatedAt])
+  @@index([mailboxId, isUnread])
   @@map("mailbox_conversations")
 }
 
@@ -1371,6 +1376,7 @@ model GmailMessageLink {
   @@unique([mailboxId, rtTransactionId])
   @@index([mailboxId, gmailThreadId])
   @@index([mailboxId, rfcMessageId])
+  @@index([mailboxId, conversationId, gmailInternalDate])
   @@map("gmail_message_links")
 }
 
@@ -1409,6 +1415,7 @@ model GmailLabelOperation {
 
   @@index([state, nextAttemptAt])
   @@index([mailboxId, createdAt])
+  @@index([mailboxId, state, type])
   @@map("gmail_label_operations")
 }
 

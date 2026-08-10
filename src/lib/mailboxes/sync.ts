@@ -928,17 +928,13 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
       `[MailboxSync] persist_start mailboxId=${mailbox.id} messages=${messages.length} cursor=${lastCommittedUid}`,
     );
     for (const message of [...messages].sort((left, right) => Number(right.uid - left.uid))) {
-      const existingLink = await prisma.gmailMessageLink.findUnique({
-        where: { mailboxId_gmailMessageId: { mailboxId: mailbox.id, gmailMessageId: message.gmailMessageId } },
-        select: { conversationId: true, rtTicketId: true, rtTransactionId: true },
-      });
-      const isExistingLinked = Boolean(existingLink?.conversationId && existingLink.rtTicketId && existingLink.rtTransactionId);
-      if (isExistingLinked) existingLinked += 1;
       const committedUid = await prisma.$transaction(
         async (tx) => {
           let link = await tx.gmailMessageLink.findUnique({
             where: { mailboxId_gmailMessageId: { mailboxId: mailbox.id, gmailMessageId: message.gmailMessageId } },
           });
+          const isExistingLinked = Boolean(link?.conversationId && link.rtTicketId && link.rtTransactionId);
+          if (isExistingLinked) existingLinked += 1;
           let conversation = await tx.mailboxConversation.findUnique({
             where: { mailboxId_gmailThreadId: { mailboxId: mailbox.id, gmailThreadId: message.gmailThreadId } },
             include: { labels: { include: { label: true } } },
@@ -1035,10 +1031,12 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
             if (!scannedLatest || message.internalDate.getTime() > scannedLatest.internalDate.getTime()) {
               latestScannedMessageByConversation.set(link.conversationId, message);
             }
-            const currentConversation = await tx.mailboxConversation.findUnique({
-              where: { id: link.conversationId },
-              select: { subject: true, articleCount: true, rtLastUpdatedAt: true, lastActivityAt: true },
-            });
+            const currentConversation = conversation?.id === link.conversationId
+              ? conversation
+              : await tx.mailboxConversation.findUnique({
+                  where: { id: link.conversationId },
+                  select: { subject: true, articleCount: true, rtLastUpdatedAt: true, lastActivityAt: true },
+                });
             const latestMessagePreview = summarizeMessagePreview(message);
             const isLatestMessage = message.internalDate.getTime()
               >= (currentConversation?.lastActivityAt?.getTime() ?? 0);
@@ -1104,12 +1102,28 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
       processed += 1;
     }
 
-    for (const conversationId of touchedConversationIds) {
-      const links = await prisma.gmailMessageLink.findMany({
-        where: { mailboxId: mailbox.id, conversationId },
-        orderBy: { gmailInternalDate: "asc" },
-        select: { direction: true, gmailInternalDate: true, createdAt: true },
-      });
+    const touchedConversationIdsList = [...touchedConversationIds];
+    const touchedLinks = touchedConversationIdsList.length > 0
+      ? await prisma.gmailMessageLink.findMany({
+          where: { mailboxId: mailbox.id, conversationId: { in: [...touchedConversationIds] } },
+          orderBy: [
+            { conversationId: "asc" },
+            { gmailInternalDate: "asc" },
+            { createdAt: "asc" },
+          ],
+          select: { conversationId: true, direction: true, gmailInternalDate: true, createdAt: true },
+        })
+      : [];
+    const linksByConversationId = new Map<string, typeof touchedLinks>();
+    for (const link of touchedLinks) {
+      if (!link.conversationId) continue;
+      const links = linksByConversationId.get(link.conversationId) ?? [];
+      links.push(link);
+      linksByConversationId.set(link.conversationId, links);
+    }
+
+    for (const conversationId of touchedConversationIdsList) {
+      const links = linksByConversationId.get(conversationId) ?? [];
       const messageCount = links.length;
       const inbound = links.find((link) => link.direction === "INBOUND");
       const responseStartedAt = inbound?.gmailInternalDate ?? inbound?.createdAt ?? null;

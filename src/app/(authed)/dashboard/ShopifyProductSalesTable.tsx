@@ -99,24 +99,36 @@ export function ShopifyProductSalesPanel({
       ) : data.rows.length === 0 ? (
         <div style={emptyStateStyle}>No Shopify product sales for this period</div>
       ) : (
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ borderCollapse: "collapse", fontSize: 12, minWidth: 720, width: "100%" }}>
+        <section
+          aria-label="Product sales table"
+          data-testid="shopify-product-sales-viewport"
+          style={productTableViewportStyle}
+        >
+          <table
+            style={{
+              borderCollapse: "collapse",
+              fontSize: 12,
+              lineHeight: "16px",
+              minWidth: 720,
+              width: "100%",
+            }}
+          >
             <thead>
               <tr>
-                {showStore && <th style={headerCellStyle}>Store</th>}
-                <th style={headerCellStyle}>Product title</th>
-                <th style={{ ...headerCellStyle, textAlign: "right" }}>Net items sold</th>
-                <th style={{ ...headerCellStyle, textAlign: "right" }}>Total sales</th>
+                {showStore && <th style={stickyHeaderCellStyle}>Store</th>}
+                <th style={stickyHeaderCellStyle}>Product title</th>
+                <th style={{ ...stickyHeaderCellStyle, textAlign: "right" }}>Net items sold</th>
+                <th style={{ ...stickyHeaderCellStyle, textAlign: "right" }}>Total sales</th>
               </tr>
             </thead>
             <tbody>
               <tr style={{ background: "var(--bg-secondary)" }}>
-                {showStore && <td style={bodyCellStyle}>Summary</td>}
-                <td style={{ ...bodyCellStyle, fontWeight: 800 }}>Summary</td>
-                <td style={{ ...numericCellStyle, fontWeight: 800 }}>
+                {showStore && <td style={summaryCellStyle}>Summary</td>}
+                <td style={{ ...summaryCellStyle, fontWeight: 800 }}>Summary</td>
+                <td style={{ ...summaryNumericCellStyle, fontWeight: 800 }}>
                   {data.summary.netItemsSold.toLocaleString("en-US")}
                 </td>
-                <td style={{ ...numericCellStyle, fontWeight: 800 }}>
+                <td style={{ ...summaryNumericCellStyle, fontWeight: 800 }}>
                   {formatSummary(data.summary.totalSalesByCurrency)}
                 </td>
               </tr>
@@ -125,7 +137,7 @@ export function ShopifyProductSalesPanel({
               ))}
             </tbody>
           </table>
-        </div>
+        </section>
       )}
     </section>
   );
@@ -284,15 +296,43 @@ const headerCellStyle = {
   whiteSpace: "nowrap" as const,
 };
 
+const stickyHeaderCellStyle = {
+  ...headerCellStyle,
+  position: "sticky" as const,
+  top: 0,
+  zIndex: 2,
+};
+
 const bodyCellStyle = {
   borderTop: "1px solid var(--border-default)",
   padding: 10,
+  whiteSpace: "nowrap" as const,
 };
 
 const numericCellStyle = {
   ...bodyCellStyle,
   textAlign: "right" as const,
   whiteSpace: "nowrap" as const,
+};
+
+const summaryCellStyle = {
+  ...bodyCellStyle,
+  background: "var(--bg-secondary)",
+  position: "sticky" as const,
+  top: 36,
+  zIndex: 1,
+};
+
+const summaryNumericCellStyle = {
+  ...summaryCellStyle,
+  textAlign: "right" as const,
+};
+
+const productTableViewportStyle = {
+  maxHeight: 432,
+  overflowX: "auto" as const,
+  overflowY: "auto" as const,
+  overscrollBehavior: "contain" as const,
 };
 
 const emptyStateStyle = {

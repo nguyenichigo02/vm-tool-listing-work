@@ -238,7 +238,6 @@ async function requireMailbox(tenantId: string, storeId: string, mailboxId: stri
       labels: {
         where: { state: "ACTIVE" },
         orderBy: { name: "asc" },
-        include: { _count: { select: { conversations: true } } },
       },
     },
   });
@@ -510,35 +509,22 @@ async function handleListLabels(request: NextRequest, tenantId: string) {
   if (selectedLabelId && !selectedLabel) return errorJson("Label not found", 404);
   const countableLabels = labels.filter((label) => label.type === "USER");
 
-  const [statusCounts, labelCounts] = await Promise.all([
-    Promise.all(
-      (["active", "pending", "closed"] as AppStatus[]).map(async (appStatus) => [
-        appStatus,
-        await prisma.mailboxConversation.count({
-          where: mailboxConversationWhere({
+  const labelCounts = countableLabels.length > 0
+    ? await prisma.conversationLabel.groupBy({
+        by: ["labelId"],
+        where: {
+          label: { type: "USER" },
+          conversation: {
             mailboxId: mailbox.id,
-            status: appStatus,
-            labelId: selectedLabel?.id ?? null,
-          }),
-        }),
-      ] as const),
-    ),
-    Promise.all(
-      countableLabels.map(async (label) => [
-        label.id,
-        await prisma.mailboxConversation.count({
-          where: mailboxConversationWhere({
-            mailboxId: mailbox.id,
-            status: effectiveStatus,
-            labelId: label.id,
-          }),
-        }),
-      ] as const),
-    ),
-  ]);
-
-  const statusCountMap = Object.fromEntries(statusCounts) as Record<AppStatus, number>;
-  const labelCountMap = new Map(labelCounts);
+            ...(effectiveStatus ? { status: effectiveStatus } : {}),
+          },
+        },
+        _count: { _all: true },
+      })
+    : [];
+  const labelCountMap = new Map(
+    labelCounts.map((row) => [row.labelId, row._count._all]),
+  );
 
   return json({
     labels: labels.map((label) => ({
@@ -549,7 +535,6 @@ async function handleListLabels(request: NextRequest, tenantId: string) {
       state: label.state,
       ...(label.type === "USER" ? { conversationCount: labelCountMap.get(label.id) ?? 0 } : {}),
     })),
-    statusCounts: statusCountMap,
   });
 }
 
@@ -683,20 +668,25 @@ async function handleDeleteLabel(
   if (!mailbox) return errorJson("Forbidden — mailbox not found or inactive", 403);
   const label = await prisma.gmailLabel.findFirst({
     where: { id: labelId, mailboxId: mailbox.id, type: "USER", isMutable: true },
-    include: { conversations: true },
+    select: {
+      id: true,
+      name: true,
+      _count: { select: { conversations: true } },
+    },
   });
   if (!label) return errorJson("Label not found", 404);
 
+  const affectedConversationCount = label._count.conversations;
   await prisma.gmailLabel.update({ where: { id: label.id }, data: { state: "PENDING_DELETE" } });
   const operation = await createLabelOperation({
     mailboxId: mailbox.id,
     actorUserId,
     labelId: label.id,
     type: "DELETE",
-    desiredPayload: { labelName: label.name, affectedConversationCount: label.conversations.length },
+    desiredPayload: { labelName: label.name, affectedConversationCount },
     requestId: request.headers.get("Idempotency-Key") ?? `delete:${label.id}`,
   });
-  return json({ operation, affectedConversationCount: label.conversations.length }, 202);
+  return json({ operation, affectedConversationCount }, 202);
 }
 
 async function handleListMailboxes(request: NextRequest, tenantId: string) {
@@ -718,12 +708,11 @@ async function handleListMailboxes(request: NextRequest, tenantId: string) {
     },
   });
 
-  const unreadCounts = await Promise.all(
-    mailboxes.map(async (mailbox) => [
-      mailbox.id,
-      await prisma.mailboxConversation.count({
+  const unreadCounts = mailboxes.length > 0
+    ? await prisma.mailboxConversation.groupBy({
+        by: ["mailboxId"],
         where: {
-          mailboxId: mailbox.id,
+          mailboxId: { in: mailboxes.map((mailbox) => mailbox.id) },
           isUnread: true,
           labels: {
             some: {
@@ -734,10 +723,12 @@ async function handleListMailboxes(request: NextRequest, tenantId: string) {
             },
           },
         },
-      }),
-    ] as const),
+        _count: { _all: true },
+      })
+    : [];
+  const unreadCountByMailboxId = new Map(
+    unreadCounts.map((row) => [row.mailboxId, row._count._all]),
   );
-  const unreadCountByMailboxId = new Map(unreadCounts);
 
   return json({
     mailboxes: mailboxes.map((mailbox) => ({

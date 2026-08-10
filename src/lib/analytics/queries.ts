@@ -2,7 +2,26 @@
  * Analytics aggregate queries
  */
 
+import { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
+
+type DateKeyValue = Date | string;
+
+interface OrdersByDayRow {
+  date: DateKeyValue;
+  count: number;
+  revenue: number;
+}
+
+interface TopDesignRow {
+  listingId: string;
+  listingTitle: string;
+  designName: string;
+  previewPath: string | null;
+  orderCount: number;
+  revenue: number;
+}
 
 /**
  * Dashboard summary: designs, listings, orders today, revenue today
@@ -37,11 +56,18 @@ export async function getOrdersByDay(
   from: Date,
   to: Date,
 ): Promise<Array<{ date: string; count: number; revenue: number }>> {
-  const orders = await prisma.order.findMany({
-    where: { tenantId, createdAt: { gte: from, lte: to } },
-    select: { createdAt: true, totalUsd: true },
-    orderBy: { createdAt: "asc" },
-  });
+  const rows = await prisma.$queryRaw<OrdersByDayRow[]>(Prisma.sql`
+    SELECT
+      DATE_TRUNC('day', o.created_at)::date AS "date",
+      COUNT(*)::int AS "count",
+      COALESCE(SUM(o.total_usd), 0)::double precision AS "revenue"
+    FROM orders o
+    WHERE o.tenant_id = ${tenantId}
+      AND o.created_at >= ${from}
+      AND o.created_at <= ${to}
+    GROUP BY 1
+    ORDER BY 1 ASC
+  `);
 
   // Group by date
   const grouped = new Map<string, { count: number; revenue: number }>();
@@ -54,11 +80,11 @@ export async function getOrdersByDay(
     current.setDate(current.getDate() + 1);
   }
 
-  for (const order of orders) {
-    const key = order.createdAt.toISOString().slice(0, 10);
+  for (const row of rows) {
+    const key = dateKey(row.date);
     const existing = grouped.get(key) || { count: 0, revenue: 0 };
-    existing.count++;
-    existing.revenue += order.totalUsd;
+    existing.count += Number(row.count);
+    existing.revenue += Number(row.revenue);
     grouped.set(key, existing);
   }
 
@@ -73,77 +99,42 @@ export async function getOrdersByDay(
  * Top designs by order count
  */
 export async function getTopDesigns(tenantId: string, limit = 10) {
-  // Get orders with listing → listing has wizardDraftId → draft has designId
-  const orders = await prisma.order.findMany({
-    where: { tenantId, listingId: { not: null } },
-    select: {
-      listingId: true,
-      totalUsd: true,
-    },
-  });
+  const safeLimit = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 100) : 10;
+  const rows = await prisma.$queryRaw<TopDesignRow[]>(Prisma.sql`
+    SELECT
+      l.id AS "listingId",
+      l.title AS "listingTitle",
+      COALESCE(NULLIF(d.name, ''), l.title) AS "designName",
+      NULLIF(d.preview_path, '') AS "previewPath",
+      COUNT(*)::int AS "orderCount",
+      COALESCE(SUM(o.total_usd), 0)::double precision AS "revenue"
+    FROM orders o
+    INNER JOIN listings l
+      ON l.id = o.listing_id
+     AND l.tenant_id = ${tenantId}
+    LEFT JOIN wizard_drafts wd ON wd.id = l.wizard_draft_id
+    LEFT JOIN designs d
+      ON d.id = wd.design_id
+     AND d.tenant_id = ${tenantId}
+    WHERE o.tenant_id = ${tenantId}
+      AND o.listing_id IS NOT NULL
+    GROUP BY l.id, l.title, d.name, d.preview_path
+    ORDER BY COUNT(*) DESC, l.id ASC
+    LIMIT ${safeLimit}
+  `);
 
-  // Group by listingId
-  const listingStats = new Map<string, { orders: number; revenue: number }>();
-  for (const order of orders) {
-    if (!order.listingId) continue;
-    const existing = listingStats.get(order.listingId) || { orders: 0, revenue: 0 };
-    existing.orders++;
-    existing.revenue += order.totalUsd;
-    listingStats.set(order.listingId, existing);
-  }
+  return rows.map((row) => ({
+    listingId: row.listingId,
+    listingTitle: row.listingTitle,
+    designName: row.designName,
+    previewPath: row.previewPath,
+    orderCount: Number(row.orderCount),
+    revenue: Math.round(Number(row.revenue) * 100) / 100,
+  }));
+}
 
-  // Get listing details
-  const listingIds = Array.from(listingStats.keys());
-  if (listingIds.length === 0) return [];
-
-  const listings = await prisma.listing.findMany({
-    where: { id: { in: listingIds } },
-    select: {
-      id: true,
-      title: true,
-      wizardDraftId: true,
-    },
-  });
-
-  // Get design info via wizard drafts
-  const draftIds = listings.map((l) => l.wizardDraftId).filter(Boolean) as string[];
-  const drafts = draftIds.length > 0
-    ? await prisma.wizardDraft.findMany({
-        where: { id: { in: draftIds } },
-        select: { id: true, designId: true },
-      })
-    : [];
-
-  const designIds = drafts.map((d) => d.designId).filter(Boolean) as string[];
-  const designs = designIds.length > 0
-    ? await prisma.design.findMany({
-        where: { id: { in: designIds } },
-        select: { id: true, name: true, previewPath: true },
-      })
-    : [];
-
-  const designMap = new Map(designs.map((d) => [d.id, d]));
-  const draftDesignMap = new Map(drafts.map((d) => [d.id, d.designId]));
-
-  // Build results
-  const results = listings.map((listing) => {
-    const stats = listingStats.get(listing.id) || { orders: 0, revenue: 0 };
-    const designId = listing.wizardDraftId ? draftDesignMap.get(listing.wizardDraftId) : null;
-    const design = designId ? designMap.get(designId) : null;
-
-    return {
-      listingId: listing.id,
-      listingTitle: listing.title,
-      designName: design?.name || listing.title,
-      previewPath: design?.previewPath || null,
-      orderCount: stats.orders,
-      revenue: Math.round(stats.revenue * 100) / 100,
-    };
-  });
-
-  return results
-    .sort((a, b) => b.orderCount - a.orderCount)
-    .slice(0, limit);
+function dateKey(value: DateKeyValue): string {
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
 }
 
 /**

@@ -50,7 +50,7 @@ export async function getListingOrderStats(
       AND COALESCE(oli.listing_id, o.listing_id) IN (${Prisma.join(listingIds)})
       AND o.created_at >= ${from}
       AND o.created_at < ${toExclusive}
-    GROUP BY oli.listing_id, DATE_TRUNC('day', o.created_at)::date
+    GROUP BY COALESCE(oli.listing_id, o.listing_id), DATE_TRUNC('day', o.created_at)::date
     ORDER BY DATE_TRUNC('day', o.created_at)::date ASC
   `);
 
