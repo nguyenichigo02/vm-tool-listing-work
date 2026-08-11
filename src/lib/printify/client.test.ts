@@ -55,6 +55,23 @@ test("PrintifyClient retries transient network failures for GET catalog requests
   }
 });
 
+test("catalog variants request can include out-of-stock variants", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = "";
+  globalThis.fetch = (async (url) => {
+    requestedUrl = String(url);
+    return new Response(JSON.stringify({ variants: [] }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const client = new PrintifyClient("token");
+    await client.getBlueprintVariants(706, 99, { includeOutOfStock: true });
+    assert.match(requestedUrl, /show-out-of-stock=true/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("PrintifyClient retries pre-connect network failures for POST requests", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;

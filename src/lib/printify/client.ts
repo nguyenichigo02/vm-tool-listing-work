@@ -242,9 +242,11 @@ export class PrintifyClient {
   async getBlueprintVariants(
     blueprintId: number,
     printProviderId: number,
+    options: { includeOutOfStock?: boolean } = {},
   ): Promise<{ variants: Variant[] }> {
+    const query = options.includeOutOfStock ? "?show-out-of-stock=true" : "";
     return this.request<{ variants: Variant[] }>(
-      `/catalog/blueprints/${blueprintId}/print_providers/${printProviderId}/variants.json`,
+      `/catalog/blueprints/${blueprintId}/print_providers/${printProviderId}/variants.json${query}`,
     );
   }
 
