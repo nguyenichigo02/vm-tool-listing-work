@@ -13,12 +13,12 @@ import {
 import { resolveEffectivePlacementData } from "@/lib/mockup/plan";
 import {
   buildCustomMockupImageRows,
-  buildVariantColorLookup,
 } from "@/lib/mockup/printify-poll-worker";
 import { getMockupCompositeQueue, getPrintifyMockupQueue } from "@/lib/mockup/queue";
 import { buildListingReadyPlacementData } from "@/lib/placement/auto-place";
 import { DEFAULT_PLACEMENT, DEFAULT_PRINT_AREA } from "@/lib/placement/types";
 import { getClientForStore } from "@/lib/printify/account";
+import { buildVariantColorLookup } from "@/lib/printify/catalog-variant-lookup";
 import { createOrUpdatePrintifyProduct, ensurePrintifyImage } from "@/lib/printify/product";
 import { sseChannels } from "@/lib/sse/channel";
 import { formatTemplateMissing, getTemplateReadiness } from "@/lib/stores/template-readiness";
@@ -238,12 +238,10 @@ export async function prepareMockupGeneration(
     );
   }
 
-  const { client, externalShopId } = await getClientForStore(draft.storeId!);
+  const { client, externalShopId, merchantAccountId } = await getClientForStore(draft.storeId!);
   const variantColorLookup = await buildVariantColorLookup({
-    storeId: draft.storeId!,
     draftId: draft.id,
-    client,
-    externalShopId,
+    preferredAccountId: merchantAccountId,
   });
   const printifyColorHexes = await prisma.printifyVariantCache.findMany({
     where: {

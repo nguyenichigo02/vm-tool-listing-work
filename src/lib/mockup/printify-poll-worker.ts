@@ -10,6 +10,9 @@ import { cacheRemoteMockupImage } from "./remote-media";
 import { buildCustomMockupSourceUrl, buildLibraryMockupUrl, type MockupSourceType } from "./source-url";
 import { sseChannels } from "../sse/channel";
 import { redisConnection } from "@/lib/queue/queue";
+import { buildVariantColorLookup, normalizeColorKey } from "../printify/catalog-variant-lookup";
+
+export { startPrintifyCatalogRefreshWorker } from "../printify/catalog-refresh-worker";
 
 const concurrency = parseInt(process.env.PRINTIFY_MOCKUP_WORKER_CONCURRENCY || "2", 10);
 const PRINTIFY_MOCKUP_QUEUE_NAME = "printify-mockup-poll-queue";
@@ -64,7 +67,7 @@ export async function processPrintifyMockupPollJob(
         ? await resolveColorNamesForFilter(draftId, colorFilterIds)
         : null;
 
-    const { client, externalShopId } = await getClientForStore(storeId);
+    const { client, externalShopId, merchantAccountId } = await getClientForStore(storeId);
     const mockups = await pollPrintifyMockups({
       client,
       shopId: externalShopId,
@@ -74,10 +77,8 @@ export async function processPrintifyMockupPollJob(
     });
 
     const variantColorLookup = await buildVariantColorLookup({
-      storeId,
       draftId,
-      client,
-      externalShopId,
+      preferredAccountId: merchantAccountId,
     });
     const printifyRows = (await buildMockupImageRows({ mockups, variantColorLookup })).filter(
       (row) => !allowedColorNames || allowedColorNames.has(normalizeColorKey(row.colorName)),
@@ -573,92 +574,6 @@ export async function buildMockupImageRows(input: {
   }
 
   return rows;
-}
-
-export async function buildVariantColorLookup(input: {
-  storeId: string;
-  draftId: string;
-  client: Awaited<ReturnType<typeof getClientForStore>>["client"];
-  externalShopId: number;
-}): Promise<Map<number, { colorName: string }>> {
-  const draft = await prisma.wizardDraft.findUnique({
-    where: { id: input.draftId },
-    include: {
-      template: true,
-      store: {
-        include: {
-          colors: true,
-        },
-      },
-    },
-  });
-
-  const lookup = new Map<number, { colorName: string }>();
-  if (!draft) return lookup;
-
-  let template = draft.template;
-  if (!template && draft.storeId) {
-    template = await prisma.storeMockupTemplate.findFirst({
-      where: { storeId: draft.storeId, isDefault: true },
-    });
-  }
-  if (!template) return lookup;
-
-  const enabledVariantIds =
-    draft.enabledVariantIdsOverride.length > 0
-      ? draft.enabledVariantIdsOverride
-      : template.enabledVariantIds;
-  const enabledVariantSet = new Set(enabledVariantIds);
-  const selectedColorSet = new Set(draft.enabledColorIds);
-  const selectedColors =
-    draft.store?.colors.filter((color) => selectedColorSet.has(color.id)) ?? [];
-
-  const variantResponse = await input.client.getBlueprintVariants(
-    template.printifyBlueprintId,
-    template.printifyPrintProviderId,
-  );
-
-  for (const variant of variantResponse.variants) {
-    if (!enabledVariantSet.has(variant.id)) continue;
-    const color = selectedColors.find((candidate) =>
-      variantMatchesColor(variant, {
-        name: candidate.name,
-        printifyColorId: candidate.printifyColorId,
-      }),
-    );
-    if (color) lookup.set(variant.id, { colorName: color.name });
-  }
-
-  return lookup;
-}
-
-function variantMatchesColor(
-  variant: { title: string; options?: Record<string, string | undefined> | null },
-  color: { name: string; printifyColorId?: string | null },
-): boolean {
-  const titleParts = variant.title.split(/[/,|]/g);
-  const variantKeys = new Set(
-    [
-      variant.options?.color ?? "",
-      ...Object.values(variant.options ?? {}),
-      variant.title,
-      ...titleParts,
-    ]
-      .filter((value): value is string => Boolean(value))
-      .map(normalizeColorKey),
-  );
-
-  return [color.printifyColorId, color.name].some(
-    (value) => value && variantKeys.has(normalizeColorKey(value)),
-  );
-}
-
-function normalizeColorKey(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
 }
 
 function coerceStringArray(value: unknown): string[] {
