@@ -7,10 +7,12 @@ import {
   ChevronDown,
   Clock3,
   Inbox,
+  LoaderCircle,
   Mail,
   MoreHorizontal,
   Paperclip,
   Plus,
+  Reply,
   RefreshCw,
   Search,
   Send,
@@ -19,16 +21,31 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import {
-  EmailBodyRenderer,
-} from "@/components/mailboxes/EmailBodyRenderer";
+import { EmailBodyRenderer } from "@/components/mailboxes/EmailBodyRenderer";
 import { ReplyRichTextEditor } from "@/components/mailboxes/ReplyRichTextEditor";
 import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
 import { displayMailboxIdentity, parseEmailIdentity } from "@/lib/mailboxes/identity";
+import {
+  mergeOptimisticReplies,
+  parsePendingReplySnapshot,
+  removePersistedOptimisticReplies,
+  resolveReplyTrackingLoss,
+  serializePendingReplySnapshot,
+  type OptimisticReplyConfirmationStatus,
+  type OptimisticReplyStatus,
+  type PendingReplySnapshot,
+  updateOptimisticReplyStatus,
+  updatePendingReplySnapshotStatus,
+} from "@/lib/mailboxes/optimistic-reply";
+import { formatRelativeTime } from "@/lib/mailboxes/relative-time";
 import type { ReplyComposerValue } from "@/lib/mailboxes/reply-content";
+import {
+  GMAIL_CONFIRMATION_WARNING,
+  type MailboxReplyDeliveryStatus,
+} from "@/lib/mailboxes/reply-status";
 
 interface StoreOption {
   id: string;
@@ -75,6 +92,10 @@ interface Conversation {
     latestAdminReplyAt: string | null;
     responseDurationMs: string | number | null;
   } | null;
+  replyState?: {
+    kind: "REPLIED";
+    repliedAt: string;
+  } | null;
   unread?: boolean;
 }
 
@@ -100,6 +121,11 @@ interface Thread {
   displayType?: "email" | "app_reply" | "internal" | "system";
   attachments: EmailAttachment[];
   createdAt: string;
+  optimistic?: boolean;
+  optimisticStatus?: ReplyJobStatus;
+  optimisticError?: string;
+  confirmationStatus?: OptimisticReplyConfirmationStatus;
+  gmailMessageId?: string;
 }
 
 interface ComposerAttachment {
@@ -109,8 +135,20 @@ interface ComposerAttachment {
   byteSize: number;
 }
 
+type ReplyJobStatus = OptimisticReplyStatus;
+
+interface ActiveReplyJob {
+  jobId: string;
+  conversationId: string;
+  storeId: string;
+  mailboxId: string;
+  startedAt: number;
+  optimisticThreadId: string;
+  smtpAccepted?: boolean;
+}
+
 interface EmailAttachment {
-  id: number;
+  id: number | string;
   filename: string;
   size?: string;
   preferences?: Record<string, string>;
@@ -140,6 +178,23 @@ interface Props {
 const POLL_INTERVAL = 45_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const EMPTY_REPLY_CONTENT: ReplyComposerValue = { html: "", text: "" };
+const PENDING_REPLY_STORAGE_KEY = "mockupai:mailbox:pending-reply:v1";
+
+function replyStatusLabel(status?: ReplyJobStatus): string | null {
+  return status === "QUEUED"
+    ? "Queued…"
+    : status === "SENDING"
+      ? "Sending…"
+      : status === "VERIFYING"
+        ? "Verifying…"
+        : status === "SENT"
+          ? "Sent"
+          : status === "FAILED"
+            ? "Failed"
+            : status === "UNKNOWN"
+              ? "Check Sent"
+              : null;
+}
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { cache: "no-store", ...init });
@@ -207,11 +262,15 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedConv, setSelectedConv] = useState<Conversation | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [optimisticReplies, setOptimisticReplies] = useState<Thread[]>([]);
+  const [restoredReplyConversationId, setRestoredReplyConversationId] = useState<string | null>(null);
   const [loadingMailboxes, setLoadingMailboxes] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [replyContent, setReplyContent] = useState<ReplyComposerValue>(EMPTY_REPLY_CONTENT);
   const [sending, setSending] = useState(false);
+  const [activeReplyJobs, setActiveReplyJobs] = useState<ActiveReplyJob[]>([]);
+  const [replyDeliveryJobId, setReplyDeliveryJobId] = useState<string | null>(null);
   const [pendingConversationActionId, setPendingConversationActionId] = useState<string | null>(null);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
@@ -222,6 +281,9 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const [metricsSummary, setMetricsSummary] = useState<ResponseSummaryRow | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const replyJobTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const replyDeliveryNotifiedRef = useRef(new Set<string>());
+  const restoredPendingReplyRef = useRef(false);
   const selectedConversationIdRef = useRef<string | null>(null);
   const conversationPageCacheRef = useRef(
     new Map<string, { conversations: Conversation[]; page: PageInfo }>(),
@@ -291,6 +353,10 @@ const searchActive = debouncedQuery.trim().length > 0;
     setConversationLabelIds([]);
     selectedConversationIdRef.current = null;
     setThreads([]);
+    setOptimisticReplies([]);
+    setActiveReplyJobs([]);
+    setReplyDeliveryJobId(null);
+    setRestoredReplyConversationId(null);
     setConversations([]);
     setPageInfo(null);
     setComposerAttachments([]);
@@ -354,6 +420,7 @@ const searchActive = debouncedQuery.trim().length > 0;
         );
         setConversationLabelIds((resolvedConversation.labels ?? []).map((label) => label.id));
         setThreads(data.threads);
+        setOptimisticReplies((current) => removePersistedOptimisticReplies(current, data.threads));
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Khong the mo conversation");
       } finally {
@@ -963,16 +1030,315 @@ const searchActive = debouncedQuery.trim().length > 0;
     };
   }, [loadConversations, loadMailboxes]);
 
-  const sendReply = async () => {
-    if (!selectedConv || !replyContent.text.trim() || !selectedStoreId || !selectedMailbox) return;
-    setSending(true);
-    const toastId = toast.loading("Sending reply...");
+  useEffect(() => {
+    return () => {
+      for (const timer of replyJobTimersRef.current.values()) clearTimeout(timer);
+      replyJobTimersRef.current.clear();
+    };
+  }, []);
+
+  const updateReplyCard = useCallback(
+    (
+      job: ActiveReplyJob,
+      status: ReplyJobStatus,
+      error?: string,
+      gmailMessageId?: string,
+      confirmationStatus?: OptimisticReplyConfirmationStatus,
+    ) => {
+      setOptimisticReplies((current) => {
+        const updated = updateOptimisticReplyStatus(
+          current,
+          job.optimisticThreadId,
+          status,
+          error,
+          confirmationStatus,
+        );
+        return updated.map((reply) =>
+          String(reply.id) === job.optimisticThreadId && gmailMessageId
+            ? { ...reply, gmailMessageId }
+            : reply,
+        );
+      });
+    },
+    [],
+  );
+
+  const persistPendingReplySnapshot = useCallback((snapshot: PendingReplySnapshot<Thread>) => {
     try {
-      await apiFetch(
+      window.sessionStorage.setItem(PENDING_REPLY_STORAGE_KEY, serializePendingReplySnapshot(snapshot));
+    } catch {
+      // Pending UI state is best-effort; the server-side job remains authoritative.
+    }
+  }, []);
+
+  const clearPendingReplySnapshot = useCallback((jobId?: string) => {
+    try {
+      const raw = window.sessionStorage.getItem(PENDING_REPLY_STORAGE_KEY);
+      const snapshot = raw ? parsePendingReplySnapshot<Thread>(raw) : null;
+      if (!jobId || !snapshot || snapshot.job.jobId === jobId) {
+        window.sessionStorage.removeItem(PENDING_REPLY_STORAGE_KEY);
+      }
+    } catch {
+      window.sessionStorage.removeItem(PENDING_REPLY_STORAGE_KEY);
+    }
+  }, []);
+
+  const updatePendingReplySnapshot = useCallback(
+    (
+      job: ActiveReplyJob,
+      status: ReplyJobStatus,
+      error?: string,
+      confirmationStatus?: OptimisticReplyConfirmationStatus,
+      gmailMessageId?: string,
+    ) => {
+      try {
+        const raw = window.sessionStorage.getItem(PENDING_REPLY_STORAGE_KEY);
+        const snapshot = raw ? parsePendingReplySnapshot<Thread>(raw) : null;
+        if (!snapshot || snapshot.job.jobId !== job.jobId) return;
+        persistPendingReplySnapshot(
+          updatePendingReplySnapshotStatus(
+            snapshot,
+            status,
+            error,
+            confirmationStatus,
+            gmailMessageId,
+          ),
+        );
+      } catch {
+        // The server-side jobs remain authoritative when browser storage is unavailable.
+      }
+    },
+    [persistPendingReplySnapshot],
+  );
+
+  const pollReplyJob = useCallback(async (job: ActiveReplyJob) => {
+    const schedulePoll = (delayMs: number, nextJob: ActiveReplyJob = job) => {
+      const previousTimer = replyJobTimersRef.current.get(job.jobId);
+      if (previousTimer) clearTimeout(previousTimer);
+      const timer = setTimeout(() => {
+        if (replyJobTimersRef.current.get(job.jobId) === timer) {
+          replyJobTimersRef.current.delete(job.jobId);
+        }
+        void pollReplyJob(nextJob);
+      }, delayMs);
+      replyJobTimersRef.current.set(job.jobId, timer);
+    };
+    const removeActiveJob = () => {
+      setActiveReplyJobs((current) => current.filter((item) => item.jobId !== job.jobId));
+      const timer = replyJobTimersRef.current.get(job.jobId);
+      if (timer) clearTimeout(timer);
+      replyJobTimersRef.current.delete(job.jobId);
+    };
+    if (Date.now() - job.startedAt > 15 * 60_000) {
+      const trackingLoss = resolveReplyTrackingLoss(Boolean(job.smtpAccepted));
+      removeActiveJob();
+      setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+      updateReplyCard(
+        job,
+        trackingLoss.status,
+        trackingLoss.error,
+        undefined,
+        trackingLoss.confirmationStatus,
+      );
+      clearPendingReplySnapshot(job.jobId);
+      if (trackingLoss.status === "SENT") toast.warning(trackingLoss.error);
+      else toast.error(trackingLoss.error);
+      return;
+    }
+    try {
+      const data = await apiFetch<{
+        status: MailboxReplyDeliveryStatus;
+        confirmationStatus?: OptimisticReplyConfirmationStatus;
+        errorCode?: string;
+        errorMessage?: string;
+        gmailMessageId?: string;
+      }>(
+        `/api/mailbox-proxy/conversations/${encodeURIComponent(job.conversationId)}/threads/${encodeURIComponent(job.jobId)}?storeId=${encodeURIComponent(job.storeId)}&mailboxId=${encodeURIComponent(job.mailboxId)}`,
+      );
+      if (data.status === "QUEUED" || data.status === "SENDING") {
+        updateReplyCard(job, data.status);
+        schedulePoll(1_500);
+        return;
+      }
+
+      if (data.status === "SENT") {
+        const acceptedJob: ActiveReplyJob = { ...job, smtpAccepted: true };
+        const confirmationStatus = data.confirmationStatus ?? "CONFIRMED";
+        const confirmationWarning = confirmationStatus === "UNKNOWN"
+          ? (data.errorMessage ?? GMAIL_CONFIRMATION_WARNING)
+          : undefined;
+        updateReplyCard(job, "SENT", confirmationWarning, data.gmailMessageId, confirmationStatus);
+        updatePendingReplySnapshot(
+          acceptedJob,
+          "SENT",
+          confirmationWarning,
+          confirmationStatus,
+          data.gmailMessageId,
+        );
+        setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+        if (!replyDeliveryNotifiedRef.current.has(job.jobId)) {
+          replyDeliveryNotifiedRef.current.add(job.jobId);
+          toast.success("Email sent");
+          void loadConversations();
+        }
+        if (confirmationStatus === "PENDING") {
+          setActiveReplyJobs((current) =>
+            current.map((item) => (item.jobId === job.jobId ? acceptedJob : item)),
+          );
+          schedulePoll(1_500, acceptedJob);
+          return;
+        }
+        removeActiveJob();
+        clearPendingReplySnapshot(job.jobId);
+        if (confirmationStatus === "UNKNOWN") {
+          toast.warning(confirmationWarning ?? GMAIL_CONFIRMATION_WARNING);
+          return;
+        }
+        clearConversationPageCache();
+        if (selectedConv?.id === job.conversationId) {
+          void openConversation(selectedConv);
+        }
+        return;
+      }
+      if (data.status === "UNKNOWN") {
+        removeActiveJob();
+        setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+        updateReplyCard(job, "UNKNOWN", data.errorMessage);
+        clearPendingReplySnapshot(job.jobId);
+        toast.error("Reply may have been accepted, but Gmail readback did not confirm it. Check Sent before retrying.");
+        return;
+      }
+      removeActiveJob();
+      setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+      updateReplyCard(job, "FAILED", data.errorMessage);
+      clearPendingReplySnapshot(job.jobId);
+      toast.error(data.errorMessage || "Reply failed. Nothing was sent.");
+    } catch (error) {
+      // A transient status request failure should not turn a successful send
+      // into a duplicate retry from the composer.
+      if (error instanceof Error && error.message === "Reply job not found") {
+        const trackingLoss = resolveReplyTrackingLoss(Boolean(job.smtpAccepted));
+        removeActiveJob();
+        setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+        updateReplyCard(
+          job,
+          trackingLoss.status,
+          trackingLoss.error,
+          undefined,
+          trackingLoss.confirmationStatus,
+        );
+        clearPendingReplySnapshot(job.jobId);
+        if (trackingLoss.status === "SENT") toast.warning(trackingLoss.error);
+        else toast.error(trackingLoss.error);
+        return;
+      }
+      schedulePoll(2_000);
+    }
+  }, [clearConversationPageCache, clearPendingReplySnapshot, loadConversations, openConversation, selectedConv, updatePendingReplySnapshot, updateReplyCard]);
+
+  useEffect(() => {
+    if (!selectedStoreId || restoredPendingReplyRef.current) return;
+    restoredPendingReplyRef.current = true;
+    try {
+      const raw = window.sessionStorage.getItem(PENDING_REPLY_STORAGE_KEY);
+      const snapshot = raw ? parsePendingReplySnapshot<Thread>(raw) : null;
+      if (!snapshot) {
+        if (raw) window.sessionStorage.removeItem(PENDING_REPLY_STORAGE_KEY);
+        return;
+      }
+      if (snapshot.job.storeId !== selectedStoreId) {
+        window.sessionStorage.removeItem(PENDING_REPLY_STORAGE_KEY);
+        return;
+      }
+      setOptimisticReplies([snapshot.reply]);
+      setActiveReplyJobs([snapshot.job]);
+      setReplyDeliveryJobId(snapshot.reply.optimisticStatus === "SENT" ? null : snapshot.job.jobId);
+      setRestoredReplyConversationId(snapshot.job.conversationId);
+      void pollReplyJob(snapshot.job);
+    } catch {
+      window.sessionStorage.removeItem(PENDING_REPLY_STORAGE_KEY);
+    }
+  }, [pollReplyJob, selectedStoreId]);
+
+  useEffect(() => {
+    if (
+      !restoredReplyConversationId
+      || selectedConv
+      || !selectedStoreId
+      || !selectedMailbox
+      || !pageInfo
+      || convLoading
+    ) return;
+    const conversation = conversations.find((item) => item.id === restoredReplyConversationId);
+    const optimisticReply = optimisticReplies.find(
+      (reply) => reply.conversationId === restoredReplyConversationId,
+    );
+    const fallbackConversation: Conversation = {
+      id: restoredReplyConversationId,
+      mailboxId: selectedMailbox.id,
+      number: "",
+      subject: optimisticReply?.subject ?? "Reply in progress",
+      status: "active",
+      updatedAt: optimisticReply?.createdAt ?? new Date().toISOString(),
+      createdAt: optimisticReply?.createdAt ?? new Date().toISOString(),
+      articleCount: 0,
+    };
+    setRestoredReplyConversationId(null);
+    void openConversation(conversation ?? fallbackConversation);
+  }, [convLoading, conversations, openConversation, optimisticReplies, pageInfo, restoredReplyConversationId, selectedConv, selectedMailbox, selectedStoreId]);
+
+  const sendReply = async () => {
+    if (
+      !selectedConv
+      || !replyContent.text.trim()
+      || !selectedStoreId
+      || !selectedMailbox
+      || replyDeliveryJobId
+    ) return;
+    setSending(true);
+    const toastId = toast.loading("Queuing reply...");
+    const queuedReplyContent = replyContent;
+    const queuedComposerAttachments = composerAttachments;
+    const optimisticThreadId = `optimistic-reply-${crypto.randomUUID()}`;
+    const optimisticReply: Thread = {
+      id: optimisticThreadId,
+      conversationId: selectedConv.id,
+      subject: selectedConv.subject,
+      body: replyContent.html || replyContent.text.trim(),
+      contentType: replyContent.html ? "text/html" : "text/plain",
+      from: selectedMailbox.email,
+      to: "",
+      cc: "",
+      type: "app_reply",
+      sender: selectedMailbox.email,
+      internal: false,
+      hidden: false,
+      displayType: "app_reply",
+      attachments: composerAttachments.map((attachment) => ({
+        id: attachment.id,
+        filename: attachment.filename,
+        size: String(attachment.byteSize),
+      })),
+      createdAt: new Date().toISOString(),
+      optimistic: true,
+      optimisticStatus: "QUEUED",
+    };
+    setOptimisticReplies((current) => [...current, optimisticReply]);
+    const jobContext = {
+      conversationId: selectedConv.id,
+      storeId: selectedStoreId,
+      mailboxId: selectedMailbox.id,
+      optimisticThreadId,
+    };
+    try {
+      const data = await apiFetch<{ jobId: string; status: MailboxReplyDeliveryStatus }>(
         `/api/mailbox-proxy/conversations/${selectedConv.id}/threads?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": crypto.randomUUID(),
+          },
           body: JSON.stringify({
             text: replyContent.text.trim(),
             html: replyContent.html || undefined,
@@ -980,14 +1346,32 @@ const searchActive = debouncedQuery.trim().length > 0;
           }),
         },
       );
-      clearConversationPageCache();
-      toast.success("Da gui reply", { id: toastId });
+      if (!data.jobId) throw new Error("Reply queue did not return a job id");
+      const job: ActiveReplyJob = { ...jobContext, jobId: data.jobId, startedAt: Date.now() };
+      setActiveReplyJobs((current) => [...current, job]);
+      setReplyDeliveryJobId(job.jobId);
       setReplyContent(EMPTY_REPLY_CONTENT);
       setComposerAttachments([]);
-      void openConversation(selectedConv);
-      void loadConversations();
+      updateReplyCard(job, data.status);
+      persistPendingReplySnapshot({
+        job,
+        reply: { ...optimisticReply, optimisticStatus: data.status },
+      });
+      toast.success("Reply queued", { id: toastId });
+      void pollReplyJob(job);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Khong the gui reply", { id: toastId });
+      clearPendingReplySnapshot();
+      setReplyContent(queuedReplyContent);
+      setComposerAttachments(queuedComposerAttachments);
+      setOptimisticReplies((current) =>
+        updateOptimisticReplyStatus(
+          current,
+          optimisticThreadId,
+          "FAILED",
+          e instanceof Error ? e.message : "Unable to queue reply",
+        ),
+      );
+      toast.error(e instanceof Error ? e.message : "Khong the queue reply", { id: toastId });
     } finally {
       setSending(false);
     }
@@ -1042,6 +1426,14 @@ const searchActive = debouncedQuery.trim().length > 0;
       setUploadingAttachment(false);
     }
   };
+
+  const displayedThreads = useMemo(
+    () => mergeOptimisticReplies(
+      threads,
+      optimisticReplies.filter((reply) => reply.conversationId === selectedConv?.id),
+    ),
+    [optimisticReplies, selectedConv?.id, threads],
+  );
 
   return (
     <main style={pageShell}>
@@ -1210,11 +1602,15 @@ const searchActive = debouncedQuery.trim().length > 0;
             {selectedConv ? (
               <ConversationDetail
                 conversation={selectedConv}
-                threads={threads}
+                threads={displayedThreads}
                 loading={detailLoading}
                 labels={labels}
                 replyContent={replyContent}
                 sending={sending}
+                replyPending={Boolean(replyDeliveryJobId)}
+                replyStatus={replyDeliveryJobId
+                  ? optimisticReplies.find((reply) => String(reply.id) === activeReplyJobs.find((job) => job.jobId === replyDeliveryJobId)?.optimisticThreadId)?.optimisticStatus
+                  : undefined}
                 composerAttachments={composerAttachments}
                 uploadingAttachment={uploadingAttachment}
                 selectedLabelIds={conversationLabelIds}
@@ -1225,6 +1621,21 @@ const searchActive = debouncedQuery.trim().length > 0;
                 onUploadAttachment={(file) => void uploadComposerAttachment(file)}
                 onRemoveAttachment={(attachmentId) => {
                   setComposerAttachments((items) => items.filter((attachment) => attachment.id !== attachmentId));
+                }}
+                onOpenSent={() => {
+                  const sentLabel = labels.find((label) => label.type === "SENT" && label.state === "ACTIVE");
+                  if (!sentLabel) {
+                    toast.error("Sent label is unavailable");
+                    return;
+                  }
+                  clearConversationPageCache();
+                  setSelectedLabelId(sentLabel.id);
+                  setSearchQuery("");
+                  setDebouncedQuery("");
+                  setCurrentPage(1);
+                  setSelectedConv(null);
+                  selectedConversationIdRef.current = null;
+                  setThreads([]);
                 }}
                 onMarkUnread={() => {
                   if (selectedConv) void markConversationUnread(selectedConv);
@@ -1823,6 +2234,7 @@ function ConversationList({
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
   const [bulkLabelMenuOpen, setBulkLabelMenuOpen] = useState(false);
   const [bulkLabelIds, setBulkLabelIds] = useState<string[]>([]);
+  const [relativeTimeNow, setRelativeTimeNow] = useState(() => Date.now());
   const selectedConversations = conversations.filter((conversation) => bulkSelectedIds.includes(conversation.id));
   const allVisibleSelected = conversations.length > 0 && conversations.every((conversation) => bulkSelectedIds.includes(conversation.id));
   const bulkUserLabels = labels.filter(
@@ -1833,6 +2245,11 @@ function ConversationList({
     const visibleIds = new Set(conversations.map((conversation) => conversation.id));
     setBulkSelectedIds((ids) => ids.filter((id) => visibleIds.has(id)));
   }, [conversations]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setRelativeTimeNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const toggleBulkConversation = (conversationId: string) => {
     setBulkSelectedIds((ids) =>
@@ -1965,6 +2382,7 @@ function ConversationList({
               labels={labels}
               labelsSaving={labelsSaving}
               pendingActionId={pendingActionId}
+              relativeTimeNow={relativeTimeNow}
               menuOpen={openLabelMenuConversationId === conversation.id}
               bulkSelected={bulkSelectedIds.includes(conversation.id)}
               onClick={() => onOpen(conversation)}
@@ -2020,6 +2438,7 @@ function ConversationRow({
   labels,
   labelsSaving,
   pendingActionId,
+  relativeTimeNow,
   menuOpen,
   bulkSelected,
   onClick,
@@ -2040,6 +2459,7 @@ function ConversationRow({
   labels: MailboxLabel[];
   labelsSaving: boolean;
   pendingActionId: string | null;
+  relativeTimeNow: number;
   menuOpen: boolean;
   bulkSelected: boolean;
   onClick: () => void;
@@ -2094,6 +2514,12 @@ function ConversationRow({
     : null;
   const responseOverdue = responseAge != null && Number(responseAge) > 24 * 60 * 60 * 1000;
   const statusLabel = unread ? "New" : conversation.status === "closed" ? "Closed" : null;
+  const relativeReplyTime = conversation.replyState
+    ? formatRelativeTime(conversation.replyState.repliedAt, new Date(relativeTimeNow))
+    : "";
+  const replyLabel = relativeReplyTime
+    ? `Replied · ${relativeReplyTime}`
+    : `Replied · ${formatTime(conversation.replyState?.repliedAt ?? "")}`;
 
   const openLabelMenu = (x: number, y: number) => {
     setDraftLabelIds(rowLabels.map((label) => label.id).filter((id) => assignableLabelIds.has(id)));
@@ -2221,6 +2647,16 @@ function ConversationRow({
       </div>
       <div style={rowSide}>
         {statusLabel ? <span style={unread ? statusBadgeNew : neutralBadge}>{statusLabel}</span> : null}
+        {conversation.replyState && !unread ? (
+          <span
+            style={repliedBadge}
+            role="img"
+            title={replyLabel}
+            aria-label={replyLabel}
+          >
+            <Reply size={15} strokeWidth={2.5} aria-hidden="true" />
+          </span>
+        ) : null}
         <span style={{ ...timeText, color: unread ? "#101828" : "#667085", fontWeight: unread ? 800 : 600 }}>
           {formatTime(conversation.updatedAt)}
         </span>
@@ -2379,12 +2815,15 @@ function ConversationDetail({
   labels,
   replyContent,
   sending,
+  replyPending,
+  replyStatus,
   composerAttachments,
   uploadingAttachment,
   selectedLabelIds,
   labelsSaving,
   onReplyContent,
   onSend,
+  onOpenSent,
   onSaveInternalNote,
   onUploadAttachment,
   onRemoveAttachment,
@@ -2400,12 +2839,15 @@ function ConversationDetail({
   labels: MailboxLabel[];
   replyContent: ReplyComposerValue;
   sending: boolean;
+  replyPending: boolean;
+  replyStatus?: ReplyJobStatus;
   composerAttachments: ComposerAttachment[];
   uploadingAttachment: boolean;
   selectedLabelIds: string[];
   labelsSaving: boolean;
   onReplyContent: (value: ReplyComposerValue) => void;
   onSend: () => void;
+  onOpenSent: () => void;
   onSaveInternalNote: (text: string) => void;
   onUploadAttachment: (file: File) => void;
   onRemoveAttachment: (attachmentId: string) => void;
@@ -2468,6 +2910,16 @@ function ConversationDetail({
     && label.state === "ACTIVE"
     && label.name.toLocaleLowerCase("en-US").includes(labelQuery.trim().toLocaleLowerCase("en-US")),
   );
+  const replyButtonDisabled = sending || replyPending || !replyContent.text.trim();
+  const replyButtonLabel = sending
+    ? "Queuing…"
+    : replyStatus === "VERIFYING"
+      ? "Verifying…"
+      : replyStatus === "SENDING"
+        ? "Sending…"
+        : replyPending
+          ? "Queued…"
+          : "Reply";
 
   return (
     <section style={detailPanel}>
@@ -2595,6 +3047,7 @@ function ConversationDetail({
                 thread={thread}
                 fallbackSubject={index === 0 ? conversation.subject : undefined}
                 expanded={expandedThreadIds.includes(String(thread.id))}
+                onOpenSent={onOpenSent}
                 onToggle={() => {
                   const threadId = String(thread.id);
                   setExpandedThreadIds((ids) =>
@@ -2636,7 +3089,7 @@ function ConversationDetail({
             <ReplyRichTextEditor
               value={replyContent}
               onChange={onReplyContent}
-              disabled={sending || uploadingAttachment}
+              disabled={sending || replyPending || uploadingAttachment}
             />
           ) : (
             <textarea
@@ -2657,12 +3110,20 @@ function ConversationDetail({
                     type="button"
                     style={attachmentRemoveButton}
                     aria-label={`Remove ${attachment.filename}`}
+                    disabled={replyPending}
                     onClick={() => onRemoveAttachment(attachment.id)}
                   >
                     ×
                   </button>
                 </span>
               ))}
+            </div>
+          ) : null}
+          {replyPending && replyStatus ? (
+            <div style={replyProgressNotice} role="status" aria-live="polite">
+              <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+              <strong>{replyStatusLabel(replyStatus)}</strong>
+              <span>You can leave this conversation.</span>
             </div>
           ) : null}
           <div style={composerFooter}>
@@ -2681,7 +3142,7 @@ function ConversationDetail({
                 type="button"
                 style={squareTool}
                 title="Attachments"
-                disabled={uploadingAttachment || composerMode !== "reply"}
+                disabled={replyPending || uploadingAttachment || composerMode !== "reply"}
                 onClick={() => attachmentInputRef.current?.click()}
               >
                 <Paperclip size={16} />
@@ -2691,11 +3152,13 @@ function ConversationDetail({
               {composerMode === "reply" ? (
                 <button
                   type="button"
-                  style={primaryButton}
-                  disabled={sending || !replyContent.text.trim()}
+                  style={{ ...primaryButton, ...(replyButtonDisabled ? primaryButtonDisabled : {}) }}
+                  disabled={replyButtonDisabled}
+                  aria-busy={sending || replyPending}
                   onClick={onSend}
                 >
-                  <Send size={15} /> {sending ? "Sending..." : "Reply"}
+                  {sending || replyPending ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
+                  {replyButtonLabel}
                 </button>
               ) : (
                 <button
@@ -2722,16 +3185,19 @@ function ThreadCard({
   thread,
   fallbackSubject,
   expanded,
+  onOpenSent,
   onToggle,
 }: {
   thread: Thread;
   fallbackSubject?: string;
   expanded: boolean;
+  onOpenSent: () => void;
   onToggle: () => void;
 }) {
   const isAdminReply = thread.displayType === "app_reply";
   const isInternalNote = thread.displayType === "internal";
   const isCustomerEmail = !isAdminReply && !isInternalNote;
+  const optimisticStatusLabel = replyStatusLabel(thread.optimisticStatus);
   const sender = parseEmailIdentity(thread.from || thread.sender);
   const senderLabel = sender.name && sender.name !== sender.email
     ? sender.name
@@ -2781,10 +3247,46 @@ function ThreadCard({
                 {messageTitle}
               </span>
               <span style={threadTimeText}>{formatTime(thread.createdAt)}</span>
+              {optimisticStatusLabel ? (
+                <span
+                  style={{
+                    ...replyDeliveryBadge,
+                    ...(thread.optimisticStatus === "VERIFYING" ? replyDeliveryVerifyingBadge : {}),
+                    ...(thread.optimisticStatus === "FAILED" ? replyDeliveryFailedBadge : {}),
+                    ...(thread.optimisticStatus === "UNKNOWN" || thread.confirmationStatus === "UNKNOWN"
+                      ? replyDeliveryUnknownBadge
+                      : {}),
+                  }}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {thread.optimisticStatus === "QUEUED" || thread.optimisticStatus === "SENDING" || thread.optimisticStatus === "VERIFYING" ? (
+                    <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
+                  ) : null}
+                  {optimisticStatusLabel}
+                </span>
+              ) : null}
             </div>
             {isInternalNote ? (
               <div style={threadMetaLine}>
                 <span style={internalOnlyBadge}>Internal only</span>
+              </div>
+            ) : null}
+            {thread.optimisticError ? (
+              <div style={replyDeliveryError} role="alert">
+                <span>{thread.optimisticError}</span>
+                {thread.optimisticStatus === "UNKNOWN" || thread.confirmationStatus === "UNKNOWN" ? (
+                  <button
+                    type="button"
+                    style={replyRecoveryButton}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenSent();
+                    }}
+                  >
+                    Open Sent
+                  </button>
+                ) : null}
               </div>
             ) : null}
             {!isInternalNote && (thread.subject || fallbackSubject) ? (
@@ -3858,7 +4360,7 @@ const conversationRow: React.CSSProperties = {
   border: 0,
   borderBottom: "1px solid #edf0f2",
   display: "grid",
-  gridTemplateColumns: "20px 40px minmax(0, 1fr) 96px",
+  gridTemplateColumns: "20px 40px minmax(0, 1fr) minmax(96px, max-content)",
   gap: 12,
   padding: "12px 14px",
   textAlign: "left",
@@ -4027,6 +4529,22 @@ const statusBadgeNew: React.CSSProperties = {
   borderColor: "#ede9fe",
   background: "#f3e8ff",
   color: "#6d28d9",
+};
+
+const repliedBadge: React.CSSProperties = {
+  ...neutralBadge,
+  boxSizing: "border-box",
+  width: 28,
+  minWidth: 28,
+  height: 28,
+  padding: 0,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  color: "#067647",
+  background: "#ecfdf3",
+  borderColor: "#abefc6",
+  whiteSpace: "nowrap",
 };
 
 const messageCountBadge: React.CSSProperties = {
@@ -4353,6 +4871,57 @@ const threadTimeText: React.CSSProperties = {
   whiteSpace: "nowrap",
 };
 
+const replyDeliveryBadge: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 5,
+  minHeight: 20,
+  borderRadius: 999,
+  padding: "0 7px",
+  background: "#e0f2fe",
+  color: "#0369a1",
+  fontSize: 11,
+  fontWeight: 900,
+  whiteSpace: "nowrap",
+};
+
+const replyDeliveryVerifyingBadge: React.CSSProperties = {
+  background: "#f3e8ff",
+  color: "#6d28d9",
+};
+
+const replyDeliveryFailedBadge: React.CSSProperties = {
+  background: "#fee4e2",
+  color: "#b42318",
+};
+
+const replyDeliveryUnknownBadge: React.CSSProperties = {
+  background: "#fef3c7",
+  color: "#92400e",
+};
+
+const replyDeliveryError: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: 8,
+  color: "#b42318",
+  fontSize: 12,
+  fontWeight: 700,
+  lineHeight: 1.4,
+};
+
+const replyRecoveryButton: React.CSSProperties = {
+  border: "1px solid #fda29b",
+  borderRadius: 6,
+  background: "#fff",
+  color: "#b42318",
+  padding: "3px 7px",
+  fontSize: 11,
+  fontWeight: 900,
+  cursor: "pointer",
+};
+
 const threadSubjectMeta: React.CSSProperties = {
   color: "#101828",
   fontSize: 12,
@@ -4644,6 +5213,23 @@ const primaryButton: React.CSSProperties = {
   fontSize: 13,
   fontWeight: 900,
   cursor: "pointer",
+};
+
+const primaryButtonDisabled: React.CSSProperties = {
+  background: "#98a2b3",
+  cursor: "wait",
+  opacity: 0.9,
+};
+
+const replyProgressNotice: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 7,
+  minHeight: 34,
+  padding: "0 14px",
+  borderTop: "1px solid #edf0f2",
+  color: "#475467",
+  fontSize: 12,
 };
 
 const pager: React.CSSProperties = {

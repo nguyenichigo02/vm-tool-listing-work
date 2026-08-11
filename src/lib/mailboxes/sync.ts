@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db";
 import { findMailgateIdentity, getTicket, setTicketGmailLabels } from "@/lib/rt/client";
 import { provisionMailbox } from "@/lib/rt/provisioning";
 import { getDecryptedAppPassword } from "./credentials";
+import { shouldRefreshConversationCustomer } from "./customer-identity";
 import { htmlToReadableText, isHtmlEmail } from "./email-body-renderer";
 import { GMAIL_RATE_LIMIT_ERROR_CODE, gmailErrorDetails, isGmailRateLimitError } from "./gmail-errors";
 import { createGmailAdapter } from "./gmail-client";
@@ -271,9 +272,10 @@ export async function backfillRecentOrphanLinks(mailbox: SyncMailboxRecord, appP
         subject: ticket.ok ? ticket.data?.Subject ?? undefined : undefined,
         senderName: senderName || undefined,
         senderEmail: senderEmail || undefined,
-        ...(gmailUnread == null ? {} : { isUnread: gmailUnread }),
-        rtLastUpdatedAt: link.gmailInternalDate,
-        lastActivityAt: link.gmailInternalDate,
+            ...(gmailUnread == null ? {} : { isUnread: gmailUnread }),
+            rtLastUpdatedAt: link.gmailInternalDate,
+            lastActivityAt: link.gmailInternalDate,
+            lastCustomerMessageAt: link.gmailInternalDate,
       };
       const conversation = existingByThread
         ? await tx.mailboxConversation.update({
@@ -296,10 +298,11 @@ export async function backfillRecentOrphanLinks(mailbox: SyncMailboxRecord, appP
                 subject: conversationPatch.subject ?? null,
                 senderName: senderName || null,
                 senderEmail: senderEmail || null,
-                ...(gmailUnread == null ? {} : { isUnread: gmailUnread }),
-                articleCount: 1,
-                rtLastUpdatedAt: link.gmailInternalDate,
-                lastActivityAt: link.gmailInternalDate,
+                    ...(gmailUnread == null ? {} : { isUnread: gmailUnread }),
+                    articleCount: 1,
+                    rtLastUpdatedAt: link.gmailInternalDate,
+                    lastActivityAt: link.gmailInternalDate,
+                    lastCustomerMessageAt: link.gmailInternalDate,
               },
             });
       if (inboxLabel) {
@@ -930,6 +933,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
     for (const message of [...messages].sort((left, right) => Number(right.uid - left.uid))) {
       const committedUid = await prisma.$transaction(
         async (tx) => {
+          const messageIsOutbound = isOutboundGmailMessage(message);
           let link = await tx.gmailMessageLink.findUnique({
             where: { mailboxId_gmailMessageId: { mailboxId: mailbox.id, gmailMessageId: message.gmailMessageId } },
           });
@@ -941,17 +945,25 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
           });
           if (!conversation) {
             const latestMessagePreview = summarizeMessagePreview(message);
+            const useMessageCustomerIdentity = shouldRefreshConversationCustomer({
+              mailboxEmail: mailbox.email,
+              messageFromEmail: message.fromEmail,
+              messageIsOutbound,
+              messageAt: message.internalDate,
+              lastCustomerMessageAt: null,
+            });
             conversation = await tx.mailboxConversation.create({
               data: {
                 mailboxId: mailbox.id,
                 gmailThreadId: message.gmailThreadId,
                 subject: message.subject?.trim() || null,
-                senderName: message.fromName,
-                senderEmail: message.fromEmail,
+                senderName: useMessageCustomerIdentity ? message.fromName : null,
+                senderEmail: useMessageCustomerIdentity ? message.fromEmail : null,
                 latestMessagePreview,
                 isUnread: isUnreadInboxMessage(message),
                 articleCount: 1,
                 lastActivityAt: message.internalDate,
+                lastCustomerMessageAt: useMessageCustomerIdentity ? message.internalDate : null,
               },
               include: { labels: { include: { label: true } } },
             });
@@ -959,7 +971,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
           }
 
           if (!link) {
-            const direction = isOutboundGmailMessage(message) ? "OUTBOUND" : "INBOUND";
+            const direction = messageIsOutbound ? "OUTBOUND" : "INBOUND";
             link = await tx.gmailMessageLink.create({
               data: {
                 mailboxId: mailbox.id,
@@ -1010,7 +1022,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
               },
             });
           } else {
-            const direction = isOutboundGmailMessage(message) ? "OUTBOUND" : "INBOUND";
+            const direction = messageIsOutbound ? "OUTBOUND" : "INBOUND";
             if (link.direction !== direction && direction === "OUTBOUND") {
               link = await tx.gmailMessageLink.update({
                 where: { id: link.id },
@@ -1035,14 +1047,27 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
               ? conversation
               : await tx.mailboxConversation.findUnique({
                   where: { id: link.conversationId },
-                  select: { subject: true, articleCount: true, rtLastUpdatedAt: true, lastActivityAt: true },
+                  select: {
+                    subject: true,
+                    articleCount: true,
+                    rtLastUpdatedAt: true,
+                    lastActivityAt: true,
+                    lastCustomerMessageAt: true,
+                  },
                 });
             const latestMessagePreview = summarizeMessagePreview(message);
             const isLatestMessage = message.internalDate.getTime()
               >= (currentConversation?.lastActivityAt?.getTime() ?? 0);
             const senderEmail = message.fromEmail?.trim().toLowerCase();
             const mailboxEmail = mailbox.email.trim().toLowerCase();
-            if (isOutboundGmailMessage(message)) {
+            const refreshCustomerIdentity = shouldRefreshConversationCustomer({
+              mailboxEmail: mailbox.email,
+              messageFromEmail: message.fromEmail,
+              messageIsOutbound,
+              messageAt: message.internalDate,
+              lastCustomerMessageAt: currentConversation?.lastCustomerMessageAt,
+            });
+            if (messageIsOutbound) {
               adminReplyMetricInputs.push({
                 conversationId: link.conversationId,
                 actorUserId: null,
@@ -1061,8 +1086,8 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
               where: { id: link.conversationId },
               data: {
                 ...(isLatestMessage ? { subject: message.subject?.trim() || currentConversation?.subject } : {}),
-                ...(isLatestMessage && message.fromName ? { senderName: message.fromName } : {}),
-                ...(isLatestMessage && message.fromEmail ? { senderEmail: message.fromEmail } : {}),
+                ...(refreshCustomerIdentity && message.fromName ? { senderName: message.fromName } : {}),
+                ...(refreshCustomerIdentity && message.fromEmail ? { senderEmail: message.fromEmail } : {}),
                 ...(isLatestMessage ? { isUnread: isUnreadInboxMessage(message) } : {}),
                 articleCount: currentConversation && currentConversation.articleCount > 0
                   ? currentConversation.articleCount
@@ -1135,6 +1160,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
         : null;
       const latestAdminReplyAt = latestReply ? latestReply.gmailInternalDate ?? latestReply.createdAt : null;
       const latestMessage = [...links].reverse()[0];
+      const latestInboundMessage = [...links].reverse().find((link) => link.direction === "INBOUND");
       const latestScannedMessage = latestScannedMessageByConversation.get(conversationId);
       const latestMessagePreview = latestScannedMessage ? summarizeMessagePreview(latestScannedMessage) : null;
       if (responseStartedAt) {
@@ -1162,6 +1188,9 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
         data: {
           articleCount: messageCount,
           ...(latestMessage ? { lastActivityAt: latestMessage.gmailInternalDate ?? latestMessage.createdAt } : {}),
+          ...(latestInboundMessage
+            ? { lastCustomerMessageAt: latestInboundMessage.gmailInternalDate ?? latestInboundMessage.createdAt }
+            : {}),
           ...(latestMessagePreview ? { latestMessagePreview } : {}),
         },
       });

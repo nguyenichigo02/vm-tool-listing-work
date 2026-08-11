@@ -4,6 +4,7 @@ import test from "node:test";
 
 test("mailbox sync reconnects orphan Gmail links to RT conversations", () => {
   const source = readFileSync("src/lib/mailboxes/sync.ts", "utf8");
+  const replyJobSource = readFileSync("src/lib/mailboxes/reply-job.ts", "utf8");
 
   assert.match(source, /findMailgateIdentity/);
   assert.match(source, /RECENT_ORPHAN_BACKFILL_LIMIT.*0/);
@@ -24,13 +25,19 @@ test("mailbox sync reconnects orphan Gmail links to RT conversations", () => {
   assert.match(source, /function isOutboundGmailMessage/);
   assert.match(source, /return !message\.flags\.includes\("\\\\Seen"\) && !isOutboundGmailMessage\(message\)/);
   assert.match(source, /message\.labels\.map\(normalizeObservedLabel\)\.includes\("sent"\)/);
-  assert.match(source, /const direction = isOutboundGmailMessage\(message\) \? "OUTBOUND" : "INBOUND"/);
+  assert.match(source, /const messageIsOutbound = isOutboundGmailMessage\(message\)/);
+  assert.match(source, /const direction = messageIsOutbound \? "OUTBOUND" : "INBOUND"/);
   assert.match(source, /link\.direction !== direction && direction === "OUTBOUND"/);
   assert.match(source, /adminReplyMetricInputs\.push/);
   assert.match(source, /void input\.adminReplyMetricInputs/);
   assert.match(source, /articleCount: messageCount/);
   assert.match(source, /mailboxResponseMetric\.upsert/);
   assert.match(source, /const inbound = links\.find\(\(link\) => link\.direction === "INBOUND"\)/);
+  assert.match(source, /lastCustomerMessageAt: useMessageCustomerIdentity \? message\.internalDate : null/);
+  assert.match(source, /const latestInboundMessage = \[\.\.\.links\]\.reverse\(\)\.find\(\(link\) => link\.direction === "INBOUND"\)/);
+  assert.match(source, /lastCustomerMessageAt: latestInboundMessage\.gmailInternalDate \?\? latestInboundMessage\.createdAt/);
+  assert.match(source, /shouldRefreshConversationCustomer/);
+  assert.doesNotMatch(replyJobSource, /lastCustomerMessageAt:/);
   assert.match(source, /const latestReply = responseStartedAt/);
   assert.match(source, /durationMsBetween\(responseStartedAt, latestAdminReplyAt\)/);
   assert.match(source, /gmailOnly \+= 1/);

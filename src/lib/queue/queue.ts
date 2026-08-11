@@ -42,6 +42,8 @@ const globalForQueues = globalThis as unknown as {
   mailboxBackfillQueue?: Queue;
   mailboxResponseMetricsQueue?: Queue;
   gmailLabelOperationsQueue?: Queue;
+  mailboxReplyQueue?: Queue;
+  mailboxReplyConfirmationQueue?: Queue;
 };
 
 const DEFAULT_JOB_OPTIONS = {
@@ -135,6 +137,8 @@ export const MAILBOX_SYNC_QUEUE_NAME = "mailbox-sync";
 export const MAILBOX_BACKFILL_QUEUE_NAME = "mailbox-backfill";
 export const MAILBOX_RESPONSE_METRICS_QUEUE_NAME = "mailbox-response-metrics";
 export const GMAIL_LABEL_OPERATIONS_QUEUE_NAME = "gmail-label-operations";
+export const MAILBOX_REPLY_QUEUE_NAME = "mailbox-reply";
+export const MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME = "mailbox-reply-confirmation";
 
 export function getMailboxSyncQueue(): Queue {
   if (!globalForQueues.mailboxSyncQueue) {
@@ -206,4 +210,44 @@ export function getGmailLabelOperationsQueue(): Queue {
     });
   }
   return globalForQueues.gmailLabelOperationsQueue;
+}
+
+export function getMailboxReplyQueue(): Queue {
+  if (!globalForQueues.mailboxReplyQueue) {
+    globalForQueues.mailboxReplyQueue = new Queue(MAILBOX_REPLY_QUEUE_NAME, {
+      connection: redisConnection,
+      defaultJobOptions: {
+        // A reply can be accepted by SMTP before the IMAP readback times out.
+        // Do not blindly retry and risk sending a duplicate customer email.
+        attempts: 1,
+        removeOnComplete: 100,
+        removeOnFail: 100,
+      },
+    });
+    globalForQueues.mailboxReplyQueue.on("error", (err) => {
+      console.error("[Queue/mailbox-reply] Redis error:", err.message);
+    });
+  }
+  return globalForQueues.mailboxReplyQueue;
+}
+
+export function getMailboxReplyConfirmationQueue(): Queue {
+  if (!globalForQueues.mailboxReplyConfirmationQueue) {
+    globalForQueues.mailboxReplyConfirmationQueue = new Queue(
+      MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME,
+      {
+        connection: redisConnection,
+        defaultJobOptions: {
+          attempts: 5,
+          backoff: { type: "fixed", delay: 5_000 },
+          removeOnComplete: 100,
+          removeOnFail: 100,
+        },
+      },
+    );
+    globalForQueues.mailboxReplyConfirmationQueue.on("error", (err) => {
+      console.error("[Queue/mailbox-reply-confirmation] Redis error:", err.message);
+    });
+  }
+  return globalForQueues.mailboxReplyConfirmationQueue;
 }

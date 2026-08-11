@@ -30,6 +30,8 @@ describe("RT production infrastructure source", () => {
     expect(compose).toContain("127.0.0.1:${RT_WEB_PORT:-8082}:9000");
     expect(compose).toMatch(/postgres:[\s\S]*?networks:\n      - rt-internal\n\n  rt:/);
     expect(compose).toMatch(/mailbox-worker:[\s\S]*?networks:\n      - rt-internal\n      - rt-edge/);
+    expect(compose).toContain("UPLOAD_DIR: /app/uploads");
+    expect(compose).toContain("${APP_UPLOAD_DIR:-../../uploads}:/app/uploads");
     expect(compose).not.toContain("/var/run/docker.sock");
   });
 
@@ -40,6 +42,10 @@ describe("RT production infrastructure source", () => {
     expect(mailboxWorker).toContain("startMailboxBackfillWorker");
     expect(mailboxWorker).toContain("startMailboxResponseMetricsWorker");
     expect(mailboxWorker).toContain("startGmailLabelOperationsWorker");
+    expect(mailboxWorker).toContain("startMailboxReplyWorker");
+    expect(mailboxWorker).toContain("startMailboxReplyConfirmationWorker");
+    expect(compose).toContain("MAILBOX_REPLY_WORKER_CONCURRENCY");
+    expect(compose).toContain("MAILBOX_REPLY_CONFIRMATION_WORKER_CONCURRENCY");
     expect(mailboxWorker).not.toContain("startMockupCompositeWorker");
     expect(mailboxWorker).not.toContain("startPrintifyMockupPollWorker");
     expect(mailboxWorker).not.toContain("startTripleWhaleSyncWorker");

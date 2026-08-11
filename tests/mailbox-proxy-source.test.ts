@@ -9,6 +9,17 @@ function functionBody(source: string, name: string) {
 }
 
 describe("mailbox proxy source", () => {
+  it("uses the stable customer-reply ordering policy for conversation lists", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const listBody = functionBody(source, "handleListConversations");
+
+    expect(source).toContain(
+      'import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";',
+    );
+    expect(listBody).toContain("orderBy: conversationListOrderBy(selectedLabel?.type)");
+    expect(listBody).not.toContain('lastActivityAt: "desc"');
+  });
+
   it("returns a normalized conversation object and verifies the RT ticket belongs to the mailbox queue", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
 
@@ -23,11 +34,14 @@ describe("mailbox proxy source", () => {
 
   it("sends Gmail replies to the customer email, not to a Message-ID header", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const jobSource = readFileSync("src/lib/mailboxes/reply-job.ts", "utf8");
 
-    expect(source).toContain("buildGmailReplyContext");
-    expect(source).toContain("to: replyContext.to");
-    expect(source).toContain("latestExternalMessageId: replyContext.latestExternalMessageId");
-    expect(source).not.toContain("to: latestMessage.rfcMessageId");
+    expect(source).toContain("enqueueMailboxReply");
+    expect(source).toContain('status: "QUEUED"');
+    expect(jobSource).toContain("buildGmailReplyContext");
+    expect(jobSource).toContain("to: replyContext.to");
+    expect(jobSource).toContain("latestExternalMessageId: replyContext.latestExternalMessageId");
+    expect(jobSource).not.toContain("to: latestMessage.rfcMessageId");
   });
 
   it("handles unread and report-spam actions without live unread list probing", () => {
@@ -55,15 +69,18 @@ describe("mailbox proxy source", () => {
 
   it("updates list snapshots when app-owned actions change a conversation", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const jobSource = readFileSync("src/lib/mailboxes/reply-job.ts", "utf8");
     const body = functionBody(source, "handleReply");
 
-    expect(body).toContain("articleCount");
-    expect(body).toContain("rtLastUpdatedAt");
+    expect(body).toContain("attachmentIds");
+    expect(body).toContain("idempotencyKey");
+    expect(body).toContain('status: "QUEUED"');
+    expect(jobSource).toContain("articleCount");
+    expect(jobSource).toContain("rtLastUpdatedAt");
     expect(body).toContain("prepareReplyContent");
-    expect(body).toContain("html: preparedReply.html");
-    expect(body).toContain("contentType: preparedReply.contentType");
-    expect(body).toContain("latestMessagePreview: summarizeMessagePreview(preparedReply.text");
-    expect(body.indexOf("prepareReplyContent")).toBeLessThan(body.indexOf("sendGmailThreadReply"));
+    expect(jobSource).toContain("html: preparedReply.html");
+    expect(jobSource).toContain("contentType: preparedReply.contentType");
+    expect(jobSource).toContain("latestMessagePreview: summarizeMessagePreview(preparedReply.text");
     expect(functionBody(source, "handleStatusUpdate")).toContain("rtStatus");
     expect(functionBody(source, "handleMarkConversationRead")).toContain("isUnread: false");
     expect(functionBody(source, "handleMarkConversationUnread")).toContain("isUnread: true");
@@ -86,16 +103,29 @@ describe("mailbox proxy source", () => {
 
   it("allows Gmail-only conversations to reply without an RT ticket route", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const jobSource = readFileSync("src/lib/mailboxes/reply-job.ts", "utf8");
     const body = functionBody(source, "handleReply");
 
     expect(source).toContain('proxyPath.match(/^\\/conversations\\/([^/]+)\\/threads$/)');
     expect(source).toContain("return handleReply(request, session.tenantId, session.id, replyMatch[1])");
     expect(body).toContain("const token = parseConversationToken(conversationToken)");
     expect(body).toContain("where: conversationWhere(mailbox.id, token)");
-    expect(body).toContain("if (conversation.rtTicketId != null)");
-    expect(body).toContain("fetchThreadMessages(conversation.gmailThreadId)");
-    expect(body).toContain("rtTicketId: conversation.rtTicketId");
-    expect(body).toContain("if (conversation.rtTicketId != null) {");
+    expect(jobSource).toContain("if (conversation.rtTicketId != null)");
+    expect(jobSource).toContain("resolveGmailOnlyReplyContext");
+    expect(jobSource).toContain("lookupKnownThread(conversation.gmailThreadId)");
+    expect(jobSource).toContain("rtTicketId: conversation.rtTicketId");
+    expect(jobSource).toContain("if (conversation.rtTicketId != null) {");
+  });
+
+  it("exposes a tenant- and mailbox-scoped status endpoint for queued replies", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const body = functionBody(source, "handleReplyJobStatus");
+
+    expect(source).toContain('proxyPath.match(/^\\/conversations\\/([^/]+)\\/threads\\/([^/]+)$/)');
+    expect(source).toContain("getMailboxReplyConfirmationQueue().getJob(confirmationJobId)");
+    expect(body).toContain("payload.tenantId !== tenantId");
+    expect(body).toContain('confirmationResult.status === "SENT" ? "SENT" : "UNKNOWN"');
+    expect(body).toContain('state === "failed"');
   });
 
   it("accepts Gmail conversation tokens for composer attachment uploads", () => {

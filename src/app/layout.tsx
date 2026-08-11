@@ -27,6 +27,7 @@ export default function RootLayout({
         {children}
         <Toaster
           position="top-right"
+          offset={88}
           richColors
           closeButton
           duration={4000}
@@ -35,6 +36,8 @@ export default function RootLayout({
               borderRadius: "var(--radius-md)",
               fontFamily: "var(--font-body)",
               fontWeight: 500,
+              maxWidth: "min(380px, calc(100vw - 32px))",
+              width: "calc(100vw - 32px)",
             },
           }}
         />

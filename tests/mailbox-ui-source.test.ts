@@ -118,8 +118,12 @@ describe("mailbox UI source", () => {
     expect(source).toContain('window.confirm("Move this email to Trash?")');
     expect(source).toContain('toast.loading("Reporting spam...")');
     expect(source).toContain('toast.loading("Moving to Trash...")');
-    expect(source).toContain('toast.loading("Sending reply...")');
-    expect(source).toContain('sending ? "Sending..." : "Reply"');
+    expect(source).toContain('toast.loading("Queuing reply...")');
+    expect(source).toContain('const replyButtonLabel = sending');
+    expect(source).toContain('"Queuing…"');
+    expect(source).toContain('"Queued…"');
+    expect(source).toContain("pollReplyJob");
+    expect(source).toContain('"Idempotency-Key": crypto.randomUUID()');
     expect(source).toContain("Skip sender");
     expect(source).toContain("Future emails from");
     expect(source).toContain("Sender skipped");
@@ -162,6 +166,26 @@ describe("mailbox UI source", () => {
     expect(source).toContain("messageCount > 1");
     expect(source).toContain("<Mail size={13} />");
     expect(source).toContain("{messageCount}");
+  });
+
+  it("shows a durable Replied badge while giving New visual precedence", () => {
+    expect(source).toContain('kind: "REPLIED"');
+    expect(source).toContain("conversation.replyState && !unread");
+    expect(source).toContain("style={repliedBadge}");
+    expect(source).toContain("Replied");
+    expect(source).toContain("const repliedBadge: React.CSSProperties");
+  });
+
+  it("shows the Replied age as relative time and refreshes it periodically", () => {
+    expect(source).toContain('import { formatRelativeTime } from "@/lib/mailboxes/relative-time";');
+    expect(source).toContain("formatRelativeTime(conversation.replyState.repliedAt");
+    expect(source).toContain("Replied ·");
+    expect(source).toContain("setInterval(() => setRelativeTimeNow(Date.now()), 60_000)");
+  });
+
+  it("keeps Gmail acceptance visible when IMAP confirmation is unknown", () => {
+    expect(source).toContain("toast.warning(confirmationWarning ?? GMAIL_CONFIRMATION_WARNING)");
+    expect(source).toContain("GMAIL_CONFIRMATION_WARNING");
   });
 
   it("uses the shared calendar-style date picker only for custom metrics ranges", () => {

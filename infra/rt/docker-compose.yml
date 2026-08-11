@@ -65,9 +65,13 @@ services:
       MASTER_ENCRYPTION_KEY_ID: ${MASTER_ENCRYPTION_KEY_ID:?required}
       MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:?required}
       MAILBOX_RUNTIME_DIR: /run/mockupai-mailboxes
+      UPLOAD_DIR: /app/uploads
       MAILBOX_SYNC_POLL_INTERVAL_MS: ${MAILBOX_SYNC_POLL_INTERVAL_MS:-60000}
+      MAILBOX_REPLY_WORKER_CONCURRENCY: ${MAILBOX_REPLY_WORKER_CONCURRENCY:-5}
+      MAILBOX_REPLY_CONFIRMATION_WORKER_CONCURRENCY: ${MAILBOX_REPLY_CONFIRMATION_WORKER_CONCURRENCY:-2}
     volumes:
       - mailbox-runtime:/run/mockupai-mailboxes
+      - ${APP_UPLOAD_DIR:-../../uploads}:/app/uploads
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:

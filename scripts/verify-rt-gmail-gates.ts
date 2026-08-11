@@ -1,6 +1,6 @@
 import { createGmailAdapter } from "../src/lib/mailboxes/gmail-client";
 import { selectReplyGateCandidate } from "../src/lib/mailboxes/gate-context";
-import { sendGmailThreadReply } from "../src/lib/mailboxes/gmail-reply";
+import { confirmGmailThreadReply, sendGmailThreadReply } from "../src/lib/mailboxes/gmail-reply";
 import { comment, resolveMailgateIdentity } from "../src/lib/rt/client";
 
 function required(name: string): string {
@@ -111,7 +111,7 @@ async function replyThreadGate() {
   if (!candidate) throw new Error("no_gmail_inbox_message_with_reply_metadata");
   if (!identity) throw new Error("no_rt_ticket_for_gmail_inbox_message");
 
-  const result = await sendGmailThreadReply({
+  const accepted = await sendGmailThreadReply({
     credentials,
     to: candidate.to,
     fromName: process.env.GMAIL_GATE_FROM_NAME?.trim() || "MockupAI Support",
@@ -120,7 +120,11 @@ async function replyThreadGate() {
     gmailThreadId: candidate.gmailThreadId,
     latestExternalMessageId: candidate.latestExternalMessageId,
     references: candidate.references,
-    lookupByMessageId: adapter.lookupByMessageId,
+  });
+  const result = await confirmGmailThreadReply({
+    rfcMessageId: accepted.rfcMessageId,
+    gmailThreadId: candidate.gmailThreadId,
+    waitForMessageById: adapter.waitForMessageById,
   });
 
   const rtComment = await comment(identity.ticketId, {

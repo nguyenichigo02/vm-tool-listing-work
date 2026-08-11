@@ -27,6 +27,11 @@ type GmailImapClient = Pick<
 
 export type GmailImapFactory = (options: ImapFlowOptions) => GmailImapClient;
 
+export interface GmailMessageWaitOptions {
+  attempts?: number;
+  delayMs?: number;
+}
+
 const DEFAULT_ALL_MAIL = "[Gmail]/All Mail";
 const PROTECTED_NAMES = new Set(["inbox", "important", "starred"]);
 const HIDDEN_SPECIAL_USES = new Set(["\\All", "\\Junk", "\\Trash", "\\Drafts", "\\Archive"]);
@@ -286,6 +291,39 @@ export function createGmailAdapter(
         try { await connection.logout(); } catch { /* connection may already be closed */ }
       }
     }
+  }
+
+  function normalizedRfcMessageId(rfcMessageId: string): string {
+    const messageId = rfcMessageId.trim().replace(/^<|>$/g, "");
+    if (!messageId || /[\r\n]/.test(messageId)) throw new Error("gmail_message_id_required");
+    return messageId;
+  }
+
+  async function lookupMessageById(
+    connection: GmailImapClient,
+    messageId: string,
+  ): Promise<GmailMessageMetadata | null> {
+    const uids = await connection.search(gmailRawSearch(`rfc822msgid:${messageId}`), { uid: true });
+    const uidValidity = connection.mailbox && connection.mailbox.uidValidity;
+    if (!uidValidity) throw new Error("gmail_uidvalidity_missing");
+    if (!uids || uids.length === 0) return null;
+    if (uids.length > 1) throw new Error("gmail_message_id_not_unique");
+    const fetched = await connection.fetchAll(uids, FETCH_METADATA, { uid: true });
+    if (fetched.length !== 1) return null;
+    return compactMetadata(fetched, uidValidity)[0] ?? null;
+  }
+
+  async function withAllMail<T>(operation: (connection: GmailImapClient) => Promise<T>): Promise<T> {
+    return withClient(async (connection) => {
+      const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path
+        ?? DEFAULT_ALL_MAIL;
+      const lock = await connection.getMailboxLock(allMail, { readOnly: true });
+      try {
+        return await operation(connection);
+      } finally {
+        lock.release();
+      }
+    });
   }
 
   async function fetchLocked(
@@ -661,23 +699,25 @@ export function createGmailAdapter(
       }
     }),
 
-    lookupByMessageId: (rfcMessageId: string) => withClient(async (connection) => {
-      const messageId = rfcMessageId.trim().replace(/^<|>$/g, "");
-      if (!messageId || /[\r\n]/.test(messageId)) throw new Error("gmail_message_id_required");
-      const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path ?? DEFAULT_ALL_MAIL;
-      const lock = await connection.getMailboxLock(allMail);
-      try {
-        const uids = await connection.search(gmailRawSearch(`rfc822msgid:${messageId}`), { uid: true });
-        const uidValidity = connection.mailbox && connection.mailbox.uidValidity;
-        if (!uidValidity) throw new Error("gmail_uidvalidity_missing");
-        if (!uids || uids.length === 0) return null;
-        if (uids.length > 1) throw new Error("gmail_message_id_not_unique");
-        const fetched = await connection.fetchAll(uids, FETCH_METADATA, { uid: true });
-        if (fetched.length !== 1) return null;
-        return compactMetadata(fetched, uidValidity)[0] ?? null;
-      } finally {
-        lock.release();
-      }
-    }),
+    lookupByMessageId: (rfcMessageId: string) => {
+      const messageId = normalizedRfcMessageId(rfcMessageId);
+      return withAllMail((connection) => lookupMessageById(connection, messageId));
+    },
+
+    waitForMessageById: (rfcMessageId: string, options: GmailMessageWaitOptions = {}) => {
+      const messageId = normalizedRfcMessageId(rfcMessageId);
+      const attempts = Math.max(1, options.attempts ?? 6);
+      const delayMs = Math.max(0, options.delayMs ?? 2_000);
+      return withAllMail(async (connection) => {
+        for (let attempt = 1; attempt <= attempts; attempt += 1) {
+          const found = await lookupMessageById(connection, messageId);
+          if (found) return found;
+          if (attempt < attempts && delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+        }
+        return null;
+      });
+    },
   };
 }

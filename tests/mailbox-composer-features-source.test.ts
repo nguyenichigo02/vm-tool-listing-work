@@ -16,12 +16,13 @@ describe("mailbox composer feature source contract", () => {
   });
 
   it("stores composer attachments and sends them with Gmail replies", () => {
+    const replyJob = readFileSync("src/lib/mailboxes/reply-job.ts", "utf8");
     expect(schema).toContain("model MailboxComposerAttachment");
     expect(route).toContain("/attachments");
     expect(route).toContain("handleUploadComposerAttachment");
     expect(route).toContain("getStorage().putBuffer");
     expect(route).toContain("attachmentIds");
-    expect(route).toContain("attachments: attachmentPayload.length ? attachmentPayload : undefined");
-    expect(route).toContain('state: "SENT"');
+    expect(replyJob).toContain("attachments: attachmentPayload.length ? attachmentPayload : undefined");
+    expect(replyJob).toContain('state: "SENT"');
   });
 });

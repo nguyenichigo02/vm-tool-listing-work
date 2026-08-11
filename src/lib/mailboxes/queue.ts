@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import {
   getGmailLabelOperationsQueue,
   getMailboxBackfillQueue,
+  getMailboxReplyConfirmationQueue,
+  getMailboxReplyQueue,
   getMailboxResponseMetricsQueue,
   getMailboxSyncQueue,
   MAILBOX_BACKFILL_QUEUE_NAME,
@@ -10,6 +12,7 @@ import {
   MAILBOX_SYNC_QUEUE_NAME,
 } from "@/lib/queue/queue";
 import { GMAIL_RATE_LIMIT_ERROR_CODE } from "./gmail-errors";
+import type { MailboxReplyConfirmationStatus } from "./reply-status";
 
 export interface MailboxSyncJobPayload {
   mailboxId: string;
@@ -36,12 +39,86 @@ export interface MailboxResponseMetricsJobPayload {
   dryRun?: boolean;
 }
 
+export interface MailboxReplyJobPayload {
+  tenantId: string;
+  actorUserId: string;
+  storeId: string;
+  mailboxId: string;
+  conversationToken: string;
+  idempotencyKey: string;
+  text: string;
+  html?: string;
+  attachmentIds: string[];
+}
+
+export interface MailboxReplyConfirmationJobPayload {
+  sendJobId: string;
+  tenantId: string;
+  actorUserId: string;
+  storeId: string;
+  mailboxId: string;
+  conversationId: string;
+  gmailThreadId: string;
+  rfcMessageId: string;
+  text: string;
+  html?: string;
+  contentType: string;
+  attachmentIds: string[];
+}
+
+export type MailboxReplyQueuePayload = MailboxReplyJobPayload | MailboxReplyConfirmationJobPayload;
+
+export interface MailboxReplyJobResult {
+  status: "ACCEPTED" | "SENT" | "UNKNOWN";
+  confirmationStatus?: MailboxReplyConfirmationStatus;
+  gmailMessageId?: string;
+  rfcMessageId?: string;
+  confirmationJobId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
 export const MAILBOX_SYNC_SCHEDULER_JOB_ID = "mailbox-sync-scheduler";
-export const MAILBOX_SYNC_POLL_INTERVAL_MS = Number(process.env.MAILBOX_SYNC_POLL_INTERVAL_MS ?? 60_000);
-export const MAILBOX_SYNC_RATE_LIMIT_BACKOFF_MS = Number(process.env.MAILBOX_SYNC_RATE_LIMIT_BACKOFF_MS ?? 60 * 60_000);
-export const MAILBOX_BACKFILL_CHUNK_DELAY_MS = Number(process.env.MAILBOX_BACKFILL_CHUNK_DELAY_MS ?? 10_000);
-export const MAILBOX_BACKFILL_RETRY_DELAY_MS = Number(process.env.MAILBOX_BACKFILL_RETRY_DELAY_MS ?? 10 * 60_000);
-export const MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS = Number(process.env.MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS ?? 10_000);
+export const MAILBOX_SYNC_POLL_INTERVAL_MS = Number(
+  process.env.MAILBOX_SYNC_POLL_INTERVAL_MS ?? 60_000,
+);
+export const MAILBOX_SYNC_RATE_LIMIT_BACKOFF_MS = Number(
+  process.env.MAILBOX_SYNC_RATE_LIMIT_BACKOFF_MS ?? 60 * 60_000,
+);
+export const MAILBOX_BACKFILL_CHUNK_DELAY_MS = Number(
+  process.env.MAILBOX_BACKFILL_CHUNK_DELAY_MS ?? 10_000,
+);
+export const MAILBOX_BACKFILL_RETRY_DELAY_MS = Number(
+  process.env.MAILBOX_BACKFILL_RETRY_DELAY_MS ?? 10 * 60_000,
+);
+export const MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS = Number(
+  process.env.MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS ?? 10_000,
+);
+
+export async function enqueueMailboxReply(
+  input: MailboxReplyJobPayload,
+  queue: Queue<MailboxReplyJobPayload> = getMailboxReplyQueue(),
+) {
+  return queue.add("send-mailbox-reply", input, {
+    jobId: `reply-${input.idempotencyKey}`,
+    attempts: 1,
+    removeOnComplete: 100,
+    removeOnFail: 100,
+  });
+}
+
+export async function enqueueMailboxReplyConfirmation(
+  input: MailboxReplyConfirmationJobPayload,
+  queue: Queue<MailboxReplyConfirmationJobPayload> = getMailboxReplyConfirmationQueue(),
+) {
+  return queue.add("confirm-mailbox-reply", input, {
+    jobId: `reply-confirm-${input.sendJobId}`,
+    attempts: 5,
+    backoff: { type: "fixed", delay: 5_000 },
+    removeOnComplete: 100,
+    removeOnFail: 100,
+  });
+}
 
 export async function enqueueMailboxSync(
   mailboxId: string,
@@ -105,18 +182,14 @@ export async function enqueueMailboxResponseMetricsRebuild(
 ) {
   const scope = input.mailboxId ?? input.tenantId ?? "all";
   const cursor = input.cursorId ?? "start";
-  return queue.add(
-    "rebuild-mailbox-response-metrics",
-    input,
-    {
-      jobId: `response-metrics-${scope}-${cursor}`,
-      attempts: 5,
-      backoff: { type: "exponential", delay: 60_000 },
-      delay: input.cursorId ? MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS : 0,
-      removeOnComplete: true,
-      removeOnFail: 100,
-    },
-  );
+  return queue.add("rebuild-mailbox-response-metrics", input, {
+    jobId: `response-metrics-${scope}-${cursor}`,
+    attempts: 5,
+    backoff: { type: "exponential", delay: 60_000 },
+    delay: input.cursorId ? MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS : 0,
+    removeOnComplete: true,
+    removeOnFail: 100,
+  });
 }
 
 async function removeJobIfIdle(queue: Queue, jobId: string) {
@@ -130,7 +203,11 @@ async function removeJobIfIdle(queue: Queue, jobId: string) {
 }
 
 async function removeMailboxJobsByData(queue: Queue, mailboxId: string) {
-  const jobs = await queue.getJobs(["waiting", "delayed", "failed", "completed", "paused"], 0, 1000);
+  const jobs = await queue.getJobs(
+    ["waiting", "delayed", "failed", "completed", "paused"],
+    0,
+    1000,
+  );
   await Promise.all(
     jobs
       .filter((job) => (job.data as { mailboxId?: string }).mailboxId === mailboxId)
@@ -139,16 +216,17 @@ async function removeMailboxJobsByData(queue: Queue, mailboxId: string) {
 }
 
 export async function removeMailboxJobs(mailboxId: string) {
-  const [operations, syncQueue, backfillQueue, responseMetricsQueue, labelQueue] = await Promise.all([
-    prisma.gmailLabelOperation.findMany({
-      where: { mailboxId },
-      select: { id: true },
-    }),
-    Promise.resolve(getMailboxSyncQueue()),
-    Promise.resolve(getMailboxBackfillQueue()),
-    Promise.resolve(getMailboxResponseMetricsQueue()),
-    Promise.resolve(getGmailLabelOperationsQueue()),
-  ]);
+  const [operations, syncQueue, backfillQueue, responseMetricsQueue, labelQueue] =
+    await Promise.all([
+      prisma.gmailLabelOperation.findMany({
+        where: { mailboxId },
+        select: { id: true },
+      }),
+      Promise.resolve(getMailboxSyncQueue()),
+      Promise.resolve(getMailboxBackfillQueue()),
+      Promise.resolve(getMailboxResponseMetricsQueue()),
+      Promise.resolve(getGmailLabelOperationsQueue()),
+    ]);
   await Promise.all([
     removeJobIfIdle(syncQueue, `sync-${mailboxId}`),
     removeJobIfIdle(backfillQueue, `backfill-${mailboxId}`),
@@ -158,9 +236,7 @@ export async function removeMailboxJobs(mailboxId: string) {
   ]);
 }
 
-export async function scheduleMailboxSyncDispatcher(
-  queue: Queue = getMailboxSyncQueue(),
-) {
+export async function scheduleMailboxSyncDispatcher(queue: Queue = getMailboxSyncQueue()) {
   return queue.add(
     "dispatch-active-mailboxes",
     {},

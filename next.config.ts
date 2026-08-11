@@ -6,6 +6,11 @@ const aiHubGatewayOrigin =
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  // Uploads live in the runtime storage directory and must not be copied into
+  // the standalone bundle on local or production builds.
+  outputFileTracingExcludes: {
+    "/*": ["uploads/**/*"],
+  },
   allowedDevOrigins: ["*.ngrok-free.dev"],
   async rewrites() {
     return [

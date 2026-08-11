@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { logAudit } from "@/lib/audit";
@@ -5,12 +6,28 @@ import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { getDecryptedAppPassword } from "@/lib/mailboxes/credentials";
 import { normalizeMailboxConversationListRow } from "@/lib/mailboxes/conversation-list-snapshot";
+import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";
+import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply-state";
 import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
 import { createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
 import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
 import { parseEmailIdentity } from "@/lib/mailboxes/identity";
-import { sendGmailThreadReply } from "@/lib/mailboxes/gmail-reply";
-import { buildGmailReplyContext } from "@/lib/mailboxes/reply-context";
+import {
+  enqueueMailboxReply,
+  type MailboxReplyConfirmationJobPayload,
+  type MailboxReplyJobPayload,
+  type MailboxReplyJobResult,
+} from "@/lib/mailboxes/queue";
+import {
+  deriveMailboxReplyStatus,
+  type MailboxReplyConfirmationStatus,
+  type MailboxReplyDeliveryStatus,
+  type MailboxReplyQueueState,
+} from "@/lib/mailboxes/reply-status";
+import {
+  getMailboxReplyConfirmationQueue,
+  getMailboxReplyQueue,
+} from "@/lib/queue/queue";
 import { prepareReplyContent } from "@/lib/mailboxes/reply-content";
 import type { PreparedReplyContent } from "@/lib/mailboxes/reply-content";
 import { buildMonthlyResponseSummary, buildResponseSummary, mailboxResponseMetrics } from "@/lib/mailboxes/response-metrics";
@@ -464,6 +481,16 @@ async function handler(
     return handleReply(request, session.tenantId, session.id, replyMatch[1]);
   }
 
+  const replyJobStatusMatch = proxyPath.match(/^\/conversations\/([^/]+)\/threads\/([^/]+)$/);
+  if (method === "GET" && replyJobStatusMatch) {
+    return handleReplyJobStatus(
+      request,
+      session.tenantId,
+      replyJobStatusMatch[1],
+      replyJobStatusMatch[2],
+    );
+  }
+
   const internalNoteMatch = proxyPath.match(/^\/conversations\/(\d+)\/internal-notes$/);
   if (method === "POST" && internalNoteMatch) {
     return handleCreateInternalNote(request, session.tenantId, session.id, Number(internalNoteMatch[1]));
@@ -788,11 +815,7 @@ async function handleListConversations(request: NextRequest, tenantId: string) {
           select: { id: true, body: true, createdAt: true },
         },
       },
-      orderBy: [
-        { lastActivityAt: "desc" },
-        { rtLastUpdatedAt: "desc" },
-        { updatedAt: "desc" },
-      ],
+      orderBy: conversationListOrderBy(selectedLabel?.type),
       skip: (currentPage - 1) * currentPageSize,
       take: currentPageSize,
     }),
@@ -825,9 +848,16 @@ async function handleGetConversation(
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: conversationWhere(mailbox.id, token),
-    include: { labels: { include: { label: true } } },
+    include: {
+      labels: { include: { label: true } },
+      responseMetric: true,
+    },
   });
   if (!conversation) return errorJson("Conversation not found", 404);
+  const replyState = deriveConversationReplyState({
+    lastCustomerMessageAt: conversation.lastCustomerMessageAt,
+    latestAdminReplyAt: conversation.responseMetric?.latestAdminReplyAt ?? null,
+  });
   if (conversation.rtTicketId == null) {
     const cachedLinks = await cachedGmailThreadMessages(mailbox.id, conversation.id, conversation.articleCount);
     if (cachedLinks) {
@@ -1101,6 +1131,9 @@ async function handleGetConversation(
       fromName: sender.name || conversation.senderName || undefined,
       fromEmail: sender.email || conversation.senderEmail || undefined,
       articleCount: messageCount > 0 ? messageCount : conversation.articleCount,
+      replyState: replyState
+        ? { kind: replyState.kind, repliedAt: replyState.repliedAt.toISOString() }
+        : null,
       unread: conversation.isUnread,
       updatedAt: latestMessageAt?.toISOString() ?? conversation.lastActivityAt?.toISOString() ?? conversation.updatedAt.toISOString(),
     },
@@ -1268,157 +1301,162 @@ async function handleReply(
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: conversationWhere(mailbox.id, token),
+    select: { id: true },
   });
   if (!conversation) return errorJson("Conversation not found", 404);
 
-  const inboundMessageLinks = await prisma.gmailMessageLink.findMany({
-    where: {
-      mailboxId: mailbox.id,
-      conversationId: conversation.id,
-      direction: "INBOUND",
-      rfcMessageId: { not: null },
-    },
-    orderBy: { createdAt: "asc" },
-    select: { rfcMessageId: true, createdAt: true },
-  });
-
-  const credentials = {
-    email: mailbox.email,
-    appPassword: await getDecryptedAppPassword(mailbox.id),
-  };
-  const gmail = createGmailAdapter(credentials);
-  let replyContext: ReturnType<typeof buildGmailReplyContext> | null = null;
-  if (conversation.rtTicketId != null) {
-    const threads = await getTicketTransactions(conversation.rtTicketId);
-    if (!threads.ok || !threads.data) return errorJson("Mailbox upstream unavailable", 502);
-    replyContext = buildGmailReplyContext({
-      mailboxEmail: mailbox.email,
-      ticketId: conversation.rtTicketId,
-      threads: threads.data.items,
-      inboundMessageLinks,
-      fallbackCustomerEmail: conversation.senderEmail,
-      fallbackSubject: conversation.subject,
-    });
-  } else {
-    const thread = await gmail.fetchThreadMessages(conversation.gmailThreadId);
-    const mailboxEmail = mailbox.email.trim().toLowerCase();
-    const inboundMessages = thread.messages
-      .filter((message) => message.fromEmail?.trim().toLowerCase() !== mailboxEmail && message.rfcMessageId)
-      .sort((left, right) => left.internalDate.getTime() - right.internalDate.getTime());
-    const latestInbound = inboundMessages.at(-1);
-    if (latestInbound?.fromEmail && latestInbound.rfcMessageId) {
-      replyContext = {
-        to: latestInbound.fromEmail,
-        subject: latestInbound.subject || conversation.subject || "(no subject)",
-        latestExternalMessageId: latestInbound.rfcMessageId,
-        references: inboundMessages.slice(0, -1).map((message) => message.rfcMessageId).filter((id): id is string => Boolean(id)),
-      };
-    }
-  }
-  if (!replyContext) {
-    return errorJson("Conversation is missing Gmail reply headers", 409);
-  }
-  const composerAttachments = parsed.data.attachmentIds?.length
+  const attachmentIds = parsed.data.attachmentIds ?? [];
+  const composerAttachments = attachmentIds.length
     ? await prisma.mailboxComposerAttachment.findMany({
         where: {
-          id: { in: parsed.data.attachmentIds },
+          id: { in: attachmentIds },
           mailboxId: mailbox.id,
           conversationId: conversation.id,
           uploadedById: actorUserId,
           state: "READY",
         },
+        select: { id: true },
       })
     : [];
-  if ((parsed.data.attachmentIds?.length ?? 0) !== composerAttachments.length) {
+  if (attachmentIds.length !== composerAttachments.length) {
     return errorJson("One or more attachments are not available", 422);
   }
-  const attachmentPayload = await Promise.all(
-    composerAttachments.map(async (attachment) => ({
-      filename: attachment.filename,
-      contentType: attachment.contentType,
-      content: await getStorage().getBuffer(attachment.storagePath),
-    })),
-  );
-  const sent = await sendGmailThreadReply({
-    credentials,
-    to: replyContext.to,
-    fromName: mailbox.email,
-    subject: replyContext.subject,
-    text: preparedReply.text,
-    html: preparedReply.html ?? undefined,
-    attachments: attachmentPayload.length ? attachmentPayload : undefined,
-    gmailThreadId: conversation.gmailThreadId,
-    latestExternalMessageId: replyContext.latestExternalMessageId,
-    references: replyContext.references,
-    lookupByMessageId: gmail.lookupByMessageId,
-  });
 
-  await prisma.gmailMessageLink.create({
-    data: {
-      mailboxId: mailbox.id,
-      conversationId: conversation.id,
-      gmailMessageId: sent.gmailMessageId,
-      gmailThreadId: sent.gmailThreadId,
-      rfcMessageId: sent.rfcMessageId,
-      imapUid: sent.uid,
-      uidValidity: sent.uidValidity,
-      rtTicketId: conversation.rtTicketId,
-      direction: "OUTBOUND",
-      gmailInternalDate: sent.internalDate,
-      body: preparedReply.html ?? preparedReply.text,
-      contentType: preparedReply.contentType,
-    },
-  });
-  if (composerAttachments.length > 0) {
-    await prisma.mailboxComposerAttachment.updateMany({
-      where: { id: { in: composerAttachments.map((attachment) => attachment.id) } },
-      data: {
-        state: "SENT",
-        gmailMessageId: sent.gmailMessageId,
-      },
-    });
-  }
-
-  const repliedAt = sent.internalDate;
-  await mailboxResponseMetrics.recordAdminReply({
-    conversationId: conversation.id,
-    actorUserId,
-    repliedAt,
-  });
-
-  if (conversation.rtTicketId != null) {
-    await comment(conversation.rtTicketId, {
-      content: [
-        "App-sent Gmail reply recorded.",
-        `Gmail-Message-ID: ${sent.rfcMessageId}`,
-        `Gmail-Thread-ID: ${sent.gmailThreadId}`,
-        "",
-        preparedReply.html ?? preparedReply.text,
-      ].join("\n"),
-      contentType: preparedReply.contentType,
-    });
-  }
-
-  await prisma.mailboxConversation.update({
-    where: { id: conversation.id },
-    data: {
-      articleCount: { increment: 1 },
-      rtLastUpdatedAt: repliedAt,
-      lastActivityAt: repliedAt,
-      latestMessagePreview: summarizeMessagePreview(preparedReply.text, "text/plain"),
-    },
-  });
-
-  await logAudit({
-    actorUserId,
+  const requestedIdempotencyKey = request.headers.get("Idempotency-Key")?.trim();
+  const idempotencyKey = requestedIdempotencyKey && /^[A-Za-z0-9_-]{1,128}$/.test(requestedIdempotencyKey)
+    ? requestedIdempotencyKey
+    : randomUUID();
+  const payload: MailboxReplyJobPayload = {
     tenantId,
-    action: "mailbox.reply",
-    resourceType: conversation.rtTicketId != null ? "rt_ticket" : "mailbox_conversation",
-    resourceId: conversation.rtTicketId != null ? String(conversation.rtTicketId) : conversation.id,
-    metadata: { mailboxId: mailbox.id, storeId },
-  });
+    actorUserId,
+    storeId,
+    mailboxId: mailbox.id,
+    conversationToken,
+    idempotencyKey,
+    text: preparedReply.text,
+    ...(preparedReply.html ? { html: preparedReply.html } : {}),
+    attachmentIds,
+  };
+  try {
+    const job = await enqueueMailboxReply(payload);
+    if (!job.id) return errorJson("Unable to queue reply", 503);
+    return json({ ok: true, queued: true, status: "QUEUED", jobId: job.id }, 202);
+  } catch (error) {
+    console.error("[MailboxProxy] reply enqueue failed", {
+      mailboxId: mailbox.id,
+      conversationToken,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return errorJson("Unable to queue reply", 503);
+  }
+}
 
-  return json({ ok: true, gmailMessageId: sent.gmailMessageId, rfcMessageId: sent.rfcMessageId });
+async function handleReplyJobStatus(
+  request: NextRequest,
+  tenantId: string,
+  conversationToken: string,
+  jobId: string,
+) {
+  const token = parseConversationToken(conversationToken);
+  if (!token) return errorJson("Conversation not found", 404);
+  const storeId = extractStoreId(request.nextUrl.searchParams);
+  if (storeId instanceof NextResponse) return storeId;
+  const mailboxId = extractMailboxId(request.nextUrl.searchParams);
+  if (mailboxId instanceof NextResponse) return mailboxId;
+  const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
+  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+
+  const job = await getMailboxReplyQueue().getJob(jobId);
+  if (!job) return errorJson("Reply job not found", 404);
+  const payload = job.data as MailboxReplyJobPayload;
+  if (
+    payload.tenantId !== tenantId
+    || payload.mailboxId !== mailbox.id
+    || payload.storeId !== storeId
+    || payload.conversationToken !== conversationToken
+  ) {
+    return errorJson("Reply job not found", 404);
+  }
+
+  const result = job.returnvalue as MailboxReplyJobResult | undefined;
+  const state = await job.getState();
+  let confirmationResult: MailboxReplyJobResult | undefined;
+  let confirmationProgress: unknown;
+  let confirmationErrorMessage: string | undefined;
+  let confirmationStatus: MailboxReplyConfirmationStatus | undefined;
+  let status: MailboxReplyDeliveryStatus;
+  if (result?.status === "ACCEPTED") {
+    const confirmationJobId = result.confirmationJobId ?? `reply-confirm-${jobId}`;
+    const confirmationJob = await getMailboxReplyConfirmationQueue().getJob(confirmationJobId);
+    if (!confirmationJob) {
+      const mapped = deriveMailboxReplyStatus({
+        sendJobState: state as MailboxReplyQueueState,
+        sendResult: { status: result.status },
+      });
+      status = mapped.status;
+      confirmationStatus = mapped.confirmationStatus;
+      confirmationErrorMessage = mapped.confirmationErrorMessage;
+    } else {
+      const confirmationPayload = confirmationJob.data as MailboxReplyConfirmationJobPayload;
+      if (
+        confirmationPayload.tenantId !== tenantId
+        || confirmationPayload.mailboxId !== mailbox.id
+        || confirmationPayload.storeId !== storeId
+      ) {
+        return errorJson("Reply job not found", 404);
+      }
+      confirmationResult = confirmationJob.returnvalue as MailboxReplyJobResult | undefined;
+      confirmationProgress = confirmationJob.progress;
+      const confirmationState = await confirmationJob.getState();
+      const mapped = deriveMailboxReplyStatus({
+        sendJobState: state as MailboxReplyQueueState,
+        sendResult: { status: result.status },
+        confirmationJob: {
+          state: confirmationState as MailboxReplyQueueState,
+          result: confirmationResult
+            ? { status: confirmationResult.status === "SENT" ? "SENT" : "UNKNOWN" }
+            : undefined,
+        },
+      });
+      status = mapped.status;
+      confirmationStatus = mapped.confirmationStatus;
+      confirmationErrorMessage = mapped.confirmationErrorMessage
+        ?? (confirmationState === "failed" ? confirmationJob.failedReason : undefined);
+    }
+  } else {
+    const mapped = deriveMailboxReplyStatus({
+      sendJobState: state as MailboxReplyQueueState,
+      sendResult: result ? { status: result.status, errorMessage: result.errorMessage } : undefined,
+    });
+    status = mapped.status;
+    confirmationStatus = mapped.confirmationStatus;
+    confirmationErrorMessage = mapped.confirmationErrorMessage;
+    if (status !== "SENT") {
+      confirmationErrorMessage = result?.errorMessage
+        ?? (state === "failed" ? job.failedReason : undefined)
+        ?? confirmationErrorMessage;
+    }
+  }
+  return json({
+    ok: true,
+    jobId,
+    status,
+    ...(confirmationStatus ? { confirmationStatus } : {}),
+    progress: confirmationProgress ?? job.progress,
+    ...((confirmationResult?.gmailMessageId ?? result?.gmailMessageId)
+      ? { gmailMessageId: confirmationResult?.gmailMessageId ?? result?.gmailMessageId }
+      : {}),
+    ...((confirmationResult?.rfcMessageId ?? result?.rfcMessageId)
+      ? { rfcMessageId: confirmationResult?.rfcMessageId ?? result?.rfcMessageId }
+      : {}),
+    ...((confirmationResult?.errorCode ?? result?.errorCode)
+      ? { errorCode: confirmationResult?.errorCode ?? result?.errorCode }
+      : {}),
+    ...((confirmationErrorMessage ?? result?.errorMessage)
+      ? { errorMessage: confirmationErrorMessage ?? result?.errorMessage }
+      : {}),
+    ...(state === "failed" && job.failedReason ? { errorMessage: job.failedReason } : {}),
+  });
 }
 
 async function handleMarkConversationRead(

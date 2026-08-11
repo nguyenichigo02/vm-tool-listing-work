@@ -16,6 +16,7 @@ describe("normalizeMailboxConversationListRow", () => {
       senderName: "Linh",
       senderEmail: "linh@example.com",
       lastActivityAt: updatedAt,
+      lastCustomerMessageAt: new Date("2026-06-28T05:30:00.000Z"),
       rtCreatedAt: createdAt,
       rtLastUpdatedAt: updatedAt,
       createdAt,
@@ -71,6 +72,10 @@ describe("normalizeMailboxConversationListRow", () => {
         latestAdminReplyAt: "2026-06-28T06:30:00.000Z",
         responseDurationMs: "7200000",
       },
+      replyState: {
+        kind: "REPLIED",
+        repliedAt: "2026-06-28T06:30:00.000Z",
+      },
       unread: true,
       customerId: 123,
     });
@@ -90,6 +95,7 @@ describe("normalizeMailboxConversationListRow", () => {
       senderName: "Customer",
       senderEmail: "customer@example.com",
       lastActivityAt: createdAt,
+      lastCustomerMessageAt: null,
       rtCreatedAt: null,
       rtLastUpdatedAt: null,
       createdAt,
@@ -97,6 +103,7 @@ describe("normalizeMailboxConversationListRow", () => {
       labels: [],
       internalNotes: [],
       responseMetric: null,
+      replyState: null,
     });
 
     expect(result.id).toBe("gmail:conv_gmail_only");
@@ -118,6 +125,7 @@ describe("normalizeMailboxConversationListRow", () => {
       senderName: null,
       senderEmail: null,
       lastActivityAt: null,
+      lastCustomerMessageAt: null,
       rtCreatedAt: null,
       rtLastUpdatedAt: null,
       createdAt,
@@ -125,6 +133,7 @@ describe("normalizeMailboxConversationListRow", () => {
       labels: [],
       internalNotes: [],
       responseMetric: null,
+      replyState: null,
     });
 
     expect(result.subject).toBe("(no subject)");
@@ -149,6 +158,7 @@ describe("normalizeMailboxConversationListRow", () => {
       senderName: "Customer",
       senderEmail: "customer@example.com",
       lastActivityAt,
+      lastCustomerMessageAt: null,
       rtCreatedAt: null,
       rtLastUpdatedAt,
       createdAt: rtLastUpdatedAt,
@@ -156,8 +166,37 @@ describe("normalizeMailboxConversationListRow", () => {
       labels: [],
       internalNotes: [],
       responseMetric: null,
+      replyState: null,
     });
 
     expect(result.updatedAt).toBe("2026-06-25T00:00:13.000Z");
+  });
+
+  it("clears the reply state after a newer customer follow-up", () => {
+    const result = normalizeMailboxConversationListRow({
+      id: "conv_follow_up",
+      mailboxId: "mailbox_1",
+      rtTicketId: 126,
+      subject: "Follow-up",
+      status: "active",
+      isUnread: false,
+      articleCount: 3,
+      senderName: "Customer",
+      senderEmail: "customer@example.com",
+      lastActivityAt: new Date("2026-06-28T07:00:00.000Z"),
+      lastCustomerMessageAt: new Date("2026-06-28T07:00:00.000Z"),
+      rtCreatedAt: null,
+      rtLastUpdatedAt: null,
+      createdAt: new Date("2026-06-28T04:00:00.000Z"),
+      updatedAt: new Date("2026-06-28T07:00:00.000Z"),
+      labels: [],
+      responseMetric: {
+        responseStartedAt: new Date("2026-06-28T04:00:00.000Z"),
+        latestAdminReplyAt: new Date("2026-06-28T06:30:00.000Z"),
+        responseDurationMs: BigInt(9_000_000),
+      },
+    });
+
+    expect(result.replyState).toBeNull();
   });
 });

@@ -5,6 +5,8 @@ import type { Worker } from "bullmq";
 import {
   startGmailLabelOperationsWorker,
   startMailboxBackfillWorker,
+  startMailboxReplyConfirmationWorker,
+  startMailboxReplyWorker,
   startMailboxResponseMetricsWorker,
   startMailboxSyncWorker,
 } from "./src/lib/jobs/workers/mailbox-sync-worker";
@@ -15,6 +17,8 @@ let mailboxSyncWorker: ClosableWorker | null = null;
 let mailboxBackfillWorker: ClosableWorker | null = null;
 let mailboxResponseMetricsWorker: ClosableWorker | null = null;
 let gmailLabelOperationsWorker: ClosableWorker | null = null;
+let mailboxReplyWorker: ClosableWorker | null = null;
+let mailboxReplyConfirmationWorker: ClosableWorker | null = null;
 
 console.log("Starting mailbox BullMQ workers...");
 
@@ -30,6 +34,8 @@ async function startWorkers() {
   mailboxBackfillWorker = startMailboxBackfillWorker();
   mailboxResponseMetricsWorker = startMailboxResponseMetricsWorker();
   gmailLabelOperationsWorker = startGmailLabelOperationsWorker();
+  mailboxReplyWorker = startMailboxReplyWorker();
+  mailboxReplyConfirmationWorker = startMailboxReplyConfirmationWorker();
 
   mailboxSyncWorker.on("ready", () => {
     console.log("Mailbox sync worker is ready and listening to queue.");
@@ -45,6 +51,14 @@ async function startWorkers() {
 
   gmailLabelOperationsWorker.on("ready", () => {
     console.log("Gmail label operations worker is ready and listening to queue.");
+  });
+
+  mailboxReplyWorker.on("ready", () => {
+    console.log("Mailbox reply worker is ready and listening to queue.");
+  });
+
+  mailboxReplyConfirmationWorker.on("ready", () => {
+    console.log("Mailbox reply confirmation worker is ready and listening to queue.");
   });
 }
 
@@ -78,6 +92,8 @@ async function shutdown() {
     mailboxBackfillWorker?.close(),
     mailboxResponseMetricsWorker?.close(),
     gmailLabelOperationsWorker?.close(),
+    mailboxReplyWorker?.close(),
+    mailboxReplyConfirmationWorker?.close(),
   ]);
   process.exit(0);
 }

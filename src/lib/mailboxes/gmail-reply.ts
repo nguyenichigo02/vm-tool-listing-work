@@ -19,7 +19,7 @@ export interface GmailReplyInput {
     content: Buffer;
     contentType: string;
   }>;
-  lookupByMessageId(messageId: string): Promise<GmailMessageMetadata | null>;
+  lookupByMessageId?: (messageId: string) => Promise<GmailMessageMetadata | null>;
   createTransport?: TransportFactory;
   generateMessageId?: () => string;
   readbackAttempts?: number;
@@ -27,6 +27,21 @@ export interface GmailReplyInput {
 }
 
 export interface GmailReplyResult {
+  rfcMessageId: string;
+}
+
+export interface GmailReplyConfirmationInput {
+  rfcMessageId: string;
+  gmailThreadId: string;
+  waitForMessageById: (
+    messageId: string,
+    options: { attempts: number; delayMs: number },
+  ) => Promise<GmailMessageMetadata | null>;
+  readbackAttempts?: number;
+  readbackDelayMs?: number;
+}
+
+export interface GmailReplyConfirmationResult {
   rfcMessageId: string;
   gmailMessageId: string;
   gmailThreadId: string;
@@ -46,19 +61,6 @@ function replySubject(subject: string): string {
 
 function referenceHeader(references: string[], latestExternalMessageId: string): string {
   return [...references.filter(Boolean), latestExternalMessageId].join(" ");
-}
-
-async function waitForReadback(input: GmailReplyInput, messageId: string) {
-  const attempts = Math.max(1, input.readbackAttempts ?? 6);
-  const delayMs = Math.max(0, input.readbackDelayMs ?? 2_000);
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const found = await input.lookupByMessageId(messageId);
-    if (found) return found;
-    if (attempt < attempts && delayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-  }
-  return null;
 }
 
 export async function sendGmailThreadReply(input: GmailReplyInput): Promise<GmailReplyResult> {
@@ -87,13 +89,22 @@ export async function sendGmailThreadReply(input: GmailReplyInput): Promise<Gmai
     transport.close();
   }
 
-  const readback = await waitForReadback(input, messageId);
+  return { rfcMessageId: messageId };
+}
+
+export async function confirmGmailThreadReply(
+  input: GmailReplyConfirmationInput,
+): Promise<GmailReplyConfirmationResult> {
+  const readback = await input.waitForMessageById(input.rfcMessageId, {
+    attempts: Math.max(1, input.readbackAttempts ?? 6),
+    delayMs: Math.max(0, input.readbackDelayMs ?? 2_000),
+  });
   if (!readback) throw new Error("gmail_reply_not_found");
   if (!readback.labels.includes("\\Sent")) throw new Error("gmail_reply_not_in_sent");
   if (readback.gmailThreadId !== input.gmailThreadId) throw new Error("gmail_reply_thread_mismatch");
 
   return {
-    rfcMessageId: messageId,
+    rfcMessageId: input.rfcMessageId,
     gmailMessageId: readback.gmailMessageId,
     gmailThreadId: readback.gmailThreadId,
     uid: readback.uid,

@@ -6,12 +6,15 @@ type ClosableWorker = Pick<Worker, "close" | "on">;
 
 let mockupWorker: ClosableWorker | null = null;
 let printifyMockupPollWorker: ClosableWorker | null = null;
+let printifyCatalogRefreshWorker: ClosableWorker | null = null;
 let tripleWhaleSyncWorker: ClosableWorker | null = null;
 let inkhubOrderSyncWorker: ClosableWorker | null = null;
 let mailboxSyncWorker: ClosableWorker | null = null;
 let mailboxBackfillWorker: ClosableWorker | null = null;
 let mailboxResponseMetricsWorker: ClosableWorker | null = null;
 let gmailLabelOperationsWorker: ClosableWorker | null = null;
+let mailboxReplyWorker: ClosableWorker | null = null;
+let mailboxReplyConfirmationWorker: ClosableWorker | null = null;
 let publishWorker: ClosableWorker | null = null;
 let publishOutboxDispatcher: { close: () => Promise<void> } | null = null;
 
@@ -41,7 +44,7 @@ async function startWorkers() {
 
   const [
     { startMockupCompositeWorker },
-    { startPrintifyMockupPollWorker },
+    { startPrintifyMockupPollWorker, startPrintifyCatalogRefreshWorker },
     { startTripleWhaleSyncWorker },
     { startInkhubOrderSyncWorker },
     {
@@ -49,6 +52,8 @@ async function startWorkers() {
       startMailboxBackfillWorker,
       startMailboxResponseMetricsWorker,
       startGmailLabelOperationsWorker,
+      startMailboxReplyConfirmationWorker,
+      startMailboxReplyWorker,
     },
     { startPublishWorker },
     { startPublishOutboxDispatcher },
@@ -64,12 +69,15 @@ async function startWorkers() {
 
   mockupWorker = startMockupCompositeWorker();
   printifyMockupPollWorker = startPrintifyMockupPollWorker();
+  printifyCatalogRefreshWorker = startPrintifyCatalogRefreshWorker();
   tripleWhaleSyncWorker = startTripleWhaleSyncWorker();
   inkhubOrderSyncWorker = startInkhubOrderSyncWorker();
   mailboxSyncWorker = await startMailboxSyncWorker();
   mailboxBackfillWorker = startMailboxBackfillWorker();
   mailboxResponseMetricsWorker = startMailboxResponseMetricsWorker();
   gmailLabelOperationsWorker = startGmailLabelOperationsWorker();
+  mailboxReplyWorker = startMailboxReplyWorker();
+  mailboxReplyConfirmationWorker = startMailboxReplyConfirmationWorker();
   publishWorker = startPublishWorker();
   publishOutboxDispatcher = startPublishOutboxDispatcher();
 
@@ -79,6 +87,10 @@ async function startWorkers() {
 
   printifyMockupPollWorker.on("ready", () => {
     console.log("Printify mockup poll worker is ready and listening to queue.");
+  });
+
+  printifyCatalogRefreshWorker.on("ready", () => {
+    console.log("Printify catalog refresh worker is ready and listening to queue.");
   });
 
   tripleWhaleSyncWorker.on("ready", () => {
@@ -103,6 +115,14 @@ async function startWorkers() {
 
   gmailLabelOperationsWorker.on("ready", () => {
     console.log("Gmail label operations worker is ready and listening to queue.");
+  });
+
+  mailboxReplyWorker.on("ready", () => {
+    console.log("Mailbox reply worker is ready and listening to queue.");
+  });
+
+  mailboxReplyConfirmationWorker.on("ready", () => {
+    console.log("Mailbox reply confirmation worker is ready and listening to queue.");
   });
 
   publishWorker.on("ready", () => {
@@ -151,12 +171,15 @@ async function shutdown() {
   await Promise.all([
     mockupWorker?.close(),
     printifyMockupPollWorker?.close(),
+    printifyCatalogRefreshWorker?.close(),
     tripleWhaleSyncWorker?.close(),
     inkhubOrderSyncWorker?.close(),
     mailboxSyncWorker?.close(),
     mailboxBackfillWorker?.close(),
     mailboxResponseMetricsWorker?.close(),
     gmailLabelOperationsWorker?.close(),
+    mailboxReplyWorker?.close(),
+    mailboxReplyConfirmationWorker?.close(),
     publishWorker?.close(),
     publishOutboxDispatcher?.close(),
   ]);

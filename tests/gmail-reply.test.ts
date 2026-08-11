@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { sendGmailThreadReply } from "../src/lib/mailboxes/gmail-reply";
+import { confirmGmailThreadReply, sendGmailThreadReply } from "../src/lib/mailboxes/gmail-reply";
 
 const sentMetadata = {
   uid: BigInt(101),
@@ -17,7 +17,6 @@ describe("Gmail thread reply sender", () => {
     const sendMail = vi.fn().mockResolvedValue({ accepted: ["customer@example.test"] });
     const close = vi.fn();
     const createTransport = vi.fn().mockReturnValue({ sendMail, close });
-    const lookupByMessageId = vi.fn().mockResolvedValue(sentMetadata);
 
     const result = await sendGmailThreadReply({
       credentials: { email: "support@example.test", appPassword: "never-return-me" },
@@ -29,7 +28,6 @@ describe("Gmail thread reply sender", () => {
       gmailThreadId: "thread-1",
       latestExternalMessageId: "<customer-last@example.test>",
       references: ["<customer-first@example.test>"],
-      lookupByMessageId,
       createTransport,
       generateMessageId: () => "<mockupai-reply-fixed@example.test>",
     });
@@ -45,14 +43,8 @@ describe("Gmail thread reply sender", () => {
       references: "<customer-first@example.test> <customer-last@example.test>",
       attachments: undefined,
     }));
-    expect(lookupByMessageId).toHaveBeenCalledWith("<mockupai-reply-fixed@example.test>");
     expect(result).toEqual({
       rfcMessageId: "<mockupai-reply-fixed@example.test>",
-      gmailMessageId: "gmail-message-1",
-      gmailThreadId: "thread-1",
-      uid: BigInt(101),
-      uidValidity: BigInt(202),
-      internalDate: new Date("2026-06-25T00:00:00Z"),
     });
     expect("appPassword" in result).toBe(false);
     expect(close).toHaveBeenCalledOnce();
@@ -70,7 +62,6 @@ describe("Gmail thread reply sender", () => {
       gmailThreadId: "thread-1",
       latestExternalMessageId: "<customer@example.test>",
       references: [],
-      lookupByMessageId: vi.fn().mockResolvedValue(sentMetadata),
       createTransport,
       generateMessageId: () => "<mockupai-reply-fixed@example.test>",
     });
@@ -80,56 +71,40 @@ describe("Gmail thread reply sender", () => {
   });
 
   it("rejects Gmail read-back that is not in Sent or not in the expected thread", async () => {
-    const sendMail = vi.fn().mockResolvedValue({ accepted: ["customer@example.test"] });
-    const createTransport = vi.fn().mockReturnValue({ sendMail, close: vi.fn() });
-    const base = {
-      credentials: { email: "support@example.test", appPassword: "secret" },
-      to: "customer@example.test",
-      subject: "Subject",
-      text: "Body",
-      gmailThreadId: "thread-1",
-      latestExternalMessageId: "<customer@example.test>",
-      references: [],
-      createTransport,
-      generateMessageId: () => "<mockupai-reply-fixed@example.test>",
-    };
+    const waitForMessageById = vi.fn().mockResolvedValue({ ...sentMetadata, labels: [] });
 
-    await expect(sendGmailThreadReply({
-      ...base,
-      lookupByMessageId: vi.fn().mockResolvedValue({ ...sentMetadata, labels: [] }),
+    await expect(confirmGmailThreadReply({
+      rfcMessageId: sentMetadata.rfcMessageId,
+      gmailThreadId: "thread-1",
+      waitForMessageById,
+      readbackAttempts: 1,
+      readbackDelayMs: 0,
     })).rejects.toThrow("gmail_reply_not_in_sent");
 
-    await expect(sendGmailThreadReply({
-      ...base,
-      lookupByMessageId: vi.fn().mockResolvedValue({ ...sentMetadata, gmailThreadId: "other-thread" }),
+    await expect(confirmGmailThreadReply({
+      rfcMessageId: sentMetadata.rfcMessageId,
+      gmailThreadId: "thread-1",
+      waitForMessageById: vi.fn().mockResolvedValue({ ...sentMetadata, gmailThreadId: "other-thread" }),
+      readbackAttempts: 1,
+      readbackDelayMs: 0,
     })).rejects.toThrow("gmail_reply_thread_mismatch");
   });
 
   it("polls boundedly until Gmail Sent exposes the generated Message-ID", async () => {
-    const lookupByMessageId = vi.fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(sentMetadata);
+    const waitForMessageById = vi.fn().mockResolvedValue(sentMetadata);
 
-    await expect(sendGmailThreadReply({
-      credentials: { email: "support@example.test", appPassword: "secret" },
-      to: "customer@example.test",
-      subject: "Subject",
-      text: "Body",
+    await expect(confirmGmailThreadReply({
+      rfcMessageId: "<mockupai-reply-fixed@example.test>",
       gmailThreadId: "thread-1",
-      latestExternalMessageId: "<customer@example.test>",
-      references: [],
-      lookupByMessageId,
-      createTransport: vi.fn().mockReturnValue({
-        sendMail: vi.fn().mockResolvedValue({ accepted: ["customer@example.test"] }),
-        close: vi.fn(),
-      }),
-      generateMessageId: () => "<mockupai-reply-fixed@example.test>",
+      waitForMessageById,
       readbackAttempts: 3,
       readbackDelayMs: 0,
     })).resolves.toMatchObject({ gmailThreadId: "thread-1" });
 
-    expect(lookupByMessageId).toHaveBeenCalledTimes(3);
+    expect(waitForMessageById).toHaveBeenCalledWith(
+      "<mockupai-reply-fixed@example.test>",
+      { attempts: 3, delayMs: 0 },
+    );
   });
 
   it("passes uploaded attachments through to Gmail SMTP", async () => {
@@ -149,7 +124,6 @@ describe("Gmail thread reply sender", () => {
         contentType: "application/pdf",
         content: Buffer.from("pdf"),
       }],
-      lookupByMessageId: vi.fn().mockResolvedValue(sentMetadata),
       createTransport,
       generateMessageId: () => "<mockupai-reply-fixed@example.test>",
     });

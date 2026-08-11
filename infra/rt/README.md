@@ -52,6 +52,7 @@ pm2 start ecosystem.config.js
 ```
 
 Use the containerized `mailbox-worker` service only if you want the worker inside Docker instead of PM2.
+When using it for queued Gmail replies with attachments, set `APP_UPLOAD_DIR` to the same host upload directory used by the web app so the worker can read the staged files.
 
 Check that RT is up:
 

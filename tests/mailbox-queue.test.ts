@@ -1,14 +1,51 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   enqueueGmailLabelOperation,
+  enqueueMailboxReply,
   enqueueMailboxResponseMetricsRebuild,
   enqueueMailboxSync,
   MAILBOX_SYNC_POLL_INTERVAL_MS,
   MAILBOX_SYNC_SCHEDULER_JOB_ID,
   scheduleMailboxSyncDispatcher,
 } from "../src/lib/mailboxes/queue";
+import {
+  MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME,
+  MAILBOX_REPLY_QUEUE_NAME,
+} from "../src/lib/queue/queue";
 
 describe("mailbox queue contracts", () => {
+  it("enqueues replies with a stable idempotency job id and no retry by default", async () => {
+    const queue = { add: vi.fn().mockResolvedValue({ id: "reply-key-1" }) };
+    const input = {
+      tenantId: "tenant-1",
+      actorUserId: "user-1",
+      storeId: "store-1",
+      mailboxId: "mailbox-1",
+      conversationToken: "gmail:conversation-1",
+      idempotencyKey: "key-1",
+      text: "Hello",
+      html: "<p>Hello</p>",
+      attachmentIds: ["attachment-1"],
+    };
+
+    await enqueueMailboxReply(input, queue as never);
+
+    expect(queue.add).toHaveBeenCalledWith(
+      "send-mailbox-reply",
+      input,
+      expect.objectContaining({
+        jobId: "reply-key-1",
+        attempts: 1,
+        removeOnComplete: 100,
+        removeOnFail: 100,
+      }),
+    );
+  });
+
+  it("isolates slow Gmail confirmation from SMTP send capacity", () => {
+    expect(MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME).not.toBe(MAILBOX_REPLY_QUEUE_NAME);
+  });
+
   it("dedupes mailbox sync jobs by mailbox while keeping per-operation label jobs deduped", async () => {
     const syncQueue = { add: vi.fn() };
     const labelQueue = { add: vi.fn() };
