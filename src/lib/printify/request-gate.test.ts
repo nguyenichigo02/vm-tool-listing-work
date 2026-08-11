@@ -6,6 +6,7 @@ import {
   PrintifyCooldownActiveError,
   PrintifyRequestGate,
   printifyCooldownKey,
+  readPrintifyCooldownState,
 } from "./request-gate";
 
 const source = readFileSync(new URL("./request-gate.ts", import.meta.url), "utf8");
@@ -80,5 +81,23 @@ describe("Printify request gate", () => {
       () => gate.beforeRequest({ endpoint: "/catalog/blueprints.json", method: "GET" }),
       PrintifyCooldownActiveError,
     );
+  });
+
+  it("reads account cooldowns without changing them", async () => {
+    const requestedKeys: string[] = [];
+    const state = await readPrintifyCooldownState("acct-1", {
+      pttl: async (key) => {
+        requestedKeys.push(key);
+        return key.endsWith(":catalog") ? 2_000 : 3_000;
+      },
+      set: async () => "OK",
+      disconnect: () => undefined,
+    });
+
+    assert.deepEqual(state, { generalTtlMs: 3_000, catalogTtlMs: 2_000 });
+    assert.deepEqual(requestedKeys.sort(), [
+      "printify:cooldown:acct-1:catalog",
+      "printify:cooldown:acct-1:general",
+    ]);
   });
 });

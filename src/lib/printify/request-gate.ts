@@ -7,6 +7,11 @@ const DEFAULT_PRINTIFY_RATE_LIMIT_DELAY_MS = Number(
 
 type RedisLike = Pick<Redis, "pttl" | "set" | "disconnect">;
 
+export type PrintifyCooldownState = {
+  generalTtlMs: number;
+  catalogTtlMs: number;
+};
+
 type PrintifyCooldownBucket = "general" | "catalog" | "product-publish";
 type EndpointCategory = PrintifyCooldownBucket | "upload" | "other";
 
@@ -94,6 +99,25 @@ export class PrintifyRequestGate {
 
   close(): void {
     if (this.ownsRedis) this.redis.disconnect();
+  }
+}
+
+export async function readPrintifyCooldownState(
+  merchantAccountId: string,
+  redis?: RedisLike,
+): Promise<PrintifyCooldownState> {
+  const client = redis ?? createRedisClient();
+  try {
+    const [generalTtlMs, catalogTtlMs] = await Promise.all([
+      client.pttl(printifyCooldownKey(merchantAccountId, "general")),
+      client.pttl(printifyCooldownKey(merchantAccountId, "catalog")),
+    ]);
+    return {
+      generalTtlMs: Math.max(0, generalTtlMs),
+      catalogTtlMs: Math.max(0, catalogTtlMs),
+    };
+  } finally {
+    if (!redis) client.disconnect();
   }
 }
 
