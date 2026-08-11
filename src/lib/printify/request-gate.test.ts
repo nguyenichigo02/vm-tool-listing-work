@@ -90,7 +90,6 @@ describe("Printify request gate", () => {
         requestedKeys.push(key);
         return key.endsWith(":catalog") ? 2_000 : 3_000;
       },
-      set: async () => "OK",
       disconnect: () => undefined,
     });
 

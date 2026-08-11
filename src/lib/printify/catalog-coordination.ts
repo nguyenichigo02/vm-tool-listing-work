@@ -198,5 +198,5 @@ function createRedisClient(): CatalogRedis {
     lazyConnect: true,
     enableOfflineQueue: true,
     maxRetriesPerRequest: 1,
-  });
+  }) as unknown as CatalogRedis;
 }

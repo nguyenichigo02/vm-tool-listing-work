@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { CatalogSnapshotVariant } from "./catalog-types";
 
@@ -103,13 +104,13 @@ export async function replaceCatalogSnapshot(input: {
       blueprintId: input.blueprintId,
       printProviderId: input.printProviderId,
       includeOutOfStock: input.includeOutOfStock,
-      variants,
+      variants: variants as unknown as Prisma.InputJsonValue,
       snapshotHash,
       sourceAccountId: input.sourceAccountId,
       fetchedAt,
     },
     update: {
-      variants,
+      variants: variants as unknown as Prisma.InputJsonValue,
       snapshotHash,
       sourceAccountId: input.sourceAccountId,
       fetchedAt,

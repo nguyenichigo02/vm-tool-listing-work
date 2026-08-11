@@ -7,6 +7,11 @@ const DEFAULT_PRINTIFY_RATE_LIMIT_DELAY_MS = Number(
 
 type RedisLike = Pick<Redis, "pttl" | "set" | "disconnect">;
 
+export interface PrintifyCooldownRedis {
+  pttl(key: string): Promise<number>;
+  disconnect(): void;
+}
+
 export type PrintifyCooldownState = {
   generalTtlMs: number;
   catalogTtlMs: number;
@@ -104,7 +109,7 @@ export class PrintifyRequestGate {
 
 export async function readPrintifyCooldownState(
   merchantAccountId: string,
-  redis?: RedisLike,
+  redis?: PrintifyCooldownRedis,
 ): Promise<PrintifyCooldownState> {
   const client = redis ?? createRedisClient();
   try {
