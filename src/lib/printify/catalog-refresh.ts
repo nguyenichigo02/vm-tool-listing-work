@@ -1,4 +1,4 @@
-import { getClientForPrintifyAccount, getClientForStore } from "./account";
+import { getClientForPrintifyAccount } from "./account";
 import {
   acquireCatalogRefreshLease,
   markCatalogAccountUsed,
@@ -23,13 +23,28 @@ import {
   PrintifyPermissionError,
   PrintifyRateLimitError,
 } from "./client";
+import { recordCatalogEvent } from "./catalog-observability";
 
-type StoreClientContext = Awaited<ReturnType<typeof getClientForStore>>;
+type CatalogAccountClient = {
+  client: {
+    getBlueprintVariants: (
+      blueprintId: number,
+      printProviderId: number,
+      options?: { includeOutOfStock?: boolean },
+    ) => Promise<{ variants: CatalogSnapshotVariant[] }>;
+  };
+  close: () => void;
+};
+
+type CatalogAccountClientFactory = (input: {
+  accountId: string;
+  tenantId: string;
+}) => Promise<CatalogAccountClient>;
 
 export interface CatalogRefreshDependencies {
   acquireLease: typeof acquireCatalogRefreshLease;
   listAccounts: typeof listEligibleCatalogAccounts;
-  createClient: typeof getClientForPrintifyAccount;
+  createClient: CatalogAccountClientFactory;
   reserveBudget: typeof reserveCatalogBudget;
   markAccountUsed: typeof markCatalogAccountUsed;
   readSnapshot: typeof readCatalogSnapshot;
@@ -75,20 +90,28 @@ export async function refreshCatalogSnapshot(
     });
     let retryAt: Date | null = null;
 
-    for (const accountId of accountIds.slice(0, 2)) {
+    for (const [accountIndex, accountId] of accountIds.slice(0, 2).entries()) {
       const budget = await dependencies.reserveBudget({ accountId, redis });
       if (!budget.allowed) {
+        recordCatalogEvent({
+          type: "budget.denied",
+          blueprintId: payload.blueprintId,
+          printProviderId: payload.printProviderId,
+          accountId,
+          retryAfterMs: budget.retryAt ? Math.max(0, budget.retryAt.getTime() - Date.now()) : null,
+        });
         retryAt = earlierDate(retryAt, budget.retryAt);
         continue;
       }
 
-      let context: Awaited<ReturnType<typeof getClientForPrintifyAccount>> | null = null;
+      let context: CatalogAccountClient | null = null;
       try {
-        context = await dependencies.createClient({
+        const createdContext = await dependencies.createClient({
           accountId,
           tenantId: payload.tenantId,
         });
-        const result = await context.client.getBlueprintVariants(
+        context = createdContext;
+        const result = await createdContext.client.getBlueprintVariants(
           payload.blueprintId,
           payload.printProviderId,
           { includeOutOfStock: payload.includeOutOfStock },
@@ -101,22 +124,70 @@ export async function refreshCatalogSnapshot(
           sourceAccountId: accountId,
         });
         await dependencies.markAccountUsed(accountId, Date.now(), redis);
+        recordCatalogEvent({
+          type: "refresh.success",
+          blueprintId: payload.blueprintId,
+          printProviderId: payload.printProviderId,
+          accountId,
+        });
         return toReadResult(snapshot, "fresh");
       } catch (error) {
         if (error instanceof PrintifyRateLimitError) {
+          recordCatalogEvent({
+            type: "provider.rate_limited",
+            blueprintId: payload.blueprintId,
+            printProviderId: payload.printProviderId,
+            accountId,
+            retryAfterMs: error.retryAfterMs,
+          });
           retryAt = earlierDate(
             retryAt,
             error.retryAfterMs === null ? null : new Date(Date.now() + error.retryAfterMs),
           );
+          if (accountIndex === 0 && accountIds.length > 1) {
+            recordCatalogEvent({
+              type: "refresh.failover",
+              blueprintId: payload.blueprintId,
+              printProviderId: payload.printProviderId,
+              accountId,
+              retryAfterMs: error.retryAfterMs,
+              reason: "rate_limited",
+            });
+          }
           continue;
         }
-        if (isAccountFailoverError(error)) continue;
+        if (isAccountFailoverError(error)) {
+          if (accountIndex === 0 && accountIds.length > 1) {
+            recordCatalogEvent({
+              type: "refresh.failover",
+              blueprintId: payload.blueprintId,
+              printProviderId: payload.printProviderId,
+              accountId,
+              reason: "account_unavailable",
+            });
+          }
+          continue;
+        }
+        recordCatalogEvent({
+          type: "refresh.failure",
+          blueprintId: payload.blueprintId,
+          printProviderId: payload.printProviderId,
+          accountId,
+          reason: "non_failover_error",
+        });
         throw error;
       } finally {
         context?.close();
       }
     }
 
+    recordCatalogEvent({
+      type: "refresh.failure",
+      blueprintId: payload.blueprintId,
+      printProviderId: payload.printProviderId,
+      retryAfterMs: retryAt ? Math.max(0, retryAt.getTime() - Date.now()) : null,
+      reason: "all_accounts_unavailable",
+    });
     throw new CatalogUnavailableError(retryAt);
   } finally {
     await lease.release();

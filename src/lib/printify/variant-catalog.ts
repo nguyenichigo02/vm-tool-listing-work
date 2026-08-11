@@ -18,6 +18,7 @@ import { prisma } from "@/lib/db";
 import { colorToHex } from "./color-hex";
 import type { PrintifyClient, PrintifyProductOption, PrintifyProductResponse } from "./client";
 import { acquireCommercialRefreshLease } from "./catalog-coordination";
+import { recordCatalogEvent } from "./catalog-observability";
 import { getCatalogVariants } from "./catalog-service";
 import {
   CatalogUnavailableError,
@@ -511,6 +512,12 @@ async function _buildVariantCostCache(input: {
       blueprintId,
       printProviderId,
       rows: commercialRows,
+    });
+    recordCatalogEvent({
+      type: "commercial.refresh",
+      blueprintId,
+      printProviderId,
+      printifyShopId,
     });
 
     return mergeCatalogAndCommercialRows(catalogVariants, commercialRows, colorHexByVariantId);
