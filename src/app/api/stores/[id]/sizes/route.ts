@@ -8,6 +8,7 @@ import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { getClientForStore } from "@/lib/printify/account";
+import { getCatalogVariants } from "@/lib/printify/catalog-service";
 import {
   ensureVariantCostCache,
   groupSizes,
@@ -59,14 +60,18 @@ export async function GET(
   }
 
   try {
-    const { client, externalShopId } = await getClientForStore(storeId);
+    const { client, printifyShopId, externalShopId, tenantId, merchantAccountId } =
+      await getClientForStore(storeId);
 
     // Lazy-load cost cache (creates dummy product if cache is stale/missing)
     const variants = await ensureVariantCostCache({
       client,
-      shopId: externalShopId,
+      printifyShopId,
+      externalShopId,
+      tenantId,
       blueprintId,
       printProviderId,
+      preferredAccountId: merchantAccountId,
     });
 
     const sizes = groupSizes(variants);
@@ -81,11 +86,12 @@ export async function GET(
     // Fallback: return catalog-based sizes without cost data
     console.error(`[sizes] Cost cache failed for store ${storeId}:`, err);
 
-    const { client } = await getClientForStore(storeId);
-    const catalogResponse = await client.getBlueprintVariants(
+    const catalogResponse = await getCatalogVariants({
+      tenantId: session.tenantId,
       blueprintId,
       printProviderId,
-    );
+      preferredAccountId: null,
+    });
 
     // Extract unique sizes from catalog variant titles
     const sizeSet = new Map<string, number>();

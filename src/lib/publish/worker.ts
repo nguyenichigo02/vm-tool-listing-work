@@ -1057,7 +1057,13 @@ export async function runPrintifyStage(
         return;
       }
 
-      const { client: printifyClient } = await getClientForStore(store.id);
+      const {
+        client: printifyClient,
+        printifyShopId,
+        externalShopId: pairExternalShopId,
+        tenantId,
+        merchantAccountId,
+      } = await getClientForStore(store.id);
 
       await markFirstExternalWriteStarted(publishAttemptId);
       const lightImageId = await ensurePrintifyImage({
@@ -1086,9 +1092,12 @@ export async function runPrintifyStage(
       const printProviderId = template?.printifyPrintProviderId ?? 0;
       const cachedVariants = await ensureVariantCostCache({
         client: printifyClient,
-        shopId: externalShopId!,
+        printifyShopId,
+        externalShopId: pairExternalShopId,
+        tenantId,
         blueprintId,
         printProviderId,
+        preferredAccountId: merchantAccountId,
       });
       const storeColorsForGrouping = (store.colors ?? []) as StoreColorForGrouping[];
       const effectiveStoreColors = applyEffectivePrintifyColorHexes(
@@ -1183,12 +1192,21 @@ export async function runPrintifyStage(
         });
 
         // 2. Fetch cache
-        const { client: printifyClient } = await getClientForStore(store.id);
+        const {
+          client: printifyClient,
+          printifyShopId,
+          externalShopId: planExternalShopId,
+          tenantId,
+          merchantAccountId,
+        } = await getClientForStore(store.id);
         const cachedVariants = await ensureVariantCostCache({
           client: printifyClient,
-          shopId: externalShopId,
+          printifyShopId,
+          externalShopId: planExternalShopId,
+          tenantId,
           blueprintId,
           printProviderId,
+          preferredAccountId: merchantAccountId,
         });
 
         // 3. Extract colors & sizes from draft
@@ -1454,6 +1472,9 @@ async function runPrintifyShopifyChannelPublish(input: {
                 draftDesign,
                 printifyClient,
                 externalShopId,
+                printifyShopId: printifyClientContext.printifyShopId,
+                tenantId: printifyClientContext.tenantId,
+                preferredAccountId: printifyClientContext.merchantAccountId,
                 productId:
                   listing.printifyProductId ??
                   draftDesign?.printifyDraftProductId ??
@@ -2381,6 +2402,9 @@ async function resolvePrintifyProductPublishInput(input: {
   draft: any;
   draftDesign: any;
   printifyClient: Awaited<ReturnType<typeof getClientForStore>>["client"];
+  printifyShopId: string;
+  tenantId: string;
+  preferredAccountId: string | null;
   externalShopId: number;
   productId: string | null;
   globalColorGroupOverrides: Awaited<ReturnType<typeof loadColorGroupOverrideMap>>;
@@ -2422,9 +2446,12 @@ async function resolvePrintifyProductPublishInput(input: {
 
   const cachedVariants = await ensureVariantCostCache({
     client: input.printifyClient,
-    shopId: input.externalShopId,
+    printifyShopId: input.printifyShopId,
+    externalShopId: input.externalShopId,
+    tenantId: input.tenantId,
     blueprintId: template.printifyBlueprintId,
     printProviderId: template.printifyPrintProviderId,
+    preferredAccountId: input.preferredAccountId,
   });
 
   const enabledColorIdSet = new Set(input.draft.enabledColorIds ?? []);
@@ -2915,7 +2942,13 @@ async function resolveShopifyVariantPlan(
   const productType = template?.blueprintTitle ?? draft.productType;
   if (!blueprintId || !printProviderId || !productType) return null;
 
-  const { client: printifyClient, externalShopId } = await getClientForStore(storeId);
+  const {
+    client: printifyClient,
+    printifyShopId,
+    externalShopId,
+    tenantId,
+    merchantAccountId,
+  } = await getClientForStore(storeId);
   if (!externalShopId) return null;
 
   const baseRetailPriceUSD = resolveBaseTemplatePrice({
@@ -2925,9 +2958,12 @@ async function resolveShopifyVariantPlan(
 
   const cachedVariants = await ensureVariantCostCache({
     client: printifyClient,
-    shopId: externalShopId,
+    printifyShopId,
+    externalShopId,
+    tenantId,
     blueprintId,
     printProviderId,
+    preferredAccountId: merchantAccountId,
   });
 
   const enabledColorIdSet = new Set(draft.enabledColorIds ?? []);

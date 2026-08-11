@@ -51,13 +51,17 @@ export async function POST(
   }
 
   try {
-    const { client, externalShopId } = await getClientForStore(storeId);
+    const { client, printifyShopId, externalShopId, tenantId, merchantAccountId } =
+      await getClientForStore(storeId);
 
     const variants = await ensureVariantCostCache({
       client,
-      shopId: externalShopId,
+      printifyShopId,
+      externalShopId,
+      tenantId,
       blueprintId,
       printProviderId,
+      preferredAccountId: merchantAccountId,
       forceRefresh: true,
     });
 

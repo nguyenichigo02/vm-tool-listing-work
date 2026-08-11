@@ -15,7 +15,14 @@
 
 import { PlacementPosition } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { colorToHex } from "./color-hex";
 import type { PrintifyClient, PrintifyProductOption, PrintifyProductResponse } from "./client";
+import { acquireCommercialRefreshLease } from "./catalog-coordination";
+import { getCatalogVariants } from "./catalog-service";
+import {
+  CatalogUnavailableError,
+  type CatalogReadResult,
+} from "./catalog-types";
 
 // Map Printify API position strings → Prisma PlacementPosition enum values.
 // Printify uses "neck", "left_sleeve", "right_sleeve" but our Prisma enum
@@ -30,7 +37,8 @@ export const PRINTIFY_POSITION_TO_ENUM: Partial<Record<string, PlacementPosition
   hem: PlacementPosition.HEM,
 };
 
-const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const COMMERCIAL_STALE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const DUMMY_PRODUCT_TITLE_PREFIX = "[INTERNAL_COST_LOOKUP]";
 
 /** Printify hard limit: max 100 variants with is_enabled: true per product */
@@ -50,6 +58,63 @@ export interface CachedVariant {
   costCents: number;
   isAvailable: boolean;
 }
+
+export interface VariantCatalogCommercialRow {
+  printifyShopId: string;
+  blueprintId: number;
+  printProviderId: number;
+  variantId: number;
+  sku: string | null;
+  costCents: number;
+  isAvailable: boolean;
+  fetchedAt: Date;
+}
+
+type CatalogLookupInput = Parameters<typeof getCatalogVariants>[0];
+
+export interface VariantCatalogDependencies {
+  readCatalog: (input: CatalogLookupInput) => Promise<CatalogReadResult>;
+  readCommercialRows: (input: {
+    printifyShopId: string;
+    blueprintId: number;
+    printProviderId: number;
+  }) => Promise<VariantCatalogCommercialRow[]>;
+  replaceCommercialRows: (input: {
+    printifyShopId: string;
+    blueprintId: number;
+    printProviderId: number;
+    rows: VariantCatalogCommercialRow[];
+  }) => Promise<void>;
+  acquireCommercialLease: typeof acquireCommercialRefreshLease;
+}
+
+const defaultDependencies: VariantCatalogDependencies = {
+  readCatalog: getCatalogVariants,
+  readCommercialRows: async ({ printifyShopId, blueprintId, printProviderId }) =>
+    prisma.printifyShopVariantCache.findMany({
+      where: { printifyShopId, blueprintId, printProviderId },
+      orderBy: { variantId: "asc" },
+    }),
+  replaceCommercialRows: async ({ printifyShopId, blueprintId, printProviderId, rows }) => {
+    await prisma.printifyShopVariantCache.deleteMany({
+      where: { printifyShopId, blueprintId, printProviderId },
+    });
+    if (rows.length === 0) return;
+    await prisma.printifyShopVariantCache.createMany({
+      data: rows.map((row) => ({
+        printifyShopId: row.printifyShopId,
+        blueprintId: row.blueprintId,
+        printProviderId: row.printProviderId,
+        variantId: row.variantId,
+        sku: row.sku,
+        costCents: row.costCents,
+        isAvailable: row.isAvailable,
+        fetchedAt: row.fetchedAt,
+      })),
+    });
+  },
+  acquireCommercialLease: acquireCommercialRefreshLease,
+};
 
 // ─── Main cache function ───────────────────────────────────────────────────────
 
@@ -71,44 +136,69 @@ const inFlightCache = new Map<string, Promise<CachedVariant[]>>();
  *   - First dummy: ≤100 enabled + rest disabled (single API call for most cases)
  *   - If disabled variants lack cost data, creates batch dummies for the gaps
  *
- * Idempotent: if cache is fresh (<7 days), returns cached data.
- * Concurrent-safe: in-memory lock + DB compound key + delete-then-insert.
+ * Idempotent: if same-shop commercial data is fresh (<24 hours), returns cached data.
+ * Concurrent-safe: in-memory lock + Redis shop lease + delete-then-insert.
  */
 export async function ensureVariantCostCache(input: {
   client: PrintifyClient;
-  shopId: number;
+  printifyShopId: string;
+  externalShopId: number;
+  tenantId: string;
   blueprintId: number;
   printProviderId: number;
+  preferredAccountId: string | null;
   forceRefresh?: boolean;
-}): Promise<CachedVariant[]> {
-  const { client, shopId, blueprintId, printProviderId, forceRefresh } = input;
+}, dependencies: VariantCatalogDependencies = defaultDependencies): Promise<CachedVariant[]> {
+  const { printifyShopId, blueprintId, printProviderId, forceRefresh } = input;
 
   // 1. Check cache freshness
+  const cached = await dependencies.readCommercialRows({
+    printifyShopId,
+    blueprintId,
+    printProviderId,
+  });
   if (!forceRefresh) {
-    const cached = await prisma.printifyVariantCache.findMany({
-      where: { blueprintId, printProviderId },
-    });
-    if (cached.length > 0) {
-      const oldest = cached.reduce((o, v) => (v.fetchedAt < o ? v.fetchedAt : o), new Date());
-      if (Date.now() - oldest.getTime() < CACHE_TTL_MS) {
-        return cached.map(toCachedVariant);
-      }
+    if (isWithinFreshWindow(cached)) {
+      const catalog = await dependencies.readCatalog(catalogInput(input));
+      return mergeCatalogAndCommercialRows(catalog.variants, cached);
     }
   }
 
   // 1b. Concurrent lock — if another request is already building this cache, wait for it
-  const lockKey = `${blueprintId}:${printProviderId}`;
+  const lockKey = `${printifyShopId}:${blueprintId}:${printProviderId}`;
   const existing = inFlightCache.get(lockKey);
   if (existing) {
     console.log(`[variant-cache] Waiting for in-flight cache build: ${lockKey}`);
-    return existing;
+    try {
+      return await existing;
+    } catch (error) {
+      if (!forceRefresh && isWithinStaleWindow(cached)) {
+        const catalog = await dependencies.readCatalog(catalogInput(input));
+        return mergeCatalogAndCommercialRows(catalog.variants, cached);
+      }
+      throw error;
+    }
   }
 
-  const promise = _buildVariantCostCache(input);
+  const promise = _buildVariantCostCache(input, dependencies);
   inFlightCache.set(lockKey, promise);
 
   try {
-    return await promise;
+    try {
+      return await promise;
+    } catch (error) {
+      if (!forceRefresh && isWithinStaleWindow(cached)) {
+        const catalog = await dependencies.readCatalog(catalogInput(input));
+        console.warn("[variant-cache] Returning stale same-shop commercial rows:", {
+          printifyShopId,
+          blueprintId,
+          printProviderId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return mergeCatalogAndCommercialRows(catalog.variants, cached);
+      }
+      throw error;
+    }
   } finally {
     inFlightCache.delete(lockKey);
   }
@@ -120,16 +210,60 @@ export async function ensureVariantCostCache(input: {
  */
 async function _buildVariantCostCache(input: {
   client: PrintifyClient;
-  shopId: number;
+  printifyShopId: string;
+  externalShopId: number;
+  tenantId: string;
   blueprintId: number;
   printProviderId: number;
+  preferredAccountId: string | null;
   forceRefresh?: boolean;
-}): Promise<CachedVariant[]> {
-  const { client, shopId, blueprintId, printProviderId } = input;
+}, dependencies: VariantCatalogDependencies): Promise<CachedVariant[]> {
+  const {
+    client,
+    printifyShopId,
+    externalShopId,
+    tenantId,
+    blueprintId,
+    printProviderId,
+    preferredAccountId,
+    forceRefresh,
+  } = input;
 
-  // 2. Fetch catalog variants (only has id, title, options.color, options.size)
-  const catalogResponse = await client.getBlueprintVariants(blueprintId, printProviderId);
-  const catalogVariants = catalogResponse.variants;
+  const lease = await dependencies.acquireCommercialLease({
+    printifyShopId,
+    blueprintId,
+    printProviderId,
+  });
+
+  if (!lease) {
+    const concurrentRows = await dependencies.readCommercialRows({
+      printifyShopId,
+      blueprintId,
+      printProviderId,
+    });
+    if (concurrentRows.length > 0) {
+      const catalog = await dependencies.readCatalog(catalogInput(input));
+      return mergeCatalogAndCommercialRows(catalog.variants, concurrentRows);
+    }
+    throw new CatalogUnavailableError(null);
+  }
+
+  const dummyProductIds: string[] = [];
+
+  try {
+    const rowsAfterLock = await dependencies.readCommercialRows({
+      printifyShopId,
+      blueprintId,
+      printProviderId,
+    });
+    if (!forceRefresh && isWithinFreshWindow(rowsAfterLock)) {
+      const catalog = await dependencies.readCatalog(catalogInput(input));
+      return mergeCatalogAndCommercialRows(catalog.variants, rowsAfterLock);
+    }
+
+    // 2. Fetch catalog variants through the cache-first global service.
+    const catalog = await dependencies.readCatalog(catalogInput(input));
+    const catalogVariants = catalog.variants;
 
   // ── Sync print area from placeholders (first variant) ──
   if (catalogVariants.length > 0) {
@@ -256,13 +390,10 @@ async function _buildVariantCostCache(input: {
     ],
   };
 
-  // Track all dummy product IDs for cleanup
-  const dummyProductIds: string[] = [];
-
   // 5. Create dummy product → response includes cost, sku, is_available per variant
   let dummyProduct: PrintifyProductResponse | null = null;
   try {
-    dummyProduct = await client.createProduct(shopId, dummyPayload);
+    dummyProduct = await client.createProduct(externalShopId, dummyPayload);
     dummyProductIds.push(dummyProduct.id);
 
     const shopVariants = dummyProduct.variants ?? [];
@@ -316,7 +447,7 @@ async function _buildVariantCostCache(input: {
         };
 
         try {
-          const batchProduct = await client.createProduct(shopId, batchPayload);
+          const batchProduct = await client.createProduct(externalShopId, batchPayload);
           dummyProductIds.push(batchProduct.id);
 
           for (const sv of batchProduct.variants ?? []) {
@@ -349,8 +480,9 @@ async function _buildVariantCostCache(input: {
     //    (color hex + size names come from here, NOT from a separate endpoint)
     const optionLookup = buildOptionValueLookupFromProduct(dummyProduct.options ?? []);
 
-    // 8. Merge catalog data (color/size names) + cost data (from costMap with sv fallback)
-    const merged: CachedVariant[] = catalogVariants.map((cv) => {
+    // 8. Persist only shop-derived commercial values. Catalog fields remain global.
+    const colorHexByVariantId = new Map<number, string>();
+    const commercialRows: VariantCatalogCommercialRow[] = catalogVariants.map((cv) => {
       const sv = shopVariants.find((s) => s.id === cv.id);
       const costData = costMap.get(cv.id);
       const optionIds = sv?.options ?? [];
@@ -358,51 +490,98 @@ async function _buildVariantCostCache(input: {
         .map((id) => optionLookup.get(id))
         .find((o) => o?.type === "color");
       const colorHex = colorOption?.colors?.[0] ?? null;
+      if (colorHex) colorHexByVariantId.set(cv.id, colorHex);
 
       return {
+        printifyShopId,
+        blueprintId,
+        printProviderId,
         variantId: cv.id,
-        colorName: cv.options.color ?? "Unknown",
-        colorHex,
-        size: cv.options.size ?? "ONE_SIZE",
         sku: costData?.sku ?? sv?.sku ?? null,
         costCents: costData?.cost ?? sv?.cost ?? 0,
         isAvailable: costData?.isAvailable ?? sv?.is_available ?? true,
+        fetchedAt: new Date(),
       };
     });
 
-    // 9. UPSERT cache: delete old, then batch-insert new.
-    // Sequential (not $transaction) to avoid P2028 timeout — connection pool
-    // is often exhausted after a long Printify API call (~10-16s). The cache
-    // table is idempotent: stale rows are harmless, fresh rows overwrite them.
-    await prisma.printifyVariantCache.deleteMany({
-      where: { blueprintId, printProviderId },
-    });
-    await prisma.printifyVariantCache.createMany({
-      data: merged.map((v) => ({
-        blueprintId,
-        printProviderId,
-        variantId: v.variantId,
-        colorName: v.colorName,
-        colorHex: v.colorHex,
-        size: v.size,
-        sku: v.sku,
-        costCents: v.costCents,
-        isAvailable: v.isAvailable,
-      })),
+    // Sequential (not $transaction) to avoid P2028 timeout after the long
+    // Printify API call. The scoped table is idempotent and shop-isolated.
+    await dependencies.replaceCommercialRows({
+      printifyShopId,
+      blueprintId,
+      printProviderId,
+      rows: commercialRows,
     });
 
-    return merged;
+    return mergeCatalogAndCommercialRows(catalogVariants, commercialRows, colorHexByVariantId);
   } finally {
     // 10. Cleanup — always delete ALL dummy products, even on error
     for (const productId of dummyProductIds) {
       try {
-        await client.deleteProduct(shopId, productId);
+        await client.deleteProduct(externalShopId, productId);
       } catch (err) {
         // Non-fatal — orphan cleanup cron will retry
         console.warn(`[variant-cache] Failed to delete dummy product ${productId}:`, err);
       }
     }
   }
+  } finally {
+    await lease.release();
+  }
+}
+
+function catalogInput(input: {
+  tenantId: string;
+  blueprintId: number;
+  printProviderId: number;
+  preferredAccountId: string | null;
+}): CatalogLookupInput {
+  return {
+    tenantId: input.tenantId,
+    blueprintId: input.blueprintId,
+    printProviderId: input.printProviderId,
+    preferredAccountId: input.preferredAccountId,
+  };
+}
+
+function isWithinFreshWindow(rows: VariantCatalogCommercialRow[]): boolean {
+  if (rows.length === 0) return false;
+  const oldestFetchedAt = rows.reduce(
+    (oldest, row) => (row.fetchedAt < oldest ? row.fetchedAt : oldest),
+    new Date(),
+  );
+  return Date.now() - oldestFetchedAt.getTime() <= CACHE_TTL_MS;
+}
+
+function isWithinStaleWindow(rows: VariantCatalogCommercialRow[]): boolean {
+  if (rows.length === 0) return false;
+  const oldestFetchedAt = rows.reduce(
+    (oldest, row) => (row.fetchedAt < oldest ? row.fetchedAt : oldest),
+    new Date(),
+  );
+  return Date.now() - oldestFetchedAt.getTime() <= COMMERCIAL_STALE_TTL_MS;
+}
+
+function mergeCatalogAndCommercialRows(
+  catalogVariants: CatalogReadResult["variants"],
+  commercialRows: VariantCatalogCommercialRow[],
+  colorHexByVariantId = new Map<number, string>(),
+): CachedVariant[] {
+  const commercialByVariantId = new Map(commercialRows.map((row) => [row.variantId, row]));
+
+  return catalogVariants.map((variant) => {
+    const commercial = commercialByVariantId.get(variant.id);
+    const colorName = variant.options.color ?? "Unknown";
+    return {
+      variantId: variant.id,
+      colorName,
+      colorHex: colorHexByVariantId.get(variant.id) ?? colorToHex(colorName),
+      size: variant.options.size ?? "ONE_SIZE",
+      sku: commercial?.sku ?? null,
+      costCents: commercial?.costCents ?? 0,
+      isAvailable: commercial?.isAvailable ?? true,
+    };
+  });
 }
 
 // ─── Size grouping ─────────────────────────────────────────────────────────────

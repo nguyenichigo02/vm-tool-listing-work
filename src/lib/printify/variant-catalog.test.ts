@@ -1,12 +1,152 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, test } from "node:test";
 import { PlacementPosition } from "@prisma/client";
+import type { Variant } from "./types";
 import {
   buildShopifyVariantInputs,
-  type CachedVariant,
   computeEnabledVariantSelection,
+  ensureVariantCostCache,
   PRINTIFY_POSITION_TO_ENUM,
+  type CachedVariant,
+  type VariantCatalogCommercialRow,
+  type VariantCatalogDependencies,
 } from "./variant-catalog";
+import type { PrintifyClient } from "./client";
+
+const variant: Variant = {
+  id: 1,
+  title: "Black / S",
+  options: { color: "Black", size: "S" },
+  placeholders: [],
+};
+
+function freshRow(shopId: string, costCents: number): VariantCatalogCommercialRow {
+  return {
+    printifyShopId: shopId,
+    blueprintId: 706,
+    printProviderId: 99,
+    variantId: 1,
+    sku: `SKU-${shopId}`,
+    costCents,
+    isAvailable: true,
+    fetchedAt: new Date(),
+  };
+}
+
+function fakeClient(input: { createProductCalls: number[] }): PrintifyClient {
+  return {
+    uploadImageBase64: async () => ({ id: "image-1" }),
+    createProduct: async () => {
+      input.createProductCalls.push(1);
+      return {
+        id: "dummy-1",
+        title: "dummy",
+        blueprint_id: 706,
+        print_provider_id: 99,
+        options: [
+          {
+            name: "Colors",
+            type: "color",
+            values: [{ id: 10, title: "Black", colors: ["#111111"] }],
+          },
+        ],
+        variants: [
+          {
+            id: 1,
+            sku: "SKU-current-shop",
+            cost: 700,
+            is_available: true,
+            options: [10],
+          },
+        ],
+      };
+    },
+    deleteProduct: async () => undefined,
+  } as unknown as PrintifyClient;
+}
+
+function dependencies(rows: VariantCatalogCommercialRow[], calls: number[]) {
+  const storedRows = [...rows];
+  const deps: VariantCatalogDependencies = {
+    readCatalog: async () => ({
+      variants: [variant],
+      freshness: "fresh",
+      fetchedAt: new Date(),
+      snapshotHash: "catalog-hash",
+    }),
+    readCommercialRows: async ({ printifyShopId, blueprintId, printProviderId }) =>
+      storedRows.filter(
+        (row) =>
+          row.printifyShopId === printifyShopId &&
+          row.blueprintId === blueprintId &&
+          row.printProviderId === printProviderId,
+      ),
+    replaceCommercialRows: async ({ printifyShopId, blueprintId, printProviderId, rows: next }) => {
+      for (let index = storedRows.length - 1; index >= 0; index -= 1) {
+        const row = storedRows[index];
+        if (
+          row.printifyShopId === printifyShopId &&
+          row.blueprintId === blueprintId &&
+          row.printProviderId === printProviderId
+        ) {
+          storedRows.splice(index, 1);
+        }
+      }
+      storedRows.push(...next);
+    },
+    acquireCommercialLease: async () => ({
+      key: "commercial-lock",
+      token: "token",
+      release: async () => undefined,
+    }),
+  };
+  return { deps, storedRows };
+}
+
+function input(
+  client: PrintifyClient,
+  printifyShopId: string,
+  preferredAccountId = "account-1",
+) {
+  return {
+    client,
+    printifyShopId,
+    externalShopId: printifyShopId === "shop-a" ? 101 : 202,
+    tenantId: "tenant-1",
+    blueprintId: 706,
+    printProviderId: 99,
+    preferredAccountId,
+  };
+}
+
+test("commercial rows are never reused across shops", async () => {
+  const createProductCalls: number[] = [];
+  const { deps, storedRows } = dependencies([freshRow("shop-a", 500)], createProductCalls);
+
+  const result = await ensureVariantCostCache(
+    input(fakeClient({ createProductCalls }), "shop-b"),
+    deps,
+  );
+
+  assert.equal(createProductCalls.length, 1);
+  assert.equal(result[0]?.costCents, 700);
+  assert.equal(storedRows.find((row) => row.printifyShopId === "shop-a")?.costCents, 500);
+  assert.equal(storedRows.find((row) => row.printifyShopId === "shop-b")?.costCents, 700);
+});
+
+test("fresh rows for the same shop avoid dummy products", async () => {
+  const createProductCalls: number[] = [];
+  const { deps } = dependencies([freshRow("shop-a", 500)], createProductCalls);
+
+  const result = await ensureVariantCostCache(
+    input(fakeClient({ createProductCalls }), "shop-a"),
+    deps,
+  );
+
+  assert.equal(createProductCalls.length, 0);
+  assert.equal(result[0]?.costCents, 500);
+  assert.equal(result[0]?.sku, "SKU-shop-a");
+});
 
 const variants: CachedVariant[] = [
   {
@@ -66,7 +206,6 @@ describe("computeEnabledVariantSelection", () => {
       null,
       ["S", "M"],
     );
-    // variant 4 (White/M) is unavailable → excluded
     assert.deepEqual(effectiveVariantIds.sort(), [1, 2, 3]);
   });
 });
@@ -79,7 +218,6 @@ describe("buildShopifyVariantInputs", () => {
       { id: 3, price: 2100, sku: "WHT-S" },
     ];
     const plan = buildShopifyVariantInputs(variants, payload, [3, 1, 2], ["Black", "White"]);
-    // Black variants ranked before White even though id 3 (White) came first
     assert.deepEqual(
       plan.map((v) => `${v.colorName}/${v.size}@${v.priceUsd}/${v.sku}`),
       ["Black/S@20/BLK-S", "Black/M@22/BLK-M", "White/S@21/WHT-S"],
@@ -89,7 +227,14 @@ describe("buildShopifyVariantInputs", () => {
   it("falls back to cached SKU and zero price when payload missing", () => {
     const plan = buildShopifyVariantInputs(variants, [], [1], ["Black"]);
     assert.deepEqual(plan, [
-      { colorName: "Black", colorHex: "#000", size: "S", sku: "BLK-S", priceUsd: 0 },
+      {
+        printifyVariantId: 1,
+        colorName: "Black",
+        colorHex: "#000",
+        size: "S",
+        sku: "BLK-S",
+        priceUsd: 0,
+      },
     ]);
   });
 });

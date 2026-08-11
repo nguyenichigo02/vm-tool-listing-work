@@ -168,12 +168,15 @@ function triggerCacheRefresh(
   printProviderId: number,
 ) {
   getClientForStore(storeId)
-    .then(({ client, externalShopId }) =>
+    .then(({ client, printifyShopId, externalShopId, tenantId, merchantAccountId }) =>
       ensureVariantCostCache({
         client,
-        shopId: externalShopId,
+        printifyShopId,
+        externalShopId,
+        tenantId,
         blueprintId,
         printProviderId,
+        preferredAccountId: merchantAccountId,
       }),
     )
     .catch((err) => {

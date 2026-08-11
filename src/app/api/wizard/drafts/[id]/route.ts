@@ -55,12 +55,16 @@ export async function GET(
               null;
             if (!template) return null;
 
-            const { client, externalShopId } = await getClientForStore(draft.storeId!);
+            const { client, printifyShopId, externalShopId, tenantId, merchantAccountId } =
+              await getClientForStore(draft.storeId!);
             const variants = await ensureVariantCostCache({
               client,
-              shopId: externalShopId,
+              printifyShopId,
+              externalShopId,
+              tenantId,
               blueprintId: template.printifyBlueprintId,
               printProviderId: template.printifyPrintProviderId,
+              preferredAccountId: merchantAccountId,
             });
             return { sizes: groupSizes(variants) };
           } catch (err) {
