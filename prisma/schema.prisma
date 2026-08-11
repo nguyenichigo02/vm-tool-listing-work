@@ -223,6 +223,7 @@ model PrintifyShop {
 
   account PrintifyAccount @relation(fields: [printifyAccountId], references: [id], onDelete: Cascade)
   stores  Store[] // reverse relation — shops linked by stores
+  variantCache PrintifyShopVariantCache[]
 
   @@unique([printifyAccountId, externalShopId])
   @@map("printify_shops")
@@ -1138,6 +1139,39 @@ model PrintifyVariantCache {
   @@map("printify_variant_cache")
 }
 
+model PrintifyCatalogSnapshot {
+  blueprintId       Int      @map("blueprint_id")
+  printProviderId   Int      @map("print_provider_id")
+  includeOutOfStock Boolean  @default(true) @map("include_out_of_stock")
+  variants          Json
+  snapshotHash      String   @map("snapshot_hash")
+  sourceAccountId   String?  @map("source_account_id")
+  fetchedAt         DateTime @map("fetched_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@id([blueprintId, printProviderId, includeOutOfStock])
+  @@index([fetchedAt])
+  @@map("printify_catalog_snapshots")
+}
+
+model PrintifyShopVariantCache {
+  printifyShopId  String   @map("printify_shop_id")
+  blueprintId     Int      @map("blueprint_id")
+  printProviderId Int      @map("print_provider_id")
+  variantId       Int      @map("variant_id")
+  sku             String?
+  costCents       Int      @default(0) @map("cost_cents")
+  isAvailable     Boolean  @default(true) @map("is_available")
+  fetchedAt       DateTime @default(now()) @map("fetched_at")
+
+  shop PrintifyShop @relation(fields: [printifyShopId], references: [id], onDelete: Cascade)
+
+  @@id([printifyShopId, blueprintId, printProviderId, variantId])
+  @@index([blueprintId, printProviderId])
+  @@map("printify_shop_variant_cache")
+}
+
 model TripleWhaleCredential {
   id                  String    @id @default(cuid())
   tenantId            String    @map("tenant_id")
@@ -1330,6 +1364,7 @@ model MailboxConversation {
   rtCreatedAt          DateTime?                   @map("rt_created_at")
   rtLastUpdatedAt      DateTime?                   @map("rt_last_updated_at")
   lastActivityAt       DateTime?                   @map("last_activity_at")
+  lastCustomerMessageAt DateTime?                  @map("last_customer_message_at")
   syncErrorCode        String?                     @map("sync_error_code")
   createdAt            DateTime                    @default(now()) @map("created_at")
   updatedAt            DateTime                    @updatedAt @map("updated_at")
@@ -1344,6 +1379,7 @@ model MailboxConversation {
   @@unique([mailboxId, rtTicketId])
   @@unique([mailboxId, gmailThreadId])
   @@index([mailboxId, status, lastActivityAt])
+  @@index([mailboxId, status, lastCustomerMessageAt])
   @@index([mailboxId, rtLastUpdatedAt])
   @@index([mailboxId, isUnread])
   @@map("mailbox_conversations")
