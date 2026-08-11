@@ -469,9 +469,9 @@ async function handler(
     return handleCreateInternalNote(request, session.tenantId, session.id, Number(internalNoteMatch[1]));
   }
 
-  const attachmentMatch = proxyPath.match(/^\/conversations\/(\d+)\/attachments$/);
+  const attachmentMatch = proxyPath.match(/^\/conversations\/([^/]+)\/attachments$/);
   if (method === "POST" && attachmentMatch) {
-    return handleUploadComposerAttachment(request, session.tenantId, session.id, Number(attachmentMatch[1]));
+    return handleUploadComposerAttachment(request, session.tenantId, session.id, attachmentMatch[1]);
   }
 
   const labelsMatch = proxyPath.match(/^\/conversations\/(\d+)\/labels$/);
@@ -1176,8 +1176,10 @@ async function handleUploadComposerAttachment(
   request: NextRequest,
   tenantId: string,
   actorUserId: string,
-  ticketId: number,
+  conversationToken: string,
 ) {
+  const token = parseConversationToken(conversationToken);
+  if (!token) return errorJson("Conversation not found", 404);
   const storeId = extractStoreId(request.nextUrl.searchParams);
   if (storeId instanceof NextResponse) return storeId;
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
@@ -1186,7 +1188,7 @@ async function handleUploadComposerAttachment(
   if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const conversation = await prisma.mailboxConversation.findFirst({
-    where: { mailboxId: mailbox.id, rtTicketId: ticketId },
+    where: conversationWhere(mailbox.id, token),
   });
   if (!conversation) return errorJson("Conversation not found", 404);
 

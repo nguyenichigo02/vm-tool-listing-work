@@ -98,6 +98,21 @@ describe("mailbox proxy source", () => {
     expect(body).toContain("if (conversation.rtTicketId != null) {");
   });
 
+  it("accepts Gmail conversation tokens for composer attachment uploads", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const body = functionBody(source, "handleUploadComposerAttachment");
+
+    expect(source).toContain('proxyPath.match(/^\\/conversations\\/([^/]+)\\/attachments$/)');
+    expect(source).toContain(
+      "return handleUploadComposerAttachment(request, session.tenantId, session.id, attachmentMatch[1]);",
+    );
+    expect(body).toContain("conversationToken: string");
+    expect(body).toContain("const token = parseConversationToken(conversationToken)");
+    expect(body).toContain('if (!token) return errorJson("Conversation not found", 404)');
+    expect(body).toContain("where: conversationWhere(mailbox.id, token)");
+    expect(body).not.toContain("rtTicketId: ticketId");
+  });
+
   it("fetches Gmail-only conversation detail from All Mail and repairs articleCount", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
     const body = functionBody(source, "handleGetConversation");
