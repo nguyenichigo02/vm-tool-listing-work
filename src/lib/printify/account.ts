@@ -267,8 +267,10 @@ export async function unlinkPrintifyShop(storeId: string) {
  */
 export async function getClientForStore(storeId: string): Promise<{
   client: PrintifyClient;
+  printifyShopId: string;
   externalShopId: number;
   merchantAccountId: string;
+  tenantId: string;
   close(): void;
 }> {
   const store = await prisma.store.findUniqueOrThrow({
@@ -305,8 +307,50 @@ export async function getClientForStore(storeId: string): Promise<{
 
   return {
     client,
+    printifyShopId: store.printifyShop.id,
     externalShopId: store.printifyShop.externalShopId,
     merchantAccountId: store.printifyShop.account.id,
+    tenantId: store.tenantId,
+    close() {
+      gate.close();
+    },
+  };
+}
+
+export async function getClientForPrintifyAccount(input: {
+  accountId: string;
+  tenantId: string;
+}): Promise<{
+  client: PrintifyClient;
+  merchantAccountId: string;
+  close(): void;
+}> {
+  const account = await prisma.printifyAccount.findFirstOrThrow({
+    where: {
+      id: input.accountId,
+      tenantId: input.tenantId,
+    },
+    select: {
+      id: true,
+      status: true,
+      apiKeyEncrypted: true,
+    },
+  });
+
+  if (account.status !== "ACTIVE") {
+    throw new Error("Printify account is inactive. Please check API key.");
+  }
+
+  const apiKey = decrypt(account.apiKeyEncrypted);
+  const gate = new PrintifyRequestGate({ merchantAccountId: account.id });
+  const client = new PrintifyClient(apiKey, {
+    beforeRequest: (request) => gate.beforeRequest(request),
+    onRateLimit: (request) => gate.afterRateLimit(request),
+  });
+
+  return {
+    client,
+    merchantAccountId: account.id,
     close() {
       gate.close();
     },

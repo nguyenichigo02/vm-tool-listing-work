@@ -11,6 +11,7 @@ export interface CatalogReadResult {
 }
 
 export interface CatalogRefreshPayload {
+  tenantId: string;
   blueprintId: number;
   printProviderId: number;
   includeOutOfStock: true;
