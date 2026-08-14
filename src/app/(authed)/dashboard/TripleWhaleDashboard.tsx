@@ -3,6 +3,7 @@
 import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
 import {
   createContext,
+  Fragment,
   type ReactNode,
   useCallback,
   useContext,
@@ -15,8 +16,8 @@ import { toast } from "sonner";
 
 import type { TripleWhaleAnalyticsResult } from "@/lib/triple-whale/analytics";
 import type { TripleWhaleSyncJobSummary } from "@/lib/triple-whale/backfill";
-import { comparisonRange, presetRange } from "@/lib/triple-whale/date-ranges";
-
+import { comparisonRange, type DateRange, presetRange } from "@/lib/triple-whale/date-ranges";
+import ActualCostMetricCard from "./ActualCostMetricCard";
 import AnalyticsCharts from "./AnalyticsCharts";
 import AnalyticsStatCard from "./AnalyticsStatCard";
 import DashboardFilters, { type DashboardFilterValue } from "./DashboardFilters";
@@ -58,7 +59,13 @@ const WORKSPACE_CARDS = [
   { key: "activeListings", label: "Active Listings" },
 ] as const;
 
-const SKELETON_CARDS = [...METRIC_CARDS, ...WORKSPACE_CARDS];
+const ACTUAL_COST_CARD = { key: "actualCost", label: "Actual Cost", currency: true } as const;
+const SKELETON_CARDS = [
+  ...METRIC_CARDS.slice(0, 3),
+  ACTUAL_COST_CARD,
+  ...METRIC_CARDS.slice(3),
+  ...WORKSPACE_CARDS,
+];
 
 const ACTIVE_JOB_STATES = new Set(["queued", "syncing", "rate_limited"]);
 
@@ -134,9 +141,15 @@ type AnalyticsMetricCardsData = Pick<AnalyticsApiResponse, "analytics" | "worksp
 export function AnalyticsMetricCards({
   data,
   comparisonLabel: metricComparisonLabel,
+  comparisonRange: metricComparisonRange,
+  currentRange,
+  selectedShopId,
 }: {
   data: AnalyticsMetricCardsData;
   comparisonLabel?: string;
+  comparisonRange: DateRange | null;
+  currentRange: DateRange;
+  selectedShopId: string;
 }) {
   const workspaceMetric = (value: number | null) => ({
     current: data.workspace.storeLinked ? value : null,
@@ -155,15 +168,24 @@ export function AnalyticsMetricCards({
       style={{ marginTop: 16 }}
     >
       {METRIC_CARDS.map((card) => (
-        <AnalyticsStatCard
-          comparisonLabel={metricComparisonLabel}
-          currency={card.currency}
-          key={card.key}
-          label={card.label}
-          metric={data.analytics.metrics[card.key]}
-          metricKey={card.key}
-          points={data.analytics.daily[card.key]}
-        />
+        <Fragment key={card.key}>
+          <AnalyticsStatCard
+            comparisonLabel={metricComparisonLabel}
+            currency={card.currency}
+            label={card.label}
+            metric={data.analytics.metrics[card.key]}
+            metricKey={card.key}
+            points={data.analytics.daily[card.key]}
+          />
+          {card.key === "totalCost" && (
+            <ActualCostMetricCard
+              comparisonLabel={metricComparisonLabel}
+              comparisonRange={metricComparisonRange}
+              currentRange={currentRange}
+              selectedShopId={selectedShopId}
+            />
+          )}
+        </Fragment>
       ))}
       {WORKSPACE_CARDS.map((card) => (
         <AnalyticsStatCard
@@ -385,7 +407,10 @@ export default function TripleWhaleDashboard({ timezone }: { timezone: string })
         <>
           <AnalyticsMetricCards
             comparisonLabel={comparisonLabel(data.comparisonRange)}
+            comparisonRange={data.comparisonRange}
+            currentRange={data.currentRange}
             data={data}
+            selectedShopId={filters.selectedShopId}
           />
 
           <ShopifyProductSalesTable
