@@ -15,11 +15,18 @@ export type InkhubOrderSyncJob = {
   toDate?: string;
 };
 
+function sanitizeJobIdPart(value: string) {
+  return value.replace(/[^a-zA-Z0-9_-]/g, "-");
+}
+
 export async function enqueueInkhubInitialSync(
   payload: Omit<InkhubOrderSyncJob, "kind">,
   queue: Queue = getInkhubOrderSyncQueue(),
 ) {
-  const rangeSuffix = [payload.fromDate, payload.toDate].filter(Boolean).join("-");
+  const rangeSuffix = [payload.fromDate, payload.toDate]
+    .filter((value): value is string => Boolean(value))
+    .map(sanitizeJobIdPart)
+    .join("-");
   return queue.add(
     "sync-inkhub-orders",
     { ...payload, kind: "initial" } satisfies InkhubOrderSyncJob,
@@ -37,7 +44,7 @@ export async function enqueueInkhubBackfillSync(
     "backfill-inkhub-orders",
     { ...payload, kind: "backfill" } satisfies InkhubOrderSyncJob,
     {
-      jobId: `inkhub-backfill-${payload.storeId}-${payload.shopIds.join("-")}-${payload.fromDate}-${payload.toDate}`,
+      jobId: `inkhub-backfill-${payload.storeId}-${payload.shopIds.join("-")}-${sanitizeJobIdPart(payload.fromDate)}-${sanitizeJobIdPart(payload.toDate)}`,
     },
   );
 }
