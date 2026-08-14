@@ -30,6 +30,13 @@ export function getLatestJobByDraftDesignId<T extends MockupJobLike>(jobs: T[]):
   return grouped;
 }
 
+export function selectLatestMockupJobs<T extends MockupJobLike>(jobs: T[]): T[] {
+  return Array.from(getLatestJobByDraftDesignId(jobs).values()).sort((left, right) => {
+    const timeDifference = getTime(left.createdAt) - getTime(right.createdAt);
+    return timeDifference !== 0 ? timeDifference : left.id.localeCompare(right.id);
+  });
+}
+
 export function hasActiveOrCompletedJobsForAllDesigns(
   draftDesignIds: string[],
   jobs: MockupJobLike[],

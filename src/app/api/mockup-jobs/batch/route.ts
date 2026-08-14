@@ -1,21 +1,43 @@
 import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
+import { prisma } from "@/lib/db";
 import {
   type BatchMockupJobFailure,
-  MockupGenerationError,
+  type BatchMockupJobResult,
   createCustomMockupJobForDraftDesign,
   createMockupJobForDraftDesign,
   loadMockupGenerationContext,
+  type MockupGenerationContext,
+  MockupGenerationError,
+  type PreparedMockupGeneration,
   prepareMockupGeneration,
 } from "@/lib/mockup/generation";
+import {
+  buildMockupGenerationKey,
+  buildMockupGenerationScopeKey,
+  buildMockupJobGenerationKey,
+  createOrReuseGenerationJob,
+} from "@/lib/mockup/generation-request";
 
 export async function POST(request: Request) {
   const session = await validateSession();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await request.json();
-  const { draftId } = body;
+  const { draftId, mode = "auto", requestId } = body;
   if (!draftId) return NextResponse.json({ error: "Missing draftId" }, { status: 400 });
+  if (mode !== "auto" && mode !== "manual") {
+    return NextResponse.json({ error: "Invalid generation mode" }, { status: 400 });
+  }
+  if (
+    mode === "manual" &&
+    (typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
+  ) {
+    return NextResponse.json(
+      { error: "Manual generation requires a valid requestId" },
+      { status: 400 },
+    );
+  }
 
   try {
     const context = await loadMockupGenerationContext(draftId, session.tenantId);
@@ -26,15 +48,39 @@ export async function POST(request: Request) {
       throw new MockupGenerationError("No designs attached to draft", 400);
     }
 
-    const jobs = [];
+    const baseGenerationKey = buildMockupGenerationKey(
+      buildGenerationConfiguration(context, prepared),
+    );
+    const generationScopeKey = buildMockupGenerationScopeKey(
+      baseGenerationKey,
+      mode === "manual" ? { mode, requestId } : { mode },
+    );
+    const jobs: BatchMockupJobResult[] = [];
     const failures: BatchMockupJobFailure[] = [];
+    let reusedJobs = 0;
 
     for (const draftDesign of draftDesigns) {
+      const generationKey = buildMockupJobGenerationKey(
+        generationScopeKey,
+        draftDesign.id,
+        draftDesign.designId,
+      );
       try {
-        const job = prepared.isCustom
-          ? await createCustomMockupJobForDraftDesign(context, prepared, draftDesign)
-          : await createMockupJobForDraftDesign(context, prepared, draftDesign);
-        jobs.push(job);
+        const claimed = await createOrReuseGenerationJob({
+          generationKey,
+          findExisting: async (key) => {
+            const existing = await prisma.mockupJob.findUnique({
+              where: { generationKey: key },
+            });
+            return existing ? toBatchResult(existing, draftDesign) : null;
+          },
+          create: () =>
+            prepared.isCustom
+              ? createCustomMockupJobForDraftDesign(context, prepared, draftDesign, generationKey)
+              : createMockupJobForDraftDesign(context, prepared, draftDesign, generationKey),
+        });
+        jobs.push(claimed.job);
+        if (claimed.reused) reusedJobs += 1;
       } catch (error) {
         failures.push({
           draftDesignId: draftDesign.id,
@@ -45,7 +91,34 @@ export async function POST(request: Request) {
       }
     }
 
-    return NextResponse.json({ jobs, failures });
+    const hydratedRows =
+      jobs.length > 0
+        ? await prisma.mockupJob.findMany({
+            where: { id: { in: jobs.map((job) => job.jobId) } },
+            include: { images: { orderBy: { sortOrder: "asc" } } },
+          })
+        : [];
+    const hydratedById = new Map(hydratedRows.map((job) => [job.id, job]));
+    const hydratedJobs = jobs.map((job) => {
+      const hydrated = hydratedById.get(job.jobId);
+      return hydrated
+        ? {
+            ...job,
+            status: hydrated.status,
+            totalImages: hydrated.totalImages,
+            completedImages: hydrated.completedImages,
+            failedImages: hydrated.failedImages,
+            images: hydrated.images,
+          }
+        : job;
+    });
+
+    return NextResponse.json({
+      jobs: hydratedJobs,
+      failures,
+      reused: reusedJobs > 0,
+      generationKey: generationScopeKey,
+    });
   } catch (error) {
     if (error instanceof MockupGenerationError) {
       return NextResponse.json(
@@ -63,4 +136,61 @@ export async function POST(request: Request) {
       { status: 502 },
     );
   }
+}
+
+function buildGenerationConfiguration(
+  context: MockupGenerationContext,
+  prepared: PreparedMockupGeneration,
+) {
+  const { draft } = context;
+  return {
+    draftId: draft.id,
+    templateId: prepared.template.id,
+    templateSource: prepared.template.defaultMockupSource,
+    enabledVariantIds: prepared.enabledVariantIds,
+    enabledColorIds: draft.enabledColorIds,
+    enabledSizes: draft.enabledSizes,
+    enabledSizesByColor: draft.enabledSizesByColor,
+    placement: prepared.placementSnapshot,
+    designs: draft.draftDesigns.map((entry) => ({
+      draftDesignId: entry.id,
+      designId: entry.designId,
+      designUpdatedAt: entry.design.updatedAt,
+      storagePath: entry.design.storagePath,
+    })),
+    pairs: draft.designPairs,
+    picks: draft.mockupLibraryPicks,
+    colors: prepared.effectiveStoreColors.map((color) => ({
+      id: color.id,
+      name: color.name,
+      hex: color.hex,
+      colorGroup: color.colorGroup,
+    })),
+    globalColorGroups: Array.from(prepared.globalColorGroupOverrides.entries()),
+    variantColors: Array.from(prepared.variantColorLookup.entries()),
+  };
+}
+
+function toBatchResult(
+  job: {
+    id: string;
+    draftDesignId: string | null;
+    designId: string | null;
+    status: string;
+    totalImages: number;
+    completedImages: number;
+    failedImages: number;
+  },
+  draftDesign: MockupGenerationContext["draft"]["draftDesigns"][number],
+): BatchMockupJobResult {
+  return {
+    jobId: job.id,
+    draftDesignId: job.draftDesignId,
+    designId: job.designId ?? draftDesign.designId,
+    designName: draftDesign.design.name,
+    status: job.status,
+    totalImages: job.totalImages,
+    completedImages: job.completedImages,
+    failedImages: job.failedImages,
+  };
 }

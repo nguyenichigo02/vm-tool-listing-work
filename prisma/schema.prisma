@@ -713,6 +713,7 @@ model MockupImage {
 
 model MockupJob {
   id                String   @id @default(cuid())
+  generationKey     String?  @unique @map("generation_key")
   draftId           String   @map("wizard_draft_id")
   draftDesignId     String?  @map("wizard_draft_design_id")
   designId          String?  @map("design_id")

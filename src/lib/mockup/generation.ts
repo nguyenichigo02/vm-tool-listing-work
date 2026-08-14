@@ -47,6 +47,10 @@ export type BatchMockupJobResult = {
   designId: string;
   designName: string;
   status: string;
+  totalImages?: number;
+  completedImages?: number;
+  failedImages?: number;
+  images?: unknown[];
 };
 
 export type BatchMockupJobFailure = {
@@ -301,6 +305,7 @@ export async function createMockupJobForDraftDesign(
   context: MockupGenerationContext,
   prepared: PreparedMockupGeneration,
   draftDesign: ReturnType<typeof resolvePrimaryDraftDesign>,
+  generationKey?: string,
 ): Promise<BatchMockupJobResult> {
   const { draft } = context;
   const colorFilter = getColorFilterForDraftDesign(
@@ -357,6 +362,7 @@ export async function createMockupJobForDraftDesign(
 
   const mockupJob = await prisma.mockupJob.create({
     data: {
+      generationKey,
       draftId: draft.id,
       draftDesignId: draftDesign.id,
       designId: draftDesign.designId,
@@ -385,6 +391,9 @@ export async function createMockupJobForDraftDesign(
     designId: draftDesign.designId,
     designName: draftDesign.design.name,
     status: "running",
+    totalImages: 0,
+    completedImages: 0,
+    failedImages: 0,
   };
 }
 
@@ -399,6 +408,7 @@ export async function createCustomMockupJobForDraftDesign(
   context: MockupGenerationContext,
   prepared: PreparedMockupGeneration,
   draftDesign: ReturnType<typeof resolvePrimaryDraftDesign>,
+  generationKey?: string,
 ): Promise<BatchMockupJobResult> {
   const { draft } = context;
   const template = prepared.template;
@@ -511,6 +521,7 @@ export async function createCustomMockupJobForDraftDesign(
   // Create the mockup job
   const mockupJob = await prisma.mockupJob.create({
     data: {
+      generationKey,
       draftId: draft.id,
       draftDesignId: draftDesign.id,
       designId: draftDesign.designId,
@@ -581,6 +592,9 @@ export async function createCustomMockupJobForDraftDesign(
     designId: draftDesign.designId,
     designName: draftDesign.design.name,
     status: hasPending ? "running" : "completed",
+    totalImages: rows.length,
+    completedImages: completedCount,
+    failedImages: 0,
   };
 }
 

@@ -5,6 +5,7 @@
 import { type DraftStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { pairDesigns } from "@/lib/designs/design-pairing";
+import { selectLatestMockupJobs } from "@/lib/mockup/multi-design";
 import { buildTemplateMockupPickPlan } from "@/lib/mockup/template-mockup-matching";
 import { deleteDraftWithPrintifyCleanup } from "./cleanup";
 import { buildPairRowsFromDraftDesigns, stablePairKey } from "./design-pairs";
@@ -149,7 +150,7 @@ export async function getDraft(id: string, tenantId: string) {
   return prisma.$transaction(async (tx) => {
     await syncDraftDesignPairs(tx, id);
 
-    return tx.wizardDraft.findFirst({
+    const draft = await tx.wizardDraft.findFirst({
       relationLoadStrategy: "join", // PostgreSQL LATERAL JOIN — 1 query instead of N+1
       where: { id, tenantId },
       include: {
@@ -211,6 +212,16 @@ export async function getDraft(id: string, tenantId: string) {
         },
       },
     });
+
+    if (!draft) return null;
+    return {
+      ...draft,
+      mockupJobs: selectLatestMockupJobs(draft.mockupJobs),
+      draftDesigns: draft.draftDesigns.map((draftDesign) => ({
+        ...draftDesign,
+        jobs: selectLatestMockupJobs(draftDesign.jobs),
+      })),
+    };
   });
 }
 

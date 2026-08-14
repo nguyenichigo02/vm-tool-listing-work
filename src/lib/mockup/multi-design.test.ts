@@ -4,13 +4,19 @@ import {
   getActiveDraftDesignId,
   getLatestJobByDraftDesignId,
   hasActiveOrCompletedJobsForAllDesigns,
+  selectLatestMockupJobs,
 } from "./multi-design";
 
 test("getLatestJobByDraftDesignId groups latest job per child design", () => {
   const jobs = [
     { id: "old-a", draftDesignId: "a", createdAt: "2026-05-24T10:00:00.000Z", status: "completed" },
     { id: "new-a", draftDesignId: "a", createdAt: "2026-05-25T10:00:00.000Z", status: "running" },
-    { id: "only-b", draftDesignId: "b", createdAt: "2026-05-24T11:00:00.000Z", status: "completed" },
+    {
+      id: "only-b",
+      draftDesignId: "b",
+      createdAt: "2026-05-24T11:00:00.000Z",
+      status: "completed",
+    },
   ];
 
   const grouped = getLatestJobByDraftDesignId(jobs);
@@ -26,6 +32,19 @@ test("getLatestJobByDraftDesignId falls back to designId for legacy jobs", () =>
 
   assert.equal(grouped.get("a")?.id, "legacy-a");
   assert.equal(grouped.get("b")?.id, "legacy-b");
+});
+
+test("selectLatestMockupJobs removes superseded jobs from the draft payload", () => {
+  const selected = selectLatestMockupJobs([
+    { id: "old-a", draftDesignId: "a", createdAt: "2026-05-24T10:00:00.000Z" },
+    { id: "new-a", draftDesignId: "a", createdAt: "2026-05-25T10:00:00.000Z" },
+    { id: "only-b", draftDesignId: "b", createdAt: "2026-05-24T11:00:00.000Z" },
+  ]);
+
+  assert.deepEqual(
+    selected.map((job) => job.id),
+    ["only-b", "new-a"],
+  );
 });
 
 test("hasActiveOrCompletedJobsForAllDesigns requires a usable job for each selected design", () => {

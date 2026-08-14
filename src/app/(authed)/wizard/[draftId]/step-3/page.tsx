@@ -13,6 +13,11 @@ import { useAuthedUser } from "@/lib/auth/user-context";
 
 import { isTerminalMockupJobStatus } from "@/lib/mockup/job-sync";
 import { MOCKUP_JOB_SOFT_WAIT_MS } from "@/lib/mockup/job-timeout";
+import {
+  buildMockupGenerationRequest,
+  createGenerationSingleFlight,
+  type MockupGenerationMode,
+} from "@/lib/mockup/generation-single-flight";
 import { shouldShowInOfficialGallery } from "@/lib/mockup/official-gallery";
 import {
   getActiveDraftDesignId,
@@ -206,6 +211,7 @@ export default function Step3PreviewPage() {
   const userRole = authedUser?.role ?? null;
   // Ref guard to prevent re-computation of design previews
   const designPreviewRef = useRef<string | null>(null);
+  const generationSingleFlightRef = useRef(createGenerationSingleFlight());
   const selectedTemplate = template;
   const selectedTemplateReady = Boolean(selectedTemplate?.readiness.ready);
   const isCustomTemplateDefault = selectedTemplate?.defaultMockupSource === "CUSTOM";
@@ -624,7 +630,9 @@ export default function Step3PreviewPage() {
       : `Đang tạo... (${selectedDraftDesignIds.length} designs)`
     : "Tạo Mockups";
 
-  const handleGenerate = useCallback(async () => {
+  const handleGenerate = useCallback(async (
+    options: { mode: MockupGenerationMode } = { mode: "auto" },
+  ) => generationSingleFlightRef.current.run(async () => {
     if (selectedColorIds.size === 0) {
       setError("Vui lòng chọn ít nhất 1 màu");
       return;
@@ -675,7 +683,7 @@ export default function Step3PreviewPage() {
       const res = await fetch(`/api/mockup-jobs/batch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ draftId }),
+        body: JSON.stringify(buildMockupGenerationRequest(draftId, options.mode)),
       });
       const data = await res.json();
 
@@ -699,10 +707,10 @@ export default function Step3PreviewPage() {
           designId: job.designId,
           designName: job.designName,
           status: job.status ?? "pending",
-          completed: 0,
-          total: 0,
-          failed: 0,
-          images: [],
+          completed: job.completedImages ?? 0,
+          total: job.totalImages ?? 0,
+          failed: job.failedImages ?? 0,
+          images: job.images ?? [],
           errorMessage: null,
         });
       }
@@ -735,7 +743,7 @@ export default function Step3PreviewPage() {
       setGenerationStartedAt(null);
       setShowSlowMockupWarning(false);
     }
-  }, [
+  }), [
     draftId,
     placementOverride,
     saveDraftImmediately,
@@ -755,7 +763,7 @@ export default function Step3PreviewPage() {
     // When mockups are stale (placement/color/design changed), regenerate regardless
     // of hasTriggeredBatchRender guard. Only check isGenerating to prevent double-fire.
     if (draft.mockupsStale) {
-      if (!isGenerating) void handleGenerate();
+      if (!isGenerating) void handleGenerate({ mode: "auto" });
       return;
     }
 
@@ -765,7 +773,7 @@ export default function Step3PreviewPage() {
       return;
     }
 
-    void handleGenerate();
+    void handleGenerate({ mode: "auto" });
   }, [
     draft?.id,
     draft?.mockupsStale,
@@ -1694,7 +1702,7 @@ export default function Step3PreviewPage() {
                   selectedColors={storeColors.filter((c) => selectedColorIds.has(c.id))}
                   designImageUrl={activeDesignPreviewUrl}
                   mockupImages={allMockupImages}
-                  onGenerate={handleGenerate}
+                  onGenerate={() => void handleGenerate({ mode: "manual" })}
                   isGenerating={isGenerating}
                   generateButtonLabel={generateButtonLabel}
                   hasRenderedMockups={selectedDraftDesigns.length > 0 && selectedDraftDesigns.every((entry) => (mockupJobsByDesign.get(entry.id)?.images ?? []).length > 0)}
@@ -1896,7 +1904,7 @@ export default function Step3PreviewPage() {
                   enabledColorIds={Array.from(selectedColorIds)}
                   storeColors={storeColors}
                   designImageUrl={activeDesignPreviewUrl}
-                  onRegenerate={handleGenerate}
+                  onRegenerate={() => void handleGenerate({ mode: "manual" })}
                   onRemoveColor={removeColorFromListing}
                   onMockupsStale={() => {
                     void loadDraft(draftId);
@@ -1919,7 +1927,7 @@ export default function Step3PreviewPage() {
                     <button
                       data-generate-mockups
                       className={`btn flex items-center gap-2 px-4 py-2 rounded font-medium ${allMockupImages.length > 0 ? "btn-secondary" : canGenerateMockups ? "btn-primary" : ""}`}
-                      onClick={handleGenerate}
+                      onClick={() => void handleGenerate({ mode: "manual" })}
                       disabled={!canGenerateMockups}
                       style={!canGenerateMockups ? { backgroundColor: "var(--bg-tertiary)", color: "var(--color-text)", opacity: 0.5, cursor: "not-allowed" } : {}}
                     >
@@ -1983,7 +1991,7 @@ export default function Step3PreviewPage() {
                     <button
                       className="btn btn-secondary"
                       style={{ fontSize: "0.75rem", padding: "4px 10px", flexShrink: 0 }}
-                      onClick={handleGenerate}
+                      onClick={() => void handleGenerate({ mode: "manual" })}
                       disabled={isGenerating}
                     >
                       Tạo lại mockup →
