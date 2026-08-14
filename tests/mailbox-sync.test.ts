@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { syncMailbox, type MailboxSyncDeps } from "../src/lib/mailboxes/sync";
+import { observedGmailLabelNames, syncMailbox, type MailboxSyncDeps } from "../src/lib/mailboxes/sync";
 import type { GmailMessageMetadata } from "../src/lib/mailboxes/types";
 
 function gmailMessage(overrides: Partial<GmailMessageMetadata>): GmailMessageMetadata {
@@ -18,6 +18,14 @@ function gmailMessage(overrides: Partial<GmailMessageMetadata>): GmailMessageMet
 }
 
 describe("mailbox sync state machine", () => {
+  it("does not assign Inbox to a Sent-only message", () => {
+    expect(observedGmailLabelNames(gmailMessage({ labels: ["sent"], sourceFolder: "SENT" }))).toEqual(["sent"]);
+  });
+
+  it("assigns Inbox from the scan source even when Gmail metadata omits the label", () => {
+    expect(observedGmailLabelNames(gmailMessage({ labels: [], sourceFolder: "INBOX" }))).toEqual(["inbox"]);
+  });
+
   it("scans Inbox from the last committed UID and persists the next cursor", async () => {
     const mailbox = {
       id: "mailbox-1",
@@ -28,6 +36,11 @@ describe("mailbox sync state machine", () => {
       rtQueueId: null,
       isActive: true,
       syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
+    };
+    const imapLease = {
+      assertOwned: vi.fn().mockResolvedValue(undefined),
+      release: vi.fn().mockResolvedValue(undefined),
+      fencingToken: 1,
     };
     const deps: MailboxSyncDeps = {
       findMailbox: vi.fn().mockResolvedValue(mailbox),
@@ -61,6 +74,7 @@ describe("mailbox sync state machine", () => {
       runGetmail: vi.fn().mockResolvedValue(undefined),
       acquireLease: vi.fn().mockResolvedValue(true),
       releaseLease: vi.fn().mockResolvedValue(undefined),
+      acquireImapLock: vi.fn().mockResolvedValue(imapLease),
       markError: vi.fn(),
     };
 
@@ -70,7 +84,7 @@ describe("mailbox sync state machine", () => {
       email: "support@example.com",
       appPassword: "app-pass",
       initialSyncAfter: mailbox.initialSyncAfter,
-      lastCommittedUid: BigInt(0),
+      lastCommittedUid: BigInt(41),
     });
     expect(deps.provisionMailbox).toHaveBeenCalledWith("mailbox-1");
     expect(deps.enqueueBackfill).toHaveBeenCalledWith("mailbox-1");
@@ -85,6 +99,12 @@ describe("mailbox sync state machine", () => {
     });
     expect(deps.runGetmail).toHaveBeenCalledWith("/runtime/configs/mailbox-1.getmailrc");
     expect(deps.releaseLease).toHaveBeenCalledWith("mailbox-1", expect.any(String));
+    expect(deps.acquireImapLock).toHaveBeenCalledWith("mailbox-1");
+    expect(imapLease.assertOwned).toHaveBeenCalled();
+    expect(imapLease.release).toHaveBeenCalled();
+    expect(imapLease.assertOwned.mock.invocationCallOrder[0]).toBeLessThan(
+      (deps.persist as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    );
     expect(result).toEqual({ mailboxId: "mailbox-1", skipped: false, imported: 1, inherited: 0, lastCommittedUid: BigInt(42) });
   });
 
@@ -293,8 +313,9 @@ describe("mailbox sync state machine", () => {
 
     await syncMailbox("mailbox-1", deps);
 
-    expect(scanInbox).toHaveBeenCalledTimes(1);
-    expect(scanInbox).toHaveBeenNthCalledWith(1, expect.objectContaining({ lastCommittedUid: BigInt(0) }));
+    expect(scanInbox).toHaveBeenCalledTimes(2);
+    expect(scanInbox).toHaveBeenNthCalledWith(1, expect.objectContaining({ lastCommittedUid: BigInt(41) }));
+    expect(scanInbox).toHaveBeenNthCalledWith(2, expect.objectContaining({ lastCommittedUid: BigInt(0) }));
     expect(deps.persist).toHaveBeenCalledWith(expect.objectContaining({
       uidValidity: BigInt(10),
       mailbox: expect.objectContaining({

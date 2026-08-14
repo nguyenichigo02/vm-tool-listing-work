@@ -1254,6 +1254,7 @@ enum GmailLabelOperationType {
   DELETE
   ASSIGN
   UNASSIGN
+  ARCHIVE
 }
 
 enum GmailLabelOperationState {

@@ -31,3 +31,54 @@ test('filters remain ranking annotations and named IP stays isolated', () => {
   assert.deepEqual(candidate.filterMatches, ['swift']);
   assert.ok(Array.isArray(candidate.filterExclusions));
 });
+
+test('classifies broad US niche families instead of anchoring on nurse', () => {
+  const inbox = buildDiscoveryInbox([
+    base({ observationId: 'teacher', keywordRaw: 'teacher team shirt' }),
+    base({ observationId: 'hiking', source: 'google-trends', sourceGroup: 'search-trend', keywordRaw: 'hiking club tee' }),
+    base({ observationId: 'dog', keywordRaw: 'senior dog mom shirt' }),
+    base({ observationId: 'texas', keywordRaw: 'Texas hometown shirt' }),
+  ], { filters: {} });
+  const byTheme = new Map(inbox.map((candidate) => [candidate.theme, candidate]));
+
+  assert.equal(byTheme.get('teacher team shirt').nicheDefinition.family, 'profession-workplace');
+  assert.equal(byTheme.get('hiking club tee').nicheDefinition.family, 'hobby-outdoor');
+  assert.equal(byTheme.get('senior dog mom shirt').nicheDefinition.family, 'pet-owner');
+  assert.equal(byTheme.get('texas hometown shirt').nicheDefinition.family, 'regional-local');
+  assert.equal(byTheme.get('hiking club tee').nicheDecision, 'validate');
+});
+
+test('emits an honest eight-axis niche scorecard and quarantines named IP', () => {
+  const [candidate] = buildDiscoveryInbox([
+    base({ observationId: 'ip-score', keywordRaw: 'Taylor Swift nurse shirt' }),
+  ], { filters: {} });
+  assert.deepEqual(Object.keys(candidate.nicheScorecard).sort(), [
+    'buyerClarity', 'competitionGap', 'designability', 'durability',
+    'economicsEvidence', 'ipSafety', 'purchaseIntent', 'subnicheDepth',
+  ]);
+  assert.deepEqual(candidate.nicheScorecard.economicsEvidence, {
+    score: 0, evidenceStatus: 'missing', reasons: ['no unit economics evidence was captured'],
+  });
+  assert.equal(candidate.nicheScorecard.ipSafety.score, 0);
+  assert.equal(candidate.nicheDecision, 'quarantine');
+});
+
+test('quarantines AEW entities and holds unverified X hashtags for review', () => {
+  const inbox = buildDiscoveryInbox([
+    base({ observationId: 'aew', source: 'x', sourceGroup: 'cultural-velocity', keywordRaw: '#AEWDynamite' }),
+    base({ observationId: 'unknown-hash', source: 'x', sourceGroup: 'cultural-velocity', keywordRaw: '#JarvixOS' }),
+  ], { filters: {} });
+  const byTheme = new Map(inbox.map((candidate) => [candidate.theme, candidate]));
+
+  assert.equal(byTheme.get('aewdynamite').ipDecision, 'watchlist');
+  assert.equal(byTheme.get('aewdynamite').nicheDecision, 'quarantine');
+  assert.equal(byTheme.get('jarvixos').ipDecision, 'review');
+  assert.equal(byTheme.get('jarvixos').nicheDecision, 'hold');
+});
+
+test('drops punctuation-only legacy observations from the discovery inbox', () => {
+  const inbox = buildDiscoveryInbox([
+    base({ observationId: 'separator', source: 'x', sourceGroup: 'cultural-velocity', keywordRaw: '·' }),
+  ], { filters: {} });
+  assert.deepEqual(inbox, []);
+});

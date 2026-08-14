@@ -10,7 +10,7 @@ const SCORE_FIELDS = [
   'risk',
 ];
 
-const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|nike|adidas|nfl|nba|mlb|nhl|taylor swift|barbie|harry potter)\b/i;
+const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|nike|adidas|aew(?:\s*dynamite)?|nfl|nba|mlb|nhl|taylor swift|barbie|harry potter)\b/i;
 const MEDICAL_CLAIM_RE = /\b(cures?|heals?|treats?|prevents?|guaranteed recovery)\b/i;
 const SENSITIVE_RE = /\b(memorial|grief|cancer|autism|religion|christian|muslim|democrat|republican|election|kids?|children)\b/i;
 const SOCIAL_RE = /^(tiktok|reddit|pinterest|youtube|x-|instagram)/i;

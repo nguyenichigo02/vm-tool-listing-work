@@ -4,9 +4,21 @@ import { prisma } from "@/lib/db";
 import { setTicketGmailLabels } from "@/lib/rt/client";
 import { getDecryptedAppPassword } from "./credentials";
 import { createGmailAdapter } from "./gmail-client";
+import { acquireMailboxImapLock, type MailboxImapLease } from "./imap-lock";
 import { enqueueGmailLabelOperation } from "./queue";
 
-type OperationType = "CREATE" | "RENAME" | "DELETE" | "ASSIGN" | "UNASSIGN";
+type OperationType = "CREATE" | "RENAME" | "DELETE" | "ASSIGN" | "UNASSIGN" | "ARCHIVE";
+
+export function archiveOperationIdempotencyKey(input: {
+  mailboxId: string;
+  conversationId: string;
+  lastActivityAt: Date | null;
+}): string {
+  const version = input.lastActivityAt?.toISOString() ?? "none";
+  return createHash("sha256")
+    .update(`archive:${input.mailboxId}:${input.conversationId}:${version}`)
+    .digest("hex");
+}
 
 export function normalizeGmailLabelName(name: string): string {
   return name.normalize("NFKC").trim().toLocaleLowerCase("en-US");
@@ -62,6 +74,92 @@ export async function createLabelOperation(input: {
   return operation;
 }
 
+export async function createArchiveOperation(input: {
+  mailboxId: string;
+  conversationId: string;
+  actorUserId: string;
+  gmailThreadId: string;
+  lastActivityAt: Date | null;
+}) {
+  const idempotencyKey = archiveOperationIdempotencyKey(input);
+  const operation = await prisma.$transaction(async (tx) => {
+    const inboxLabel = await tx.gmailLabel.findFirst({
+      where: { mailboxId: input.mailboxId, type: "INBOX", state: "ACTIVE" },
+      select: { id: true },
+    });
+    const existingOrCreated = await tx.gmailLabelOperation.upsert({
+      where: { idempotencyKey },
+      create: {
+        mailboxId: input.mailboxId,
+        actorUserId: input.actorUserId,
+        conversationId: input.conversationId,
+        type: "ARCHIVE",
+        desiredPayload: {
+          gmailThreadId: input.gmailThreadId,
+          archiveVersion: input.lastActivityAt?.toISOString() ?? "none",
+        },
+        idempotencyKey,
+        state: "PENDING",
+      },
+      update: {},
+    });
+    const operation = ["FAILED", "DEAD_LETTER"].includes(existingOrCreated.state)
+      ? await tx.gmailLabelOperation.update({
+          where: { id: existingOrCreated.id },
+          data: {
+            state: "PENDING",
+            attemptCount: 0,
+            errorCode: null,
+            startedAt: null,
+            completedAt: null,
+            nextAttemptAt: null,
+          },
+        })
+      : existingOrCreated;
+    if (inboxLabel) {
+      await tx.conversationLabel.deleteMany({
+        where: { conversationId: input.conversationId, labelId: inboxLabel.id },
+      });
+    }
+    return operation;
+  });
+  if (operation.state === "PENDING") {
+    try {
+      await enqueueGmailLabelOperation(operation.id);
+    } catch (error) {
+      await prisma.$transaction(async (tx) => {
+        const inboxLabel = await tx.gmailLabel.findFirst({
+          where: { mailboxId: input.mailboxId, type: "INBOX", state: "ACTIVE" },
+          select: { id: true },
+        });
+        if (inboxLabel) {
+          await tx.conversationLabel.upsert({
+            where: {
+              conversationId_labelId: {
+                conversationId: input.conversationId,
+                labelId: inboxLabel.id,
+              },
+            },
+            create: { conversationId: input.conversationId, labelId: inboxLabel.id },
+            update: {},
+          });
+        }
+        await tx.gmailLabelOperation.update({
+          where: { id: operation.id },
+          data: {
+            state: "FAILED",
+            errorCode: "gmail_archive_enqueue_failed",
+            nextAttemptAt: null,
+            completedAt: null,
+          },
+        });
+      });
+      throw new Error("gmail_archive_enqueue_failed", { cause: error });
+    }
+  }
+  return operation;
+}
+
 export async function processGmailLabelOperation(operationId: string) {
   const operation = await prisma.gmailLabelOperation.findUnique({
     where: { id: operationId },
@@ -79,39 +177,97 @@ export async function processGmailLabelOperation(operationId: string) {
   if (!operation || ["SUCCEEDED", "DEAD_LETTER"].includes(operation.state)) return operation;
   if (!operation.mailbox.isActive) throw new Error("mailbox_disabled");
 
-  await prisma.gmailLabelOperation.update({
-    where: { id: operation.id },
-    data: { state: "RUNNING", startedAt: new Date(), attemptCount: { increment: 1 } },
-  });
-
+  let gmail: ReturnType<typeof createGmailAdapter> | undefined;
+  let imapLease: MailboxImapLease | undefined;
   try {
     const appPassword = await getDecryptedAppPassword(operation.mailboxId);
-    const gmail = createGmailAdapter({ email: operation.mailbox.email, appPassword });
+    gmail = createGmailAdapter({ email: operation.mailbox.email, appPassword });
+    imapLease = await acquireMailboxImapLock(operation.mailboxId, {
+      onLost: () => { void gmail?.closeActiveConnection(); },
+    });
+    await imapLease.assertOwned();
+    await prisma.gmailLabelOperation.update({
+      where: { id: operation.id },
+      data: { state: "RUNNING", startedAt: new Date(), attemptCount: { increment: 1 } },
+    });
     await applyOperationToGmail(operation, gmail);
+    await imapLease.assertOwned();
     const rtUpdate = await confirmOperationInDb(operation.id);
-    if (rtUpdate) {
+    if (rtUpdate && operation.type !== "ARCHIVE") {
       const result = await setTicketGmailLabels(rtUpdate.ticketId, rtUpdate.names);
       if (!result.ok) throw new Error(result.error ?? "rt_label_sync_failed");
     }
+    await imapLease.assertOwned();
     await prisma.gmailLabelOperation.update({
       where: { id: operation.id },
       data: { state: "SUCCEEDED", errorCode: null, completedAt: new Date() },
     });
     return prisma.gmailLabelOperation.findUnique({ where: { id: operation.id } });
   } catch (error) {
+    if (error instanceof Error && error.message === "gmail_imap_lock_busy") {
+      await prisma.gmailLabelOperation.update({
+        where: { id: operation.id },
+        data: {
+          state: "PENDING",
+          errorCode: "gmail_imap_lock_busy",
+          startedAt: null,
+          nextAttemptAt: new Date(Date.now() + 5_000),
+        },
+      });
+      throw error;
+    }
     const attemptCount = operation.attemptCount + 1;
     const dead = attemptCount >= 5;
     const errorCode = safeLabelErrorCode(error);
+    let archiveReadback: "INBOX" | "NO_INBOX" | "UNKNOWN" = "UNKNOWN";
+    if (
+      dead
+      && errorCode !== "gmail_imap_lock_lost"
+      && operation.type === "ARCHIVE"
+      && gmail
+      && operation.conversation?.gmailThreadId
+    ) {
+      try {
+        await imapLease?.assertOwned();
+        archiveReadback = await gmail.threadHasInbox(operation.conversation.gmailThreadId)
+          ? "INBOX"
+          : "NO_INBOX";
+      } catch (readbackError) {
+        console.warn("[MailboxLabels] archive_readback_failed", {
+          operationId: operation.id,
+          error: readbackError instanceof Error ? readbackError.message : String(readbackError),
+        });
+      }
+    }
     await prisma.$transaction(async (tx) => {
+      const terminalState = dead && archiveReadback === "NO_INBOX" ? "SUCCEEDED" : dead ? "DEAD_LETTER" : "FAILED";
       await tx.gmailLabelOperation.update({
         where: { id: operation.id },
         data: {
-          state: dead ? "DEAD_LETTER" : "FAILED",
-          errorCode,
-          completedAt: dead ? new Date() : null,
-          nextAttemptAt: dead ? null : new Date(Date.now() + 30_000),
+          state: terminalState,
+          errorCode: terminalState === "SUCCEEDED" ? null : errorCode,
+          completedAt: terminalState === "DEAD_LETTER" || terminalState === "SUCCEEDED" ? new Date() : null,
+          nextAttemptAt: terminalState === "FAILED" ? new Date(Date.now() + 30_000) : null,
         },
       });
+      if (dead && operation.type === "ARCHIVE" && archiveReadback === "INBOX" && operation.conversationId) {
+        const inboxLabel = await tx.gmailLabel.findFirst({
+          where: { mailboxId: operation.mailboxId, type: "INBOX", state: "ACTIVE" },
+          select: { id: true },
+        });
+        if (inboxLabel) {
+          await tx.conversationLabel.upsert({
+            where: {
+              conversationId_labelId: {
+                conversationId: operation.conversationId,
+                labelId: inboxLabel.id,
+              },
+            },
+            create: { conversationId: operation.conversationId, labelId: inboxLabel.id },
+            update: {},
+          });
+        }
+      }
       if (dead && operation.labelId && ["CREATE", "RENAME", "DELETE"].includes(operation.type)) {
         await tx.gmailLabel.update({
           where: { id: operation.labelId },
@@ -119,7 +275,12 @@ export async function processGmailLabelOperation(operationId: string) {
         });
       }
     });
+    if (dead && operation.type === "ARCHIVE" && archiveReadback !== "UNKNOWN") {
+      return prisma.gmailLabelOperation.findUnique({ where: { id: operation.id } });
+    }
     throw error;
+  } finally {
+    await imapLease?.release().catch(() => undefined);
   }
 }
 
@@ -131,6 +292,12 @@ async function applyOperationToGmail(
   gmail: ReturnType<typeof createGmailAdapter>,
 ) {
   const payload = operation.desiredPayload as Record<string, unknown>;
+  if (operation.type === "ARCHIVE") {
+    const gmailThreadId = String(payload.gmailThreadId ?? "");
+    if (!gmailThreadId) throw new Error("gmail_thread_id_required");
+    await gmail.archiveThread(gmailThreadId);
+    return;
+  }
   const labelName = operation.type === "RENAME"
     ? String(payload.labelName ?? "")
     : operation.label?.name ?? String(payload.labelName ?? "");
@@ -221,6 +388,18 @@ async function confirmOperationInDb(operationId: string) {
       await tx.conversationLabel.deleteMany({
         where: { conversationId: operation.conversationId, labelId: operation.labelId },
       });
+    }
+
+    if (operation.type === "ARCHIVE" && operation.conversationId) {
+      const inboxLabel = await tx.gmailLabel.findFirst({
+        where: { mailboxId: operation.mailboxId, type: "INBOX", state: "ACTIVE" },
+        select: { id: true },
+      });
+      if (inboxLabel) {
+        await tx.conversationLabel.deleteMany({
+          where: { conversationId: operation.conversationId, labelId: inboxLabel.id },
+        });
+      }
     }
 
     const nextLabels = operation.conversationId

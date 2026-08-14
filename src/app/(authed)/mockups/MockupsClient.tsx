@@ -2,7 +2,6 @@
 
 import {
   AlertTriangle,
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -26,16 +25,16 @@ import {
   GlobalMockupEditorModal,
   type GlobalMockupEditorValue,
 } from "@/components/mockup/GlobalMockupEditorModal";
+import {
+  type StoreSwitcherOption,
+  StoreSwitcherPanel,
+} from "@/components/stores/StoreSwitcherPanel";
 
 interface MockupItem extends GlobalMockupEditorValue {
   templateAttachmentCount: number;
 }
 
-interface StoreOption {
-  id: string;
-  name: string;
-  domain: string;
-}
+type StoreOption = StoreSwitcherOption;
 
 interface MockupApiItem {
   id: string;
@@ -365,98 +364,6 @@ function MockupsPageHeader({
   );
 }
 
-function StoreSwitcherPanel({
-  stores,
-  selectedStore,
-  onChooseStore,
-}: {
-  stores: StoreOption[];
-  selectedStore: StoreOption | null;
-  onChooseStore: (storeId: string) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const filteredStores = normalizedQuery
-    ? stores.filter((store) =>
-        `${store.name} ${store.domain}`.toLocaleLowerCase().includes(normalizedQuery),
-      )
-    : stores;
-
-  return (
-    <div style={storePanel}>
-      <label style={storeSearch}>
-        <Search size={16} />
-        <input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search stores..."
-          aria-label="Search stores"
-          style={storeSearchInput}
-        />
-      </label>
-      <PanelLabel>
-        All stores <span style={storeCount}>{filteredStores.length}</span>
-      </PanelLabel>
-      <div style={storeList}>
-        {filteredStores.length > 0 ? (
-          filteredStores.map((store, index) => (
-            <StoreRow
-              key={store.id}
-              store={store}
-              index={index}
-              selected={store.id === selectedStore?.id}
-              onChooseStore={onChooseStore}
-            />
-          ))
-        ) : (
-          <p style={noStoreResults}>No stores found.</p>
-        )}
-      </div>
-      <Link href="/stores" style={viewAllStores}>
-        View all stores <ChevronRight size={15} />
-      </Link>
-    </div>
-  );
-}
-
-function StoreRow({
-  store,
-  index,
-  selected,
-  onChooseStore,
-}: {
-  store: StoreOption;
-  index: number;
-  selected: boolean;
-  onChooseStore: (storeId: string) => void;
-}) {
-  return (
-    <button
-      type="button"
-      style={{ ...storeRow, background: selected ? "#f0faec" : "transparent" }}
-      onClick={() => onChooseStore(store.id)}
-    >
-      <StoreAvatar name={store.name} index={index} />
-      <span style={{ minWidth: 0 }}>
-        <strong
-          style={{
-            display: "block",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {store.name}
-        </strong>
-        <small style={storeDomain}>{store.domain}</small>
-      </span>
-      <span style={activeBadge}>Active</span>
-      {selected && <Check size={16} color="#35a527" />}
-    </button>
-  );
-}
-
 function MockupsToolbar({
   search,
   sceneType,
@@ -734,10 +641,6 @@ function StoreAvatar({ name, index = 0 }: { name: string; index?: number }) {
   );
 }
 
-function PanelLabel({ children }: { children: React.ReactNode }) {
-  return <div style={panelLabel}>{children}</div>;
-}
-
 function formatView(value?: string | null): string {
   if (!value) return "Front";
   return value.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -832,94 +735,6 @@ const manageStoresButton: React.CSSProperties = {
   textDecoration: "none",
   fontWeight: 600,
   boxShadow: "0 10px 24px rgba(16, 24, 40, 0.04)",
-};
-const storePanel: React.CSSProperties = {
-  position: "absolute",
-  right: 0,
-  top: 58,
-  width: 410,
-  zIndex: 20,
-  border: "1px solid #dfe4ea",
-  borderRadius: 12,
-  background: "#fff",
-  padding: 12,
-  boxShadow: "0 24px 60px rgba(16, 24, 40, 0.16)",
-};
-const storeSearch: React.CSSProperties = {
-  minHeight: 40,
-  border: "1px solid #e4e7ec",
-  borderRadius: 10,
-  color: "#98a2b3",
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  padding: "0 12px",
-};
-const storeSearchInput: React.CSSProperties = {
-  border: "none",
-  outline: "none",
-  background: "transparent",
-  color: "#101828",
-  flex: 1,
-  minWidth: 0,
-  font: "inherit",
-};
-const panelLabel: React.CSSProperties = {
-  margin: "14px 0 6px",
-  color: "#667085",
-  fontSize: 12,
-  fontWeight: 700,
-  textTransform: "uppercase",
-  letterSpacing: "0.04em",
-};
-const storeCount: React.CSSProperties = {
-  color: "#98a2b3",
-  fontWeight: 600,
-};
-const storeList: React.CSSProperties = {
-  maxHeight: 380,
-  overflowY: "auto",
-  paddingRight: 4,
-};
-const noStoreResults: React.CSSProperties = {
-  margin: 0,
-  padding: "18px 10px",
-  color: "#667085",
-  fontSize: 13,
-  textAlign: "center",
-};
-const storeRow: React.CSSProperties = {
-  width: "100%",
-  minHeight: 58,
-  border: "none",
-  borderRadius: 10,
-  display: "grid",
-  gridTemplateColumns: "30px minmax(0, 1fr) auto 18px",
-  gap: 10,
-  alignItems: "center",
-  padding: "8px 10px",
-  textAlign: "left",
-  cursor: "pointer",
-};
-const storeDomain: React.CSSProperties = {
-  display: "block",
-  color: "#667085",
-  marginTop: 2,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-const viewAllStores: React.CSSProperties = {
-  minHeight: 40,
-  display: "flex",
-  justifyContent: "center",
-  alignItems: "center",
-  gap: 8,
-  borderTop: "1px solid #edf0f2",
-  color: "#475467",
-  textDecoration: "none",
-  fontWeight: 600,
-  marginTop: 8,
 };
 const toolbar: React.CSSProperties = {
   border: "1px solid #dfe4ea",

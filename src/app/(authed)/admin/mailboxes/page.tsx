@@ -2,25 +2,25 @@
 
 import {
   ArrowRight,
-  Check,
   ChevronDown,
-  ChevronRight,
   HelpCircle,
   Info,
   Lightbulb,
   Loader2,
   Mail,
   Plus,
-  Search,
   Settings,
   ShieldCheck,
   Store,
   Users,
   Zap,
 } from "lucide-react";
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import {
+  type StoreSwitcherOption,
+  StoreSwitcherPanel,
+} from "@/components/stores/StoreSwitcherPanel";
 import { CreateMailboxModal } from "./CreateMailboxModal";
 import { EditMailboxModal } from "./EditMailboxModal";
 import { MailboxList } from "./MailboxList";
@@ -39,11 +39,7 @@ export interface MailboxRow {
   createdAt: string;
 }
 
-interface StoreOption {
-  id: string;
-  name: string;
-  domain: string;
-}
+type StoreOption = StoreSwitcherOption;
 
 export default function AdminMailboxesPage() {
   const [stores, setStores] = useState<StoreOption[]>([]);
@@ -206,6 +202,9 @@ export default function AdminMailboxesPage() {
                 selectedStore={selectedStore}
                 storesLoading={storesLoading}
                 onChooseStore={handleStoreChange}
+                showRecentSection
+                showRowChevron
+                avatarColors={["#101828", "#ff5c8a", "#d9a15f", "#344054", "#35a527"]}
               />
             )}
           </div>
@@ -268,96 +267,6 @@ export default function AdminMailboxesPage() {
       )}
     </div>
   );
-}
-
-function StoreSwitcherPanel({
-  stores,
-  selectedStore,
-  storesLoading,
-  onChooseStore,
-}: {
-  stores: StoreOption[];
-  selectedStore: StoreOption | null;
-  storesLoading: boolean;
-  onChooseStore: (storeId: string) => void;
-}) {
-  const recentStores = stores.slice(0, 3);
-  const allStores = stores.slice(3, 8);
-
-  return (
-    <div style={storePanel}>
-      <div style={storeSearch}>
-        <Search size={16} />
-        <span>Search stores...</span>
-      </div>
-      {storesLoading ? (
-        <div style={panelEmpty}>
-          <Loader2 size={16} className="animate-spin" />
-          Loading stores...
-        </div>
-      ) : stores.length === 0 ? (
-        <div style={panelEmpty}>No active stores yet.</div>
-      ) : (
-        <>
-          <PanelLabel>Recent stores</PanelLabel>
-          {recentStores.map((store, index) => (
-            <StoreRow
-              key={store.id}
-              store={store}
-              index={index}
-              selected={store.id === selectedStore?.id}
-              onChooseStore={onChooseStore}
-            />
-          ))}
-          {allStores.length > 0 && <PanelLabel>All stores</PanelLabel>}
-          {allStores.map((store, index) => (
-            <StoreRow
-              key={store.id}
-              store={store}
-              index={index + 3}
-              selected={store.id === selectedStore?.id}
-              onChooseStore={onChooseStore}
-            />
-          ))}
-        </>
-      )}
-      <Link href="/stores" style={viewAllStores}>
-        View all stores <ChevronRight size={15} />
-      </Link>
-    </div>
-  );
-}
-
-function StoreRow({
-  store,
-  index,
-  selected,
-  onChooseStore,
-}: {
-  store: StoreOption;
-  index: number;
-  selected: boolean;
-  onChooseStore: (storeId: string) => void;
-}) {
-  return (
-    <button
-      type="button"
-      style={{ ...storeRow, background: selected ? "#f0faec" : "transparent" }}
-      onClick={() => onChooseStore(store.id)}
-    >
-      <StoreAvatar name={store.name} index={index} />
-      <span style={{ minWidth: 0 }}>
-        <strong style={{ display: "block", color: "#101828", fontSize: 13 }}>{store.name}</strong>
-        <span style={storeDomain}>{store.domain}</span>
-      </span>
-      <span style={activeBadge}>Active</span>
-      {selected ? <Check size={16} color="#35a527" /> : <ChevronRight size={15} color="#98a2b3" />}
-    </button>
-  );
-}
-
-function PanelLabel({ children }: { children: React.ReactNode }) {
-  return <div style={panelLabel}>{children}</div>;
 }
 
 function StoreAvatar({ name, index = 0 }: { name: string; index?: number }) {
@@ -589,89 +498,6 @@ const summaryBadge: React.CSSProperties = {
   borderRadius: 7,
   padding: "3px 9px",
   fontSize: 12,
-  fontWeight: 600,
-};
-
-const storePanel: React.CSSProperties = {
-  position: "absolute",
-  right: 0,
-  top: 54,
-  width: 390,
-  zIndex: 20,
-  border: "1px solid #dfe4ea",
-  borderRadius: 12,
-  background: "#fff",
-  padding: 12,
-  boxShadow: "0 24px 60px rgba(16, 24, 40, 0.16)",
-};
-
-const storeSearch: React.CSSProperties = {
-  minHeight: 40,
-  border: "1px solid #e4e7ec",
-  borderRadius: 10,
-  color: "#98a2b3",
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  padding: "0 12px",
-  fontSize: 13,
-};
-
-const panelLabel: React.CSSProperties = {
-  margin: "14px 0 6px",
-  color: "#667085",
-  fontSize: 12,
-  fontWeight: 700,
-  textTransform: "uppercase",
-  letterSpacing: "0.04em",
-};
-
-const panelEmpty: React.CSSProperties = {
-  minHeight: 74,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: 8,
-  color: "#667085",
-  fontSize: 13,
-};
-
-const storeRow: React.CSSProperties = {
-  width: "100%",
-  minHeight: 58,
-  border: "none",
-  borderRadius: 10,
-  display: "grid",
-  gridTemplateColumns: "30px minmax(0, 1fr) auto 18px",
-  gap: 10,
-  alignItems: "center",
-  padding: "8px 10px",
-  textAlign: "left",
-  cursor: "pointer",
-};
-
-const storeDomain: React.CSSProperties = {
-  display: "block",
-  color: "#667085",
-  marginTop: 2,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-  fontSize: 12,
-};
-
-const viewAllStores: React.CSSProperties = {
-  minHeight: 40,
-  display: "flex",
-  justifyContent: "center",
-  alignItems: "center",
-  gap: 6,
-  color: "#475467",
-  textDecoration: "none",
-  borderTop: "1px solid #eef0f3",
-  marginTop: 8,
-  paddingTop: 10,
-  fontSize: 13,
   fontWeight: 600,
 };
 

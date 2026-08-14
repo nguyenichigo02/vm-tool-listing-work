@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 
 import { validateDiscoveryCandidate } from './discovery-contracts.mjs';
+import { scoreNicheCandidate } from './niche-scorecard.mjs';
 import { independentSourceGroups, sourceGroupForObservation } from './source-groups.mjs';
 
-const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|nfl|nba|mlb|nhl|nike|adidas|trump|biden)\b/i;
+const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|aew(?:\s*dynamite)?|nfl|nba|mlb|nhl|nike|adidas|trump|biden)\b/i;
 const OCCASIONS = [
   ['graduation', /\bgraduat(?:ion|e|ed)\b/i], ['birthday', /\bbirthday\b/i], ['retirement', /\bretire(?:ment|d)\b/i],
   ['christmas', /\bchristmas|xmas\b/i], ['wedding', /\bwedding|bride|groom\b/i], ['group-run', /\bgroup run|run club\b/i],
@@ -17,7 +18,8 @@ const PRODUCT_RE = /\bshirt|tee|t-shirt|hoodie|sweatshirt|apparel\b/i;
 const PERSONALIZATION_RE = /\bcustom|personaliz|name|year|est\.?\s*\d{4}\b/i;
 
 function normalizePhrase(value) {
-  return String(value || '').replace(/^#/, '').replace(/[“”"']/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const normalized = String(value || '').replace(/^#/, '').replace(/[“”"']/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return (normalized.match(/[\p{L}\p{N}]/gu) || []).length >= 2 ? normalized : '';
 }
 
 function stableId(value) {
@@ -92,8 +94,12 @@ export function buildDiscoveryInbox(observations = [], options = {}) {
     const sourceGroups = [...current.sourceGroups].sort();
     const filterMatches = filterInclude.filter((term) => current.normalized.includes(term));
     const filterExclusions = filterExclude.filter((term) => current.normalized.includes(term));
-    const ipDecision = NAMED_IP_RE.test(current.normalized) ? 'watchlist' : 'clear-for-ideation';
-    const candidate = {
+    const namedIp = NAMED_IP_RE.test(current.normalized);
+    const unverifiedCulturalHashtag = !namedIp
+      && sourceGroups.includes('cultural-velocity')
+      && current.rawPhrases.some((phrase) => String(phrase).trim().startsWith('#'));
+    const ipDecision = namedIp ? 'watchlist' : unverifiedCulturalHashtag ? 'review' : 'clear-for-ideation';
+    const candidate = scoreNicheCandidate({
       schemaVersion: 'pod-discovery-candidate/v1',
       candidateId: stableId(groupKey(current.normalized, current.facets)),
       theme: current.normalized,
@@ -107,7 +113,9 @@ export function buildDiscoveryInbox(observations = [], options = {}) {
       facets: current.facets,
       podTranslation: { productType: 'POD apparel tee', buyerUseMoment: current.facets.occasion || 'daily identity wear', printability: 'text or simple vector print' },
       ipDecision,
-      ipReasons: ipDecision === 'watchlist' ? ['named or protected reference requires manual review'] : [],
+      ipReasons: ipDecision === 'watchlist'
+        ? ['named or protected reference requires manual review']
+        : ipDecision === 'review' ? ['source-wide X hashtag requires entity and IP review'] : [],
       qualificationReasons: [
         sourceGroups.length > 1 ? `observed across ${sourceGroups.length} independent source groups` : 'raw source evidence retained for validation',
         current.facets.audience ? `wearer identified as ${current.facets.audience}` : 'buyer/wearer facet needs validation',
@@ -118,7 +126,7 @@ export function buildDiscoveryInbox(observations = [], options = {}) {
       ].filter(Boolean),
       filterMatches,
       filterExclusions,
-    };
+    }, current.observations);
     const validation = validateDiscoveryCandidate(candidate);
     if (!validation.ok) throw new TypeError(`Invalid discovery candidate ${candidate.candidateId}: ${validation.errors.join('; ')}`);
     candidates.push(candidate);

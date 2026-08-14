@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import {
   buildEmailFrameDocument,
+  decodeHtmlEntities,
   htmlToReadableText,
   isHtmlEmail,
   sanitizeEmailHtml,
@@ -28,6 +29,11 @@ describe("email body rendering helpers", () => {
 
     expect(text).toMatch(/Google\n+Security alert/);
     expect(text).toMatch(/Security alert\n+Review/);
+  });
+
+  it("decodes numeric entities and removes invisible formatting marks from previews", () => {
+    expect(decodeHtmlEntities("Google &#8203; alert &#65279; &amp; review").replace(/\s+/g, " ").trim())
+      .toBe("Google alert & review");
   });
 
   it("does not include email CSS in readable text snippets", () => {

@@ -17,6 +17,7 @@ export function evaluateOpportunityGate(candidate = {}) {
   const lifecycle = candidate.lifecycle || 'unknown';
   const reasons = [];
   if (candidate.ipDecision !== 'clear-for-ideation') reasons.push('IP decision is not clear-for-ideation');
+  if (candidate.nicheDecision && candidate.nicheDecision !== 'validate') reasons.push(`niche decision is ${candidate.nicheDecision}, not validate`);
   if (!hasBuyerUse(candidate)) reasons.push('buyer, wearer, product, or use moment is unclear');
   if (candidate.podTranslation?.printability === 'unknown') reasons.push('printability is unknown');
   if (!hasCreativeDepth(candidate)) reasons.push('fewer than five visual expressions are proven');
@@ -31,7 +32,7 @@ export function evaluateOpportunityGate(candidate = {}) {
     if (!groups.some((group) => ['marketplace', 'search-language', 'search-trend'].includes(group))) reasons.push(`${lifecycle} requires search/buyer/marketplace evidence`);
   } else if (lifecycle === 'unknown') reasons.push('lifecycle is not comparable');
   if (!groups.length) reasons.push('provenance source groups are missing');
-  const status = reasons.some((reason) => /IP decision|social-only|requires expiry|requires two|not comparable|source groups are missing|unclear/.test(reason))
+  const status = reasons.some((reason) => /IP decision|niche decision|social-only|requires expiry|requires two|not comparable|source groups are missing|unclear/.test(reason))
     ? (candidate.ipDecision !== 'clear-for-ideation' ? 'rejected' : 'needsReview')
     : 'qualified';
   return { status, reasons, sourceGroupCount: groups.length, socialOnly, lifecycle };

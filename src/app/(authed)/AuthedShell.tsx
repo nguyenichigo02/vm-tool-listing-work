@@ -202,7 +202,7 @@ export default function AuthedShell({
     }
   }
 
-  if (pathname.startsWith("/auto-fulfill") || isAiHubRoute) {
+  if (pathname.startsWith("/auto-fulfill") || isAiHubRoute || isMailboxRoute) {
     return (
       <div
         className="flex h-screen overflow-hidden"

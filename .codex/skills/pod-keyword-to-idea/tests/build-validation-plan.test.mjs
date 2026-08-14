@@ -20,3 +20,33 @@ test('excludes watchlist and retains review candidates separately', () => {
   assert.equal(plan.candidates.some((candidate) => candidate.candidateId === 'ip'), false);
   assert.deepEqual(plan.manualReview, ['review']);
 });
+
+test('prioritizes validate candidates ahead of hold candidates', () => {
+  const plan = buildValidationPlan({
+    candidates: [
+      { ...runClub, candidateId: 'hold-first', nicheDecision: 'hold' },
+      { ...teacherGraduation, candidateId: 'validate-second', nicheDecision: 'validate' },
+      { ...runClub, candidateId: 'quarantine-third', nicheDecision: 'quarantine' },
+    ],
+    targetMarket: US,
+    maxCandidates: 2,
+  });
+  assert.deepEqual(plan.candidates.map((candidate) => candidate.candidateId), ['validate-second', 'hold-first']);
+});
+
+test('uses coverage-first ordering across niche families before taking a second candidate from one family', () => {
+  const plan = buildValidationPlan({
+    candidates: [
+      { ...runClub, candidateId: 'profession-1', nicheDecision: 'validate', nicheDefinition: { family: 'profession-workplace' } },
+      { ...runClub, candidateId: 'profession-2', nicheDecision: 'validate', nicheDefinition: { family: 'profession-workplace' } },
+      { ...runClub, candidateId: 'pet-1', nicheDecision: 'validate', nicheDefinition: { family: 'pet-owner' } },
+      { ...runClub, candidateId: 'hobby-1', nicheDecision: 'validate', nicheDefinition: { family: 'hobby-outdoor' } },
+    ],
+    targetMarket: US,
+    maxCandidates: 3,
+  });
+
+  assert.deepEqual(plan.candidates.map((candidate) => candidate.candidateId), [
+    'profession-1', 'pet-1', 'hobby-1',
+  ]);
+});

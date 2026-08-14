@@ -12,6 +12,10 @@ const SOURCE_GROUPS = new Set([
 const LIFECYCLES = new Set(['flash', 'rising', 'durable', 'seasonal', 'unknown']);
 const IP_DECISIONS = new Set(['clear-for-ideation', 'review', 'watchlist', 'blocked']);
 const US_CONFIDENCE = new Set(['explicit', 'page', 'unknown']);
+const NICHE_FAMILIES = new Set(['profession-workplace', 'hobby-outdoor', 'pet-owner', 'family-relationship', 'regional-local', 'lifestyle-routine', 'recurring-occasion', 'culture-meme-safe', 'unknown']);
+const NICHE_DECISIONS = new Set(['validate', 'hold', 'quarantine']);
+const EVIDENCE_STATUSES = new Set(['observed', 'inferred', 'missing']);
+const NICHE_SCORE_AXES = ['buyerClarity', 'purchaseIntent', 'durability', 'competitionGap', 'designability', 'subnicheDepth', 'ipSafety', 'economicsEvidence'];
 const ROUTE_TYPES = [
   'typography-first', 'badge-emblem', 'original-mascot',
   'visual-metaphor', 'personalization-experimental',
@@ -38,6 +42,14 @@ function targetErrors(value, path = 'targetMarket') {
 }
 function result(errors) { return { ok: errors.length === 0, errors }; }
 
+function validatePreset(value, path, errors) {
+  if (!isObject(value)) { errors.push(`${path} must be an object`); return; }
+  if (value.id !== 'us-broad-niche') errors.push(`${path}.id must be us-broad-niche`);
+  for (const field of ['version', 'label']) if (!nonEmptyString(value[field])) errors.push(`${path}.${field} is required`);
+  if (!stringArray(value.coverageBuckets) || !value.coverageBuckets.length) errors.push(`${path}.coverageBuckets must be a non-empty string array`);
+  addUnknownKeys(value, new Set(['id', 'version', 'label', 'coverageBuckets']), path, errors);
+}
+
 export function sourceGroupForObservation(observation) {
   return typeof observation?.sourceGroup === 'string' && SOURCE_GROUPS.has(observation.sourceGroup)
     ? observation.sourceGroup
@@ -58,9 +70,14 @@ export function validateDiscoveryHeader(value) {
   if (value.endedAt !== null && !iso(value.endedAt)) errors.push('endedAt must be an ISO timestamp or null');
   if (!Number.isInteger(value.cursor) || value.cursor < 0) errors.push('cursor must be a non-negative integer');
   if (!Number.isInteger(value.observationCount) || value.observationCount < 0) errors.push('observationCount must be a non-negative integer');
+  if (value.runType !== undefined && !['full', 'retry-cumulative', 'legacy-retry-partial'].includes(value.runType)) errors.push('runType is unsupported');
+  if (value.rootRunId !== undefined && !nonEmptyString(value.rootRunId)) errors.push('rootRunId must be a non-empty string');
+  if (value.parentRunId !== undefined && value.parentRunId !== null && !nonEmptyString(value.parentRunId)) errors.push('parentRunId must be a non-empty string or null');
+  if (value.inheritedObservationCount !== undefined && (!Number.isInteger(value.inheritedObservationCount) || value.inheritedObservationCount < 0)) errors.push('inheritedObservationCount must be a non-negative integer');
   if (!Array.isArray(value.sourceRuns)) errors.push('sourceRuns must be an array');
   if (!Array.isArray(value.warnings) || !value.warnings.every((warning) => typeof warning === 'string')) errors.push('warnings must be an array of strings');
-  addUnknownKeys(value, new Set(['schemaVersion', 'recordType', 'mode', 'runId', 'discoveryRunId', 'extensionVersion', 'planId', 'status', 'targetMarket', 'startedAt', 'endedAt', 'cursor', 'observationCount', 'sourceRuns', 'warnings']), 'header', errors);
+  if (value.preset !== undefined) validatePreset(value.preset, 'header.preset', errors);
+  addUnknownKeys(value, new Set(['schemaVersion', 'recordType', 'mode', 'runId', 'discoveryRunId', 'extensionVersion', 'planId', 'preset', 'runType', 'rootRunId', 'parentRunId', 'inheritedObservationCount', 'status', 'targetMarket', 'startedAt', 'endedAt', 'cursor', 'observationCount', 'sourceRuns', 'warnings']), 'header', errors);
   if (value.mode !== 'discovery') errors.push('mode must be discovery');
   return result(errors);
 }
@@ -145,6 +162,28 @@ function validateFacetObject(value, path, errors) {
   }
 }
 
+function validateNicheDefinition(value, path, errors) {
+  if (!isObject(value)) { errors.push(`${path} must be an object`); return; }
+  if (!NICHE_FAMILIES.has(value.family)) errors.push(`${path}.family is unsupported`);
+  for (const field of ['buyer', 'wearer', 'identityOrOccasion', 'product', 'creativeAngle']) {
+    if (value[field] !== null && !nonEmptyString(value[field])) errors.push(`${path}.${field} must be a string or null`);
+  }
+  addUnknownKeys(value, new Set(['family', 'buyer', 'wearer', 'identityOrOccasion', 'product', 'creativeAngle']), path, errors);
+}
+
+function validateNicheScorecard(value, path, errors) {
+  if (!isObject(value)) { errors.push(`${path} must be an object`); return; }
+  for (const axis of NICHE_SCORE_AXES) {
+    const entry = value[axis];
+    if (!isObject(entry)) { errors.push(`${path}.${axis} must be an object`); continue; }
+    if (!Number.isInteger(entry.score) || entry.score < 0 || entry.score > 5) errors.push(`${path}.${axis}.score must be an integer from 0 to 5`);
+    if (!EVIDENCE_STATUSES.has(entry.evidenceStatus)) errors.push(`${path}.${axis}.evidenceStatus is unsupported`);
+    if (!stringArray(entry.reasons) || !entry.reasons.length) errors.push(`${path}.${axis}.reasons must be a non-empty string array`);
+    addUnknownKeys(entry, new Set(['score', 'evidenceStatus', 'reasons']), `${path}.${axis}`, errors);
+  }
+  addUnknownKeys(value, new Set(NICHE_SCORE_AXES), path, errors);
+}
+
 export function validateDiscoveryCandidate(value) {
   const errors = [];
   if (!isObject(value)) return result(['candidate must be an object']);
@@ -156,6 +195,10 @@ export function validateDiscoveryCandidate(value) {
   if (!US_CONFIDENCE.has(value.usConfidence)) errors.push('usConfidence is unsupported');
   if (!LIFECYCLES.has(value.lifecycle)) errors.push('lifecycle is unsupported');
   validateFacetObject(value.facets, 'facets', errors);
+  validateNicheDefinition(value.nicheDefinition, 'nicheDefinition', errors);
+  validateNicheScorecard(value.nicheScorecard, 'nicheScorecard', errors);
+  if (!NICHE_DECISIONS.has(value.nicheDecision)) errors.push('nicheDecision is unsupported');
+  if (!stringArray(value.nicheDecisionReasons) || !value.nicheDecisionReasons.length) errors.push('nicheDecisionReasons must be a non-empty string array');
   if (!isObject(value.podTranslation)) errors.push('podTranslation must be an object');
   else {
     for (const field of ['productType', 'buyerUseMoment', 'printability']) if (!nonEmptyString(value.podTranslation[field])) errors.push(`podTranslation.${field} is required`);
@@ -163,7 +206,7 @@ export function validateDiscoveryCandidate(value) {
   if (!IP_DECISIONS.has(value.ipDecision)) errors.push('ipDecision is unsupported');
   if (!stringArray(value.qualificationReasons) || !value.qualificationReasons.length) errors.push('qualificationReasons must be a non-empty string array');
   if (!Array.isArray(value.caveats) || !value.caveats.every((item) => typeof item === 'string')) errors.push('caveats must be an array of strings');
-  addUnknownKeys(value, new Set(['schemaVersion', 'candidateId', 'theme', 'rawPhrases', 'observationIds', 'sourceGroups', 'usConfidence', 'lifecycle', 'lifecycleEvidence', 'facets', 'podTranslation', 'ipDecision', 'ipReasons', 'qualificationReasons', 'caveats', 'filterMatches', 'filterExclusions']), 'candidate', errors);
+  addUnknownKeys(value, new Set(['schemaVersion', 'candidateId', 'theme', 'rawPhrases', 'observationIds', 'sourceGroups', 'usConfidence', 'lifecycle', 'lifecycleEvidence', 'facets', 'nicheDefinition', 'nicheScorecard', 'nicheDecision', 'nicheDecisionReasons', 'podTranslation', 'ipDecision', 'ipReasons', 'qualificationReasons', 'caveats', 'filterMatches', 'filterExclusions']), 'candidate', errors);
   return result(errors);
 }
 

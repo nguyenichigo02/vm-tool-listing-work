@@ -1,0 +1,728 @@
+{
+  "header": {
+    "schemaVersion": "pod-enriched-run/v1",
+    "recordType": "run-header",
+    "mode": "validation",
+    "runId": "validation_1786604911092_70d5ca",
+    "discoveryRunId": "discovery_1786604102011_6ccd1e",
+    "validationPlanId": "validation_04951b9176c8bb5c",
+    "extensionVersion": "0.3.3",
+    "status": "completed",
+    "targetMarket": {
+      "currency": "USD",
+      "geo": "US",
+      "locale": "en-US"
+    },
+    "startedAt": "2026-08-13T07:08:31.094Z",
+    "endedAt": "2026-08-13T07:19:08.774Z",
+    "cursor": 60,
+    "observationCount": 79,
+    "observationIds": [
+      "obs_00f906bb",
+      "obs_03b032d4",
+      "obs_0425cacb",
+      "obs_049b2f69",
+      "obs_0632016f",
+      "obs_09c6deb8",
+      "obs_0b6b271d",
+      "obs_0ecd5ce0",
+      "obs_12379c04",
+      "obs_17144cda",
+      "obs_18b3e8a8",
+      "obs_1b55fd44",
+      "obs_1da354cb",
+      "obs_1ec31e49",
+      "obs_22295397",
+      "obs_22e26e8a",
+      "obs_25a35866",
+      "obs_292e4ae3",
+      "obs_2b1ceba3",
+      "obs_2e0026e0",
+      "obs_37d8c3d8",
+      "obs_386c7696",
+      "obs_390dd5d7",
+      "obs_48f588ae",
+      "obs_4b49ad06",
+      "obs_4ba84b61",
+      "obs_4bda9e8a",
+      "obs_4c93629b",
+      "obs_547b2e69",
+      "obs_55dcd0e2",
+      "obs_57b2f242",
+      "obs_5b437d7e",
+      "obs_5dd02f96",
+      "obs_62f3686d",
+      "obs_6b9d5554",
+      "obs_6d08dda7",
+      "obs_6d5ea1e5",
+      "obs_6e6fb196",
+      "obs_72fedb10",
+      "obs_74610380",
+      "obs_77f278b8",
+      "obs_7ffab764",
+      "obs_85d41575",
+      "obs_85d7f094",
+      "obs_90b66e8d",
+      "obs_96a3881b",
+      "obs_aa1dd771",
+      "obs_ab26286f",
+      "obs_ad440a9c",
+      "obs_ad553f40",
+      "obs_af9320a4",
+      "obs_b12cd56a",
+      "obs_b2d3af90",
+      "obs_b5362230",
+      "obs_b5ef475c",
+      "obs_b73f49f6",
+      "obs_ba494af4",
+      "obs_ba58fda6",
+      "obs_bf74c3d4",
+      "obs_c71db953",
+      "obs_cc3c0ed8",
+      "obs_ced27231",
+      "obs_d4bac7bc",
+      "obs_d7c1000a",
+      "obs_dddfeefa",
+      "obs_debb7b98",
+      "obs_df883da5",
+      "obs_ea69e281",
+      "obs_ed70dfdc",
+      "obs_f0a60fed",
+      "obs_f109f9c2",
+      "obs_f398a3ec",
+      "obs_f3bba81f",
+      "obs_f46e9469",
+      "obs_f819ec86",
+      "obs_fa84ce4b",
+      "obs_fbead5b5",
+      "obs_fcce2533",
+      "obs_fdc3fd3b"
+    ],
+    "candidateIds": [
+      "cand_0a87298b53c6923b",
+      "cand_0bd14ccc32208db1",
+      "cand_116f33efe0487c1d",
+      "cand_14c69a6e79a0701c",
+      "cand_1e09c8f471560058",
+      "cand_66c661218e4d26f7",
+      "cand_81585e788648ba9f",
+      "cand_965eb82d489dca11",
+      "cand_b0c2e15a3178dbfd",
+      "cand_bd9f33f46d9fb9e8",
+      "cand_c0c9f4d325ca0ae4",
+      "cand_c21dadda2d6be506",
+      "cand_db883ad2dcac921a",
+      "cand_e4b419b43a1f16da",
+      "cand_e65e91aa61075908",
+      "cand_f5550d65ec5c8a1b"
+    ],
+    "sourceRuns": [
+      {
+        "completedQueries": 20,
+        "lastCheckpointAt": "2026-08-13T07:18:44.041Z",
+        "observationCount": 0,
+        "source": "etsy-autocomplete",
+        "status": "failed",
+        "warnings": [
+          "NEED_ETSY_TAB"
+        ]
+      },
+      {
+        "completedQueries": 20,
+        "lastCheckpointAt": "2026-08-13T07:19:08.767Z",
+        "observationCount": 12,
+        "source": "etsy-marketplace",
+        "status": "partial",
+        "warnings": [
+          "medianTopReviews:unavailable",
+          "shopConcentration:unavailable",
+          "timeout:tabload",
+          "titleSimilarity:unavailable"
+        ]
+      },
+      {
+        "completedQueries": 20,
+        "lastCheckpointAt": "2026-08-13T07:18:39.972Z",
+        "observationCount": 67,
+        "source": "google-autocomplete",
+        "status": "partial",
+        "warnings": []
+      }
+    ],
+    "warnings": [
+      "NEED_ETSY_TAB",
+      "medianTopReviews:unavailable",
+      "shopConcentration:unavailable",
+      "timeout:tabload",
+      "titleSimilarity:unavailable"
+    ]
+  },
+  "selection": {
+    "selected": 0,
+    "needsReview": 20,
+    "rejected": 0,
+    "unfilled": 20
+  },
+  "candidates": [
+    {
+      "candidateId": "cand_1e09c8f471560058",
+      "theme": "only child humor",
+      "family": "culture-meme-safe",
+      "validationObservations": 11,
+      "sourceGroups": [
+        "community",
+        "marketplace",
+        "search-language"
+      ],
+      "googleAutocomplete": 10,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 3,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_965eb82d489dca11",
+      "theme": "physics center of mass",
+      "family": "unknown",
+      "validationObservations": 11,
+      "sourceGroups": [
+        "community",
+        "marketplace",
+        "search-language"
+      ],
+      "googleAutocomplete": 10,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 3,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_e65e91aa61075908",
+      "theme": "pottery painter",
+      "family": "unknown",
+      "validationObservations": 11,
+      "sourceGroups": [
+        "marketplace",
+        "search-language",
+        "visual-aesthetic"
+      ],
+      "googleAutocomplete": 10,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 3,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_116f33efe0487c1d",
+      "theme": "senior class spirit",
+      "family": "unknown",
+      "validationObservations": 4,
+      "sourceGroups": [
+        "marketplace",
+        "search-language",
+        "visual-aesthetic"
+      ],
+      "googleAutocomplete": 3,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 3,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_bd9f33f46d9fb9e8",
+      "theme": "nail tech back to school",
+      "family": "unknown",
+      "validationObservations": 3,
+      "sourceGroups": [
+        "marketplace",
+        "search-language",
+        "visual-aesthetic"
+      ],
+      "googleAutocomplete": 2,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 3,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_c21dadda2d6be506",
+      "theme": "blues classical music nerd",
+      "family": "unknown",
+      "validationObservations": 1,
+      "sourceGroups": [
+        "marketplace",
+        "social-video"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_66c661218e4d26f7",
+      "theme": "custom style personality",
+      "family": "culture-meme-safe",
+      "validationObservations": 1,
+      "sourceGroups": [
+        "marketplace",
+        "social-video"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_f5550d65ec5c8a1b",
+      "theme": "leaking coffee lid struggle",
+      "family": "lifestyle-routine",
+      "validationObservations": 1,
+      "sourceGroups": [
+        "community",
+        "marketplace"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_e4b419b43a1f16da",
+      "theme": "log fishing humor",
+      "family": "hobby-outdoor",
+      "validationObservations": 1,
+      "sourceGroups": [
+        "community",
+        "marketplace"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_81585e788648ba9f",
+      "theme": "marriage hack humor",
+      "family": "culture-meme-safe",
+      "validationObservations": 1,
+      "sourceGroups": [
+        "community",
+        "marketplace"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_0bd14ccc32208db1",
+      "theme": "nosy neighbor mystery",
+      "family": "unknown",
+      "validationObservations": 1,
+      "sourceGroups": [
+        "community",
+        "marketplace"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_b0c2e15a3178dbfd",
+      "theme": "workaholic programmer recovery",
+      "family": "unknown",
+      "validationObservations": 1,
+      "sourceGroups": [
+        "marketplace",
+        "social-video"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 1,
+      "marketplaceCounts": [
+        {
+          "count": null,
+          "raw": null,
+          "geo": null,
+          "geoConfidence": "unknown"
+        }
+      ],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_0a87298b53c6923b",
+      "theme": "senior picture day",
+      "family": "unknown",
+      "validationObservations": 10,
+      "sourceGroups": [
+        "search-language",
+        "visual-aesthetic"
+      ],
+      "googleAutocomplete": 10,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_db883ad2dcac921a",
+      "theme": "skateboarding magic",
+      "family": "unknown",
+      "validationObservations": 10,
+      "sourceGroups": [
+        "community",
+        "search-language"
+      ],
+      "googleAutocomplete": 10,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_c0c9f4d325ca0ae4",
+      "theme": "coffee order personality",
+      "family": "lifestyle-routine",
+      "validationObservations": 6,
+      "sourceGroups": [
+        "search-language",
+        "visual-aesthetic"
+      ],
+      "googleAutocomplete": 6,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_14c69a6e79a0701c",
+      "theme": "fresh honey beekeeper",
+      "family": "unknown",
+      "validationObservations": 6,
+      "sourceGroups": [
+        "community",
+        "search-language"
+      ],
+      "googleAutocomplete": 6,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 2,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_41586bb2beb7031f",
+      "theme": "hobby collector humor",
+      "family": "culture-meme-safe",
+      "validationObservations": 0,
+      "sourceGroups": [
+        "community"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 1,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_2dcc6f4824cbd5fa",
+      "theme": "meteor shower stargazer",
+      "family": "unknown",
+      "validationObservations": 0,
+      "sourceGroups": [
+        "search-trend"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 1,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_6cf8baed96a34008",
+      "theme": "small business owner spouse",
+      "family": "family-relationship",
+      "validationObservations": 0,
+      "sourceGroups": [
+        "social-video"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "social-only evidence cannot qualify purchase intent",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 1,
+        "socialOnly": true,
+        "lifecycle": "unknown"
+      }
+    },
+    {
+      "candidateId": "cand_8d2e7d4de3ec9897",
+      "theme": "tipping fatigue humor",
+      "family": "culture-meme-safe",
+      "validationObservations": 0,
+      "sourceGroups": [
+        "community"
+      ],
+      "googleAutocomplete": 0,
+      "etsyAutocomplete": 0,
+      "etsyMarketplace": 0,
+      "marketplaceCounts": [],
+      "gate": {
+        "status": "needsReview",
+        "reasons": [
+          "niche decision is hold, not validate",
+          "lifecycle is not comparable"
+        ],
+        "sourceGroupCount": 1,
+        "socialOnly": false,
+        "lifecycle": "unknown"
+      }
+    }
+  ]
+}

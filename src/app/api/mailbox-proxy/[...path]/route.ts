@@ -9,7 +9,7 @@ import { normalizeMailboxConversationListRow } from "@/lib/mailboxes/conversatio
 import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";
 import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply-state";
 import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
-import { createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
+import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
 import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
 import { parseEmailIdentity } from "@/lib/mailboxes/identity";
 import {
@@ -235,7 +235,14 @@ async function resolveGmailConversation(
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: conversationWhere(mailbox.id, token),
-    select: { id: true, gmailThreadId: true, isUnread: true, rtTicketId: true, senderEmail: true },
+     select: {
+       id: true,
+       gmailThreadId: true,
+       isUnread: true,
+       rtTicketId: true,
+       senderEmail: true,
+       lastActivityAt: true,
+     },
   });
   if (!conversation?.gmailThreadId) return errorJson("Conversation not found", 404);
   return { storeId, mailbox, conversation };
@@ -1587,29 +1594,12 @@ async function handleArchiveConversation(
   if (resolved instanceof NextResponse) return resolved;
   const { storeId, mailbox, conversation } = resolved;
 
-  const appPassword = await getDecryptedAppPassword(mailbox.id);
-  await createGmailAdapter({
-    email: mailbox.email,
-    appPassword,
-  }).archiveThread(conversation.gmailThreadId);
-
-  await prisma.$transaction(async (tx) => {
-    const inboxLabels = await tx.gmailLabel.findMany({
-      where: {
-        mailboxId: mailbox.id,
-        type: "INBOX",
-      },
-      select: { id: true },
-    });
-
-    if (inboxLabels.length > 0) {
-      await tx.conversationLabel.deleteMany({
-        where: {
-          conversationId: conversation.id,
-          labelId: { in: inboxLabels.map((label) => label.id) },
-        },
-      });
-    }
+  const operation = await createArchiveOperation({
+    mailboxId: mailbox.id,
+    actorUserId,
+    conversationId: conversation.id,
+    gmailThreadId: conversation.gmailThreadId,
+    lastActivityAt: conversation.lastActivityAt,
   });
 
   await logAudit({
@@ -1622,11 +1612,19 @@ async function handleArchiveConversation(
       mailboxId: mailbox.id,
       storeId,
       gmailThreadId: conversation.gmailThreadId,
+      operationId: operation.id,
       action: "archive",
     },
   });
 
-  return json({ ok: true, action: "archive", conversationId: conversation.id });
+  return json({
+    ok: true,
+    queued: true,
+    state: operation.state,
+    action: "archive",
+    conversationId: conversation.id,
+    operationId: operation.id,
+  }, 202);
 }
 
 async function handleDeleteConversation(

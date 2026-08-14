@@ -19,6 +19,9 @@ function candidate(overrides = {}) {
     observationIds: ['obs_1'], sourceGroups: ['community', 'marketplace'], usConfidence: 'explicit', lifecycle: 'durable',
     facets: { audience: 'run club members', buyer: 'self', wearerOrUser: 'runner', occasion: 'group run', emotion: 'belonging', product: 'graphic tee', personalization: null },
     podTranslation: { productType: 'POD apparel tee', buyerUseMoment: 'wear to group run', printability: 'screen-print friendly' },
+    nicheDefinition: { family: 'hobby-outdoor', buyer: 'self', wearer: 'runner', identityOrOccasion: 'run club identity', product: 'POD apparel tee', creativeAngle: 'belonging' },
+    nicheScorecard: Object.fromEntries(['buyerClarity', 'purchaseIntent', 'durability', 'competitionGap', 'designability', 'subnicheDepth', 'ipSafety', 'economicsEvidence'].map((axis) => [axis, { score: axis === 'economicsEvidence' ? 0 : 3, evidenceStatus: axis === 'economicsEvidence' ? 'missing' : 'inferred', reasons: ['test evidence'] }])),
+    nicheDecision: 'validate', nicheDecisionReasons: ['test qualification'],
     ipDecision: 'clear-for-ideation', ipReasons: [], qualificationReasons: ['two independent source groups', 'clear wearer and use moment'], caveats: [],
     ...overrides,
   };
@@ -34,6 +37,13 @@ test('accepts a complete candidate with US confidence and POD translation', () =
   assert.equal(validateDiscoveryCandidate(candidate()).ok, true);
 });
 
+test('rejects invalid or incomplete niche scorecards', () => {
+  const missingAxis = structuredClone(candidate());
+  delete missingAxis.nicheScorecard.ipSafety;
+  assert.equal(validateDiscoveryCandidate(missingAxis).ok, false);
+  assert.equal(validateDiscoveryCandidate(candidate({ nicheScorecard: { ...candidate().nicheScorecard, buyerClarity: { score: 6, evidenceStatus: 'observed', reasons: ['invalid'] } } })).ok, false);
+});
+
 test('validates discovery header and canonical observation boundaries', () => {
   assert.equal(validateDiscoveryHeader({
     schemaVersion: 'pod-discovery-run/v1', recordType: 'run-header', mode: 'discovery', runId: 'run_1', discoveryRunId: 'run_1', extensionVersion: '0.3.0', planId: 'plan_1', status: 'completed', targetMarket, startedAt: '2026-08-09T00:00:00.000Z', endedAt: null, cursor: 1, observationCount: 1, sourceRuns: [], warnings: [],
@@ -41,6 +51,27 @@ test('validates discovery header and canonical observation boundaries', () => {
   assert.equal(validateDiscoveryObservation({
     schemaVersion: 'pod-observation/v1', observationId: 'obs_1', source: 'reddit', sourceGroup: 'community', sourceType: 'community', keywordRaw: 'run club', keywordNormalized: 'run club', query: null, sourceUrl: 'https://www.reddit.com/r/running/', capturedAt: '2026-08-09T00:00:00.000Z', locale: 'en-US', geo: 'US', geoConfidence: 'page', metrics: {}, rawEvidence: {}, warnings: [], mode: 'discovery',
   }).ok, true);
+});
+
+test('accepts broad niche preset metadata on a discovery header', () => {
+  const result = validateDiscoveryHeader({
+    schemaVersion: 'pod-discovery-run/v1', recordType: 'run-header', mode: 'discovery', runId: 'run_1', discoveryRunId: 'run_1', extensionVersion: '0.3.2', planId: 'plan_1', status: 'completed', targetMarket, startedAt: '2026-08-09T00:00:00.000Z', endedAt: null, cursor: 1, observationCount: 0, sourceRuns: [], warnings: [],
+    preset: { id: 'us-broad-niche', version: '1', label: 'US Broad Niche Discovery', coverageBuckets: ['profession-workplace'] },
+  });
+  assert.equal(result.ok, true);
+});
+
+test('accepts cumulative retry lineage on a discovery header', () => {
+  const result = validateDiscoveryHeader({
+    schemaVersion: 'pod-discovery-run/v1', recordType: 'run-header', mode: 'discovery',
+    runId: 'run_retry_1', discoveryRunId: 'run_retry_1', extensionVersion: '0.3.3',
+    planId: 'plan_retry_1', status: 'completed', targetMarket,
+    startedAt: '2026-08-09T00:01:00.000Z', endedAt: null, cursor: 1,
+    observationCount: 12, sourceRuns: [], warnings: [],
+    runType: 'retry-cumulative', rootRunId: 'run_full_1', parentRunId: 'run_full_1',
+    inheritedObservationCount: 10,
+  });
+  assert.equal(result.ok, true, result.errors.join('; '));
 });
 
 test('requires exactly five approved routes and clear IP for design opportunities', () => {

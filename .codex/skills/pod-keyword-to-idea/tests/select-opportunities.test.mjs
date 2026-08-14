@@ -24,3 +24,10 @@ test('social-only evidence stays review/rejected rather than qualified', () => {
   assert.equal(result.selected.length, 0);
   assert.equal(result.needsReview.length + result.rejected.length, 1);
 });
+
+test('a scored niche still on hold cannot enter the design quota', () => {
+  const result = selectBalancedOpportunities([base({ nicheDecision: 'hold', nicheDecisionReasons: ['buyer evidence is incomplete'] })]);
+  assert.equal(result.selected.length, 0);
+  assert.equal(result.needsReview.length, 1);
+  assert.match(result.needsReview[0].opportunityGate.reasons.join(' '), /niche decision/i);
+});

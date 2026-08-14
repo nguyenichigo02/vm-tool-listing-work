@@ -3,6 +3,17 @@ import sanitizeHtml from "sanitize-html";
 const BLOCK_TAG_PATTERN =
   /<\/?(address|article|aside|blockquote|br|div|dl|dt|dd|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>/gi;
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  apos: "'",
+  gt: ">",
+  lt: "<",
+  nbsp: " ",
+  quot: '"',
+};
+
+const HTML_ENTITY_PATTERN = /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z][a-z0-9]+));/gi;
+
 export function normalizeContentType(contentType: string | null | undefined): string {
   return (contentType ?? "").split(";")[0].trim().toLowerCase();
 }
@@ -14,24 +25,44 @@ export function isHtmlEmail(contentType: string | null | undefined, body: string
   return normalized === "text/html" || /<\/?[a-z][\s\S]*>/i.test(body);
 }
 
+export function decodeHtmlEntities(value: string): string {
+  const decoded = value.replace(
+    HTML_ENTITY_PATTERN,
+    (
+      entity,
+      hexadecimal: string | undefined,
+      decimal: string | undefined,
+      named: string | undefined,
+    ) => {
+      if (named) return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? entity;
+
+      const codePoint = Number.parseInt(hexadecimal ?? decimal ?? "", hexadecimal ? 16 : 10);
+      if (
+        !Number.isInteger(codePoint) ||
+        codePoint <= 0 ||
+        codePoint > 0x10ffff ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
+        return entity;
+      }
+      return String.fromCodePoint(codePoint);
+    },
+  );
+
+  return decoded.replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, "");
+}
+
 export function htmlToReadableText(html: string): string {
   const withoutBoilerplate = html.replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, "");
   const withoutQuote = withoutBoilerplate
     .replace(/<(div|blockquote)\b[^>]*class=["'][^"']*\bgmail_quote\b[^"']*["'][\s\S]*$/i, "")
     .trim();
-  const toText = (value: string) => value
-    .replace(BLOCK_TAG_PATTERN, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\n[ \t]+/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  const toText = (value: string) =>
+    decodeHtmlEntities(value.replace(BLOCK_TAG_PATTERN, "\n").replace(/<[^>]+>/g, ""))
+      .replace(/\n[ \t]+/g, "\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
   return toText(withoutQuote) || toText(withoutBoilerplate);
 }
 

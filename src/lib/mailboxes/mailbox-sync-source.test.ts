@@ -19,7 +19,8 @@ test("mailbox sync reconnects orphan Gmail links to RT conversations", () => {
   assert.match(source, /type:\s*"INBOX"/);
   assert.match(source, /Number\(right\.uid - left\.uid\)/);
   assert.match(source, /committedUid && committedUid > lastCommittedUid/);
-  assert.match(source, /const observedNames = \[\.\.\.new Set\(\["inbox", \.\.\.message\.labels\.map\(normalizeObservedLabel\)\]\)\]/);
+  assert.match(source, /function observedGmailLabelNames\(message: GmailMessageMetadata\)/);
+  assert.match(source, /const observedNames = observedGmailLabelNames\(message\)/);
   assert.match(source, /scanSent/);
   assert.match(source, /\.\.\.scan\.messages, \.\.\.sentScan\.messages/);
   assert.match(source, /function isOutboundGmailMessage/);
@@ -52,6 +53,10 @@ test("mailbox sync reconnects orphan Gmail links to RT conversations", () => {
   assert.match(source, /oldestFirst:\s*true/);
   assert.match(source, /folder === "SENT"/);
   assert.match(source, /backfillNext/);
+  assert.match(source, /acquireImapLock/);
+  assert.match(source, /assertOwned\(\)/);
+  assert.match(source, /imapLease\?\.release\(\)/);
+  assert.match(source, /acquireMailboxImapLock/);
   assert.doesNotMatch(source, /response_metric_skipped/);
   assert.doesNotMatch(source, /limit:\s*null/);
   assert.doesNotMatch(source, /lastCommittedUid:\s*BigInt\(0\),\n\s*\}\);\n\s*if \(/);

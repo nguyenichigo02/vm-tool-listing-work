@@ -28,9 +28,40 @@ function queryFor(candidate, source) {
   return theme;
 }
 
+function coverageFirst(candidates) {
+  const ordered = [];
+  const decisionRank = { validate: 0, hold: 1 };
+  for (const rank of [0, 1]) {
+    const familyQueues = new Map();
+    candidates.forEach((candidate) => {
+      if ((decisionRank[candidate.nicheDecision] ?? 1) !== rank) return;
+      const family = candidate.nicheDefinition?.family || 'unknown';
+      if (!familyQueues.has(family)) familyQueues.set(family, []);
+      familyQueues.get(family).push(candidate);
+    });
+    const families = [...familyQueues.keys()].sort((left, right) => (
+      left === 'unknown' ? 1 : right === 'unknown' ? -1 : 0
+    ));
+    let remaining = true;
+    while (remaining) {
+      remaining = false;
+      for (const family of families) {
+        const candidate = familyQueues.get(family).shift();
+        if (!candidate) continue;
+        ordered.push(candidate);
+        remaining = true;
+      }
+    }
+  }
+  return ordered;
+}
+
 export function buildValidationPlan({ candidates = [], targetMarket = US, maxCandidates = MAX_CANDIDATES, maxQueriesPerCandidate = MAX_QUERIES, discoveryRunId = 'discovery_unknown', createdAt = new Date().toISOString() } = {}) {
   if (targetMarket.geo !== 'US' || targetMarket.locale !== 'en-US' || targetMarket.currency !== 'USD') throw new TypeError('targetMarket must be US/en-US/USD');
-  const selected = (candidates || []).filter((candidate) => !['watchlist', 'blocked'].includes(candidate.ipDecision)).slice(0, Math.max(1, Math.min(MAX_CANDIDATES, maxCandidates)));
+  const eligible = (candidates || [])
+    .filter((candidate) => !['watchlist', 'blocked'].includes(candidate.ipDecision) && candidate.nicheDecision !== 'quarantine')
+  const selected = coverageFirst(eligible)
+    .slice(0, Math.max(1, Math.min(MAX_CANDIDATES, maxCandidates)));
   const manualReview = (candidates || []).filter((candidate) => candidate.ipDecision === 'review');
   const steps = [];
   for (const candidate of selected) {
