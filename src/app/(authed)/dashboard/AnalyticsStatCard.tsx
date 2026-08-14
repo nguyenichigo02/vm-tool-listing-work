@@ -8,6 +8,8 @@ interface Point {
   previous: number | null;
 }
 
+type AnalyticsStatCardMetricKey = AnalyticsMetricKey | "actualCost";
+
 function sparklinePoints(values: Array<number | null>, min: number, max: number): string {
   return values
     .map((value, index) => {
@@ -21,11 +23,12 @@ function sparklinePoints(values: Array<number | null>, min: number, max: number)
 }
 
 function isFavorable(
-  metricKey: AnalyticsMetricKey,
+  metricKey: AnalyticsStatCardMetricKey,
   direction: MetricSummary["direction"],
 ): boolean {
   if (direction === "flat" || direction === "none") return false;
-  const lowerIsBetter = metricKey === "blendedAdSpend" || metricKey === "totalCost";
+  const lowerIsBetter =
+    metricKey === "blendedAdSpend" || metricKey === "totalCost" || metricKey === "actualCost";
   return lowerIsBetter ? direction === "down" : direction === "up";
 }
 
@@ -78,7 +81,7 @@ export default function AnalyticsStatCard({
   showTrend = true,
 }: {
   label: string;
-  metricKey: AnalyticsMetricKey;
+  metricKey: AnalyticsStatCardMetricKey;
   metric: MetricSummary;
   points: Point[];
   comparisonLabel?: string;
@@ -182,9 +185,7 @@ export default function AnalyticsStatCard({
               strokeLinejoin="round"
               strokeWidth="2.5"
             />
-            {points.length === 1 && (
-              <circle cx="48" cy={trend.currentDotY} fill={color} r="3.5" />
-            )}
+            {points.length === 1 && <circle cx="48" cy={trend.currentDotY} fill={color} r="3.5" />}
           </svg>
         )}
       </div>

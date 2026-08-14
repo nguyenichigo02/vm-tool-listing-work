@@ -59,8 +59,16 @@ describe("dashboard analytics components", () => {
 
     expect(markup.indexOf(">Orders<")).toBeLessThan(markup.indexOf(">Designs<"));
     expect(markup).toContain("Expected Cost");
-    expect(markup.indexOf("Total sales by product")).toBeLessThan(markup.indexOf("Loading Shopify sales target"));
-    expect(markup.indexOf("Loading Shopify sales target")).toBeLessThan(markup.indexOf("Distribution by shop"));
+    expect(markup).toContain("Actual Cost");
+    expect(markup.indexOf("Expected Cost")).toBeLessThan(markup.indexOf("Actual Cost"));
+    expect(markup.indexOf("Actual Cost")).toBeLessThan(markup.indexOf("Net Profit"));
+    expect(markup.match(/analytics-stat-card(?=["\s])/g)).toHaveLength(8);
+    expect(markup.indexOf("Total sales by product")).toBeLessThan(
+      markup.indexOf("Loading Shopify sales target"),
+    );
+    expect(markup.indexOf("Loading Shopify sales target")).toBeLessThan(
+      markup.indexOf("Distribution by shop"),
+    );
     expect(markup).not.toContain("Orders by listing");
     expect(markup.indexOf(">Designs<")).toBeLessThan(markup.indexOf(">Active Listings<"));
     expect(markup.indexOf(">Active Listings<")).toBeLessThan(markup.indexOf("Quick start"));
@@ -73,7 +81,7 @@ describe("dashboard analytics components", () => {
     expect(markup).not.toContain('aria-pressed="true">Overview');
     expect(markup).not.toContain("Workspace Overview");
     expect(markup.indexOf("Loading analytics")).toBeLessThan(markup.indexOf("Quick start"));
-    expect(markup.match(/class="card animate-pulse analytics-stat-card"/g)).toHaveLength(7);
+    expect(markup.match(/class="card animate-pulse analytics-stat-card"/g)).toHaveLength(8);
     expect(markup).toContain('href="/stores"');
     expect(markup).toContain('href="/designs"');
     expect(markup).toContain('href="/wizard"');
