@@ -42,7 +42,7 @@ describe("Triple Whale explicit range sync", () => {
         shipping: 1,
         blendedAdSpend: 2,
         cogs: 1,
-        totalCost: 5,
+        totalCost: 2,
       },
     ]);
   });
@@ -85,7 +85,7 @@ describe("Triple Whale explicit range sync", () => {
         shipping: 0,
         blendedAdSpend: 7.02,
         cogs: 0,
-        totalCost: 7.02,
+        totalCost: 0,
       },
     ]);
     findUnique.mockResolvedValueOnce({
@@ -122,15 +122,15 @@ describe("Triple Whale explicit range sync", () => {
       .mockResolvedValueOnce([
         {
           date: "2026-08-10",
-          orderRevenue: 5906.56,
-          netProfit: 0,
-          netMargin: 0,
-          orders: 91,
-          paymentGateways: 0,
-          shipping: 0,
-          blendedAdSpend: 2422.32,
-          cogs: 0,
-          totalCost: 2422.32,
+          orderRevenue: 1710.46,
+          netProfit: 608,
+          netMargin: 608 / 1710.46,
+          orders: 27,
+          paymentGateways: 35.59,
+          shipping: 185.13,
+          blendedAdSpend: 331.19,
+          cogs: 545.77,
+          totalCost: 730.9,
         },
       ])
       .mockResolvedValueOnce([
@@ -144,7 +144,7 @@ describe("Triple Whale explicit range sync", () => {
           shipping: 0,
           blendedAdSpend: 19.08,
           cogs: 0,
-          totalCost: 19.08,
+          totalCost: 0,
         },
       ]);
 
@@ -167,6 +167,18 @@ describe("Triple Whale explicit range sync", () => {
             date: new Date("2026-08-09T00:00:00.000Z"),
           },
         },
+        create: expect.objectContaining({
+          netProfit: 608,
+          cogs: 545.77,
+          shipping: 185.13,
+          totalCost: 730.9,
+        }),
+        update: expect.objectContaining({
+          netProfit: 608,
+          cogs: 545.77,
+          shipping: 185.13,
+          totalCost: 730.9,
+        }),
       }),
     );
     expect(upsert).toHaveBeenNthCalledWith(
@@ -205,7 +217,7 @@ describe("Triple Whale explicit range sync", () => {
         shipping: 0,
         blendedAdSpend: 2422.32,
         cogs: 0,
-        totalCost: 2422.32,
+        totalCost: 0,
       },
     ]);
 

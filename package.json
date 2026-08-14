@@ -25,6 +25,7 @@
     "mailbox:matrix:template": "tsx scripts/verify-rt-gmail-live-matrix.ts template",
     "ai-hub:codex-web:sync": "node scripts/sync-codex-web-fork.mjs",
     "inkhub:backfill-costs": "tsx scripts/backfill-inkhub-order-costs.ts",
+    "triple-whale:repair-financials": "tsx scripts/resync-triple-whale-financials.ts",
     "worker": "npx tsx start-worker.ts"
   },
   "prisma": {

@@ -47,6 +47,11 @@ function chartValue(metric: TWMetric | undefined, index: number, dayCount: numbe
   return index === 0 ? toNumber(metric?.values?.current) : 0;
 }
 
+function aggregateValue(metric: TWMetric | undefined): number | null {
+  const current = metric?.values?.current;
+  return current == null ? null : toNumber(current);
+}
+
 /** Convert TW metrics response into daily records using chart points. */
 function metricsToRecords(
   metrics: TWMetric[],
@@ -62,7 +67,11 @@ function metricsToRecords(
   const days = eachDay(startDate, endDate);
   return days.map((date, index) => {
     const orderRevenue = chartValue(byMetric.totalSales ?? byMetric.sales, index, days.length);
-    const netProfit = chartValue(byMetric.totalNetProfit, index, days.length);
+    const netProfitMetric = byMetric.totalNetProfit;
+    const netProfit =
+      days.length === 1
+        ? (aggregateValue(netProfitMetric) ?? chartValue(netProfitMetric, index, days.length))
+        : chartValue(netProfitMetric, index, days.length);
     const orders = Math.round(
       chartValue(byMetric.totalOrders ?? byMetric.orders, index, days.length),
     );
@@ -78,7 +87,7 @@ function metricsToRecords(
     );
     const blendedAdSpend = chartValue(byMetric.blendedAds ?? byMetric.adsSpend, index, days.length);
     const cogs = chartValue(byMetric.totalProductCosts ?? byMetric.cogs, index, days.length);
-    const totalCost = paymentGateways + shipping + blendedAdSpend + cogs;
+    const totalCost = cogs + shipping;
 
     return {
       date,
@@ -97,13 +106,8 @@ function metricsToRecords(
 
 function normalizeRecord(raw: Record<string, unknown>): TWDailyRecord {
   const get = (camel: string, snake: string) => toNumber(raw[camel] ?? raw[snake]);
-  const totalCost =
-    get("totalCost", "total_cost") ||
-    get("cost", "cost") ||
-    get("blendedAdSpend", "blended_ad_spend") +
-      get("cogs", "cogs") +
-      get("paymentGateways", "payment_gateways") +
-      get("shipping", "shipping");
+  const shipping = get("shipping", "shipping");
+  const cogs = get("cogs", "cogs");
 
   return {
     date: String(raw.date ?? raw.reportDate ?? raw.report_date ?? ""),
@@ -112,10 +116,10 @@ function normalizeRecord(raw: Record<string, unknown>): TWDailyRecord {
     netMargin: get("netMargin", "net_margin"),
     orders: Math.round(get("orders", "orders")),
     paymentGateways: get("paymentGateways", "payment_gateways"),
-    shipping: get("shipping", "shipping"),
+    shipping,
     blendedAdSpend: get("blendedAdSpend", "blended_ad_spend"),
-    cogs: get("cogs", "cogs"),
-    totalCost,
+    cogs,
+    totalCost: cogs + shipping,
   };
 }
 
