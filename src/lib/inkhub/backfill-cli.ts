@@ -84,9 +84,10 @@ function readFlagOption(name: string, inlineValue: string | null, flags: Set<str
 function parseArguments(argv: string[]): { flags: Set<string>; values: Map<string, string> } {
   const flags = new Set<string>();
   const values = new Map<string, string>();
+  const normalizedArgv = argv.filter((argument) => argument !== "--" && argument.trim().length > 0);
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index];
+  for (let index = 0; index < normalizedArgv.length; index += 1) {
+    const argument = normalizedArgv[index];
     if (!argument?.startsWith("--")) {
       throw new Error(`Unknown argument: ${argument ?? ""}`);
     }
@@ -94,7 +95,7 @@ function parseArguments(argv: string[]): { flags: Set<string>; values: Map<strin
     const { name, inlineValue } = splitArgument(argument);
 
     if (VALUE_OPTIONS.has(name)) {
-      index = readValueOption(argv, index, name, inlineValue, values);
+      index = readValueOption(normalizedArgv, index, name, inlineValue, values);
       continue;
     }
 

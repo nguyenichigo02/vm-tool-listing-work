@@ -41,6 +41,31 @@ describe("parseInkhubCostBackfillArgs", () => {
     });
   });
 
+  it("accepts pnpm's separator and whitespace-only arguments from a copied multiline command", () => {
+    expect(
+      parseInkhubCostBackfillArgs([
+        "--",
+        " ",
+        "--tenant-id",
+        "tenant-1",
+        " ",
+        "--from",
+        "2026-08-01T00:00:00+07:00",
+        " ",
+        "--to",
+        "2026-08-13T23:59:59.999+07:00",
+        " ",
+        "--dry-run",
+      ]),
+    ).toEqual({
+      tenantId: "tenant-1",
+      storeId: null,
+      fromDate: "2026-07-31T17:00:00.000Z",
+      toDate: "2026-08-13T16:59:59.999Z",
+      dryRun: true,
+    });
+  });
+
   it("requires exactly one execution mode", () => {
     expect(() =>
       parseInkhubCostBackfillArgs([

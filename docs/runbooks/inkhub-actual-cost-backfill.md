@@ -35,6 +35,12 @@ pnpm run inkhub:backfill-costs -- \
   --dry-run
 ```
 
+The `\` must be the final character on each continued line. If the shell or terminal adds spaces after it, use one line instead:
+
+```bash
+pnpm run inkhub:backfill-costs -- --tenant-id '<TENANT_ID>' --from '2026-08-01T00:00:00+07:00' --to '2026-08-13T23:59:59.999+07:00' --dry-run
+```
+
 The command only reads mapped stores and prints the exact target ranges. It does not enqueue jobs and does not update orders.
 
 To preview one store only, add:
