@@ -1268,6 +1268,54 @@ body {
    RESPONSIVE — Wise Breakpoints
    ============================================================ */
 
+.mailbox-layout {
+  min-width: 0;
+}
+
+.mailbox-conversation-row {
+  transition: background-color 160ms ease;
+}
+
+.mailbox-conversation-row:hover,
+.mailbox-conversation-row:focus-visible {
+  background: #f8fafc !important;
+}
+
+.mailbox-conversation-row[data-selected="true"] {
+  background: #f6fbf4 !important;
+}
+
+.mailbox-conversation-row[data-selected="true"]:hover,
+.mailbox-conversation-row[data-selected="true"]:focus-visible {
+  background: #eef7e9 !important;
+}
+
+@media (max-width: 767px) {
+  .mailbox-page-shell {
+    gap: 12px !important;
+    padding: 16px !important;
+  }
+
+  .mailbox-layout {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    grid-template-rows: auto minmax(0, 1fr) !important;
+    align-content: start;
+    gap: 12px !important;
+    overflow: auto !important;
+  }
+
+  .mailbox-layout > aside {
+    min-height: 0;
+    max-height: 220px;
+  }
+
+  .mailbox-layout > section {
+    min-width: 0;
+    min-height: 420px;
+  }
+}
+
 @media (max-width: 576px) {
   .sidebar {
     width: 100%;

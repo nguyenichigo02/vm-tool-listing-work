@@ -1,6 +1,6 @@
 import { validateDesignOpportunity } from './discovery-contracts.mjs';
 
-const PROTECTED_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|nfl|nba|mlb|nhl|nike|adidas|song lyric|official merch)\b/i;
+const PROTECTED_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|aew(?:\s*dynamite)?|nfl|nba|mlb|nhl|nike|adidas|song lyric|official merch)\b/i;
 
 function normalized(value) { return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim(); }
 function allRouteText(route) { return Object.values(route || {}).filter((value) => typeof value === 'string').join(' '); }

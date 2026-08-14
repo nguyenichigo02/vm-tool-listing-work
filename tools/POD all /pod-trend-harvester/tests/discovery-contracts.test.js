@@ -79,6 +79,16 @@ test('rejects seed-dependent, malformed, non-US, and duplicate-step discovery pl
   ] })).ok, false);
 });
 
+test('validates the broad niche preset contract when present', () => {
+  const preset = {
+    id: 'us-broad-niche', version: '1', label: 'US Broad Niche Discovery',
+    coverageBuckets: ['profession-workplace', 'hobby-outdoor'],
+  };
+  assert.equal(validateDiscoveryPlan(validDiscoveryPlan({ preset })).ok, true);
+  assert.equal(validateDiscoveryPlan(validDiscoveryPlan({ preset: { ...preset, id: 'nurse-only' } })).ok, false);
+  assert.equal(validateDiscoveryPlan(validDiscoveryPlan({ preset: { ...preset, coverageBuckets: [] } })).ok, false);
+});
+
 test('rejects nonexistent UTC calendar dates in discovery and validation plans', () => {
   const nonexistentDate = '2026-02-30T13:00:00.000Z';
 

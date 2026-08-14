@@ -26,7 +26,7 @@ import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { EmailBodyRenderer } from "@/components/mailboxes/EmailBodyRenderer";
 import { ReplyRichTextEditor } from "@/components/mailboxes/ReplyRichTextEditor";
-import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
+import { decodeHtmlEntities, htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
 import { displayMailboxIdentity, parseEmailIdentity } from "@/lib/mailboxes/identity";
 import {
   mergeOptimisticReplies,
@@ -46,6 +46,7 @@ import {
   GMAIL_CONFIRMATION_WARNING,
   type MailboxReplyDeliveryStatus,
 } from "@/lib/mailboxes/reply-status";
+import { formatThreadParticipants } from "@/lib/mailboxes/thread-participants";
 
 interface StoreOption {
   id: string;
@@ -518,7 +519,7 @@ const searchActive = debouncedQuery.trim().length > 0;
     if (pendingConversationActionId) return;
     const conversationInInbox = (conv.labels ?? []).some((label) => label.type === "INBOX" && label.state === "ACTIVE");
     setPendingConversationActionId(actionId);
-    const toastId = toast.loading("Archiving...");
+    const toastId = toast.loading("Queueing archive...");
     try {
       await apiFetch(
         `/api/mailbox-proxy/conversations/${conv.id}/archive?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
@@ -1436,7 +1437,7 @@ const searchActive = debouncedQuery.trim().length > 0;
   );
 
   return (
-    <main style={pageShell}>
+    <main className="mailbox-page-shell" style={pageShell}>
       <header style={topHeader}>
         <div style={headerTopRow}>
           <div style={headerBrand}>
@@ -1536,7 +1537,7 @@ const searchActive = debouncedQuery.trim().length > 0;
         />
       ) : (
         <>
-          <section style={inboxGridStyle}>
+          <section className="mailbox-layout" style={inboxGridStyle}>
             <FilterRail
               selectedMailbox={selectedMailbox}
               inboxUnreadCount={mailboxUnreadCount}
@@ -2373,12 +2374,11 @@ function ConversationList({
         ) : conversations.length === 0 ? (
           <EmptyInline text="No conversations in this view." />
         ) : (
-          conversations.map((conversation, index) => (
+          conversations.map((conversation) => (
             <ConversationRow
               key={conversation.id}
               conversation={conversation}
               selected={conversation.id === selectedId}
-              index={index}
               labels={labels}
               labelsSaving={labelsSaving}
               pendingActionId={pendingActionId}
@@ -2434,7 +2434,6 @@ function ConversationList({
 function ConversationRow({
   conversation,
   selected,
-  index,
   labels,
   labelsSaving,
   pendingActionId,
@@ -2455,7 +2454,6 @@ function ConversationRow({
 }: {
   conversation: Conversation;
   selected: boolean;
-  index: number;
   labels: MailboxLabel[];
   labelsSaving: boolean;
   pendingActionId: string | null;
@@ -2488,6 +2486,15 @@ function ConversationRow({
   const hiddenLabelCount = Math.max(0, displayLabels.length - visibleLabels.length);
   const unread = conversation.unread ?? false;
   const messageCount = conversation.articleCount;
+  const previewText = conversation.latestMessagePreview
+    ? decodeHtmlEntities(conversation.latestMessagePreview).replace(/\s+/g, " ").trim()
+    : "";
+  const participantLabel = formatThreadParticipants({
+    contactName,
+    messageCount,
+    latestAdminReplyAt: conversation.responseMetric?.latestAdminReplyAt ?? conversation.replyState?.repliedAt,
+    updatedAt: conversation.updatedAt,
+  });
   const assignableLabelIds = new Set(
     labels
       .filter((label) => label.type === "USER" && label.mutable && label.state === "ACTIVE")
@@ -2513,7 +2520,7 @@ function ConversationRow({
     ? conversation.responseMetric.responseDurationMs
     : null;
   const responseOverdue = responseAge != null && Number(responseAge) > 24 * 60 * 60 * 1000;
-  const statusLabel = unread ? "New" : conversation.status === "closed" ? "Closed" : null;
+  const statusLabel = conversation.status === "closed" ? "Closed" : null;
   const relativeReplyTime = conversation.replyState
     ? formatRelativeTime(conversation.replyState.repliedAt, new Date(relativeTimeNow))
     : "";
@@ -2560,6 +2567,8 @@ function ConversationRow({
 
   return (
     <div
+      className="mailbox-conversation-row"
+      data-selected={selected ? "true" : "false"}
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -2575,8 +2584,8 @@ function ConversationRow({
       }}
       style={{
         ...conversationRow,
-        background: selected ? "#eef9e9" : unread ? "#fbfff8" : "#fff",
-        borderLeft: selected || unread ? "3px solid #84cc16" : "3px solid transparent",
+        background: selected ? "#f6fbf4" : "#fff",
+        borderLeft: selected ? "3px solid #84cc16" : "3px solid transparent",
         position: "relative",
       }}
     >
@@ -2588,31 +2597,31 @@ function ConversationRow({
         onChange={onToggleBulk}
         style={checkboxStyle}
       />
-      <Avatar label={contactName} index={index} />
       <div style={rowBody}>
         <div style={rowTop}>
           <div style={rowIdentity}>
             {unread ? <span style={unreadDot} /> : null}
             <strong style={{ ...truncate, fontWeight: unread ? 900 : 600, color: unread ? "#101828" : "#344054" }}>
-              {contactName}
+              {participantLabel}
             </strong>
+            {messageCount > 1 ? (
+              <span style={messageCountInline} title={`${messageCount} messages`}>
+                {messageCount}
+              </span>
+            ) : null}
           </div>
         </div>
-        <div style={{ ...rowSubject, fontWeight: unread ? 800 : 500, color: unread ? "#101828" : "#667085" }}>
-          {conversation.subject || "(no subject)"}
-        </div>
-        {conversation.latestMessagePreview ? (
-          <div style={{ ...rowSnippet, fontWeight: unread ? 700 : 500 }}>
-            {conversation.latestMessagePreview}
-          </div>
-        ) : null}
-        <div style={rowMeta}>
-          {messageCount > 1 ? (
-            <span style={messageCountBadge} title={`${messageCount} messages`}>
-              <Mail size={13} />
-              {messageCount}
+        <div style={rowSubjectLine}>
+          <span style={{ ...rowSubject, marginTop: 0, fontWeight: unread ? 800 : 500, color: unread ? "#101828" : "#667085" }}>
+            {conversation.subject || "(no subject)"}
+          </span>
+          {previewText ? (
+            <span style={{ ...rowSnippetInline, fontWeight: unread ? 700 : 500 }}>
+              — {previewText}
             </span>
           ) : null}
+        </div>
+        <div style={rowMeta}>
           {visibleLabels.map((label) => (
             <span key={label.id} style={neutralBadge}>{label.name}</span>
           ))}
@@ -2643,10 +2652,16 @@ function ConversationRow({
               ) : null}
             </span>
           ) : null}
+          {statusLabel ? <span style={neutralBadge}>{statusLabel}</span> : null}
         </div>
       </div>
       <div style={rowSide}>
-        {statusLabel ? <span style={unread ? statusBadgeNew : neutralBadge}>{statusLabel}</span> : null}
+        {responseAge != null ? (
+          <span style={responseOverdue ? responseTimeBadgeDanger : responseTimeBadge}>
+            <Clock3 size={13} />
+            {formatDuration(responseAge)}
+          </span>
+        ) : null}
         {conversation.replyState && !unread ? (
           <span
             style={repliedBadge}
@@ -2660,12 +2675,6 @@ function ConversationRow({
         <span style={{ ...timeText, color: unread ? "#101828" : "#667085", fontWeight: unread ? 800 : 600 }}>
           {formatTime(conversation.updatedAt)}
         </span>
-        {responseAge != null ? (
-          <span style={responseOverdue ? responseTimeBadgeDanger : responseTimeBadge}>
-            <Clock3 size={13} />
-            {formatDuration(responseAge)}
-          </span>
-        ) : null}
       </div>
       {menuOpen && typeof document !== "undefined" ? createPortal((
         <div
@@ -2860,14 +2869,15 @@ function ConversationDetail({
   const [labelMenuOpen, setLabelMenuOpen] = useState(false);
   const [labelQuery, setLabelQuery] = useState("");
   const [composerMode, setComposerMode] = useState<"reply" | "note">("reply");
+  const [composerOpen, setComposerOpen] = useState(false);
   const [internalNoteText, setInternalNoteText] = useState("");
   const [notesOpen, setNotesOpen] = useState(false);
   const [expandedThreadIds, setExpandedThreadIds] = useState<string[]>([]);
-  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     setLabelMenuOpen(false);
     setLabelQuery("");
     setComposerMode("reply");
+    setComposerOpen(false);
     setInternalNoteText("");
     setNotesOpen(false);
     setExpandedThreadIds([]);
@@ -2910,17 +2920,6 @@ function ConversationDetail({
     && label.state === "ACTIVE"
     && label.name.toLocaleLowerCase("en-US").includes(labelQuery.trim().toLocaleLowerCase("en-US")),
   );
-  const replyButtonDisabled = sending || replyPending || !replyContent.text.trim();
-  const replyButtonLabel = sending
-    ? "Queuing…"
-    : replyStatus === "VERIFYING"
-      ? "Verifying…"
-      : replyStatus === "SENDING"
-        ? "Sending…"
-        : replyPending
-          ? "Queued…"
-          : "Reply";
-
   return (
     <section style={detailPanel}>
       <header style={detailHeader}>
@@ -3068,116 +3067,226 @@ function ConversationDetail({
       </div>
 
       {hasLoadedBody ? (
-        <div style={composer}>
-          <div style={composerTabs}>
-            <button
-              type="button"
-              style={composerMode === "reply" ? activeTab : inactiveTab}
-              onClick={() => setComposerMode("reply")}
-            >
-              Reply
-            </button>
-            <button
-              type="button"
-              style={composerMode === "note" ? activeTab : inactiveTab}
-              onClick={() => setComposerMode("note")}
-            >
-              Internal note
-            </button>
-          </div>
-          {composerMode === "reply" ? (
-            <ReplyRichTextEditor
-              value={replyContent}
-              onChange={onReplyContent}
-              disabled={sending || replyPending || uploadingAttachment}
-            />
-          ) : (
-            <textarea
-              value={internalNoteText}
-              onChange={(event) => setInternalNoteText(event.target.value)}
-              placeholder="Write an internal note..."
-              rows={4}
-              style={replyTextarea}
-            />
-          )}
-          {composerAttachments.length > 0 ? (
-            <div style={composerAttachmentList}>
-              {composerAttachments.map((attachment) => (
-                <span key={attachment.id} style={attachmentChip}>
-                  <Paperclip size={13} />
-                  {attachment.filename}
-                  <button
-                    type="button"
-                    style={attachmentRemoveButton}
-                    aria-label={`Remove ${attachment.filename}`}
-                    disabled={replyPending}
-                    onClick={() => onRemoveAttachment(attachment.id)}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          ) : null}
-          {replyPending && replyStatus ? (
-            <div style={replyProgressNotice} role="status" aria-live="polite">
-              <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
-              <strong>{replyStatusLabel(replyStatus)}</strong>
-              <span>You can leave this conversation.</span>
-            </div>
-          ) : null}
-          <div style={composerFooter}>
-            <div style={composerTools}>
-              <input
-                ref={attachmentInputRef}
-                type="file"
-                hidden
-                onChange={(event) => {
-                  const file = event.target.files?.[0] ?? null;
-                  event.target.value = "";
-                  if (file) onUploadAttachment(file);
-                }}
-              />
+        <>
+          {!composerOpen ? (
+            <div style={composerLauncher}>
               <button
                 type="button"
-                style={squareTool}
-                title="Attachments"
-                disabled={replyPending || uploadingAttachment || composerMode !== "reply"}
-                onClick={() => attachmentInputRef.current?.click()}
+                style={composerLaunchButton}
+                aria-expanded={composerOpen}
+                onClick={() => {
+                  setComposerMode("reply");
+                  setComposerOpen(true);
+                }}
               >
-                <Paperclip size={16} />
+                <Reply size={15} aria-hidden="true" />
+                Reply
+              </button>
+              <button
+                type="button"
+                style={composerLaunchButton}
+                aria-expanded={composerOpen && composerMode === "note"}
+                onClick={() => {
+                  setComposerMode("note");
+                  setComposerOpen(true);
+                }}
+              >
+                <StickyNote size={15} aria-hidden="true" />
+                Internal note
               </button>
             </div>
-            <div style={composerActions}>
-              {composerMode === "reply" ? (
-                <button
-                  type="button"
-                  style={{ ...primaryButton, ...(replyButtonDisabled ? primaryButtonDisabled : {}) }}
-                  disabled={replyButtonDisabled}
-                  aria-busy={sending || replyPending}
-                  onClick={onSend}
-                >
-                  {sending || replyPending ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
-                  {replyButtonLabel}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  style={primaryButton}
-                  disabled={!internalNoteText.trim()}
-                  onClick={() => {
-                    onSaveInternalNote(internalNoteText);
-                    setInternalNoteText("");
-                  }}
-                >
-                  Save note
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+          ) : null}
+          {composerOpen ? (
+            <ReplyComposerInline
+              mode={composerMode}
+              replyContent={replyContent}
+              internalNoteText={internalNoteText}
+              sending={sending}
+              replyPending={replyPending}
+              replyStatus={replyStatus}
+              composerAttachments={composerAttachments}
+              uploadingAttachment={uploadingAttachment}
+              onReplyContent={onReplyContent}
+              onInternalNoteText={setInternalNoteText}
+              onSend={onSend}
+              onSaveInternalNote={(text) => {
+                onSaveInternalNote(text);
+                setInternalNoteText("");
+              }}
+              onUploadAttachment={onUploadAttachment}
+              onRemoveAttachment={onRemoveAttachment}
+              onClose={() => setComposerOpen(false)}
+            />
+          ) : null}
+        </>
       ) : null}
     </section>
+  );
+}
+
+function ReplyComposerInline({
+  mode,
+  replyContent,
+  internalNoteText,
+  sending,
+  replyPending,
+  replyStatus,
+  composerAttachments,
+  uploadingAttachment,
+  onReplyContent,
+  onInternalNoteText,
+  onSend,
+  onSaveInternalNote,
+  onUploadAttachment,
+  onRemoveAttachment,
+  onClose,
+}: {
+  mode: "reply" | "note";
+  replyContent: ReplyComposerValue;
+  internalNoteText: string;
+  sending: boolean;
+  replyPending: boolean;
+  replyStatus?: ReplyJobStatus;
+  composerAttachments: ComposerAttachment[];
+  uploadingAttachment: boolean;
+  onReplyContent: (value: ReplyComposerValue) => void;
+  onInternalNoteText: (value: string) => void;
+  onSend: () => void;
+  onSaveInternalNote: (text: string) => void;
+  onUploadAttachment: (file: File) => void;
+  onRemoveAttachment: (attachmentId: string) => void;
+  onClose: () => void;
+}) {
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const replyButtonDisabled = sending || replyPending || !replyContent.text.trim();
+  const replyButtonLabel = sending
+    ? "Queuing…"
+    : replyStatus === "VERIFYING"
+      ? "Verifying…"
+      : replyStatus === "SENDING"
+        ? "Sending…"
+        : replyPending
+          ? "Queued…"
+          : "Reply";
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  return (
+    <div style={composerInline} role="region" aria-label="Reply composer">
+      <header style={composerInlineHeader}>
+        <div style={composerInlineIdentity}>
+          <Reply size={16} aria-hidden="true" />
+          <div style={composerInlineIdentityText}>
+            <strong>{mode === "reply" ? "Reply" : "Internal note"}</strong>
+            <span>{mode === "reply" ? "Replying to this conversation" : "Visible to your team only"}</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          style={composerInlineCloseButton}
+          onClick={onClose}
+          aria-label="Collapse reply composer"
+        >
+          <X size={16} />
+        </button>
+      </header>
+
+      <div style={composerInlineBody}>
+        {mode === "reply" ? (
+          <ReplyRichTextEditor
+            value={replyContent}
+            onChange={onReplyContent}
+            disabled={sending || replyPending || uploadingAttachment}
+          />
+        ) : (
+          <textarea
+            value={internalNoteText}
+            onChange={(event) => onInternalNoteText(event.target.value)}
+            placeholder="Write an internal note..."
+            rows={4}
+            style={replyTextarea}
+          />
+        )}
+        {composerAttachments.length > 0 ? (
+          <div style={composerAttachmentList}>
+            {composerAttachments.map((attachment) => (
+              <span key={attachment.id} style={attachmentChip}>
+                <Paperclip size={13} />
+                {attachment.filename}
+                <button
+                  type="button"
+                  style={attachmentRemoveButton}
+                  aria-label={`Remove ${attachment.filename}`}
+                  disabled={replyPending}
+                  onClick={() => onRemoveAttachment(attachment.id)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {replyPending && replyStatus ? (
+          <div style={replyProgressNotice} role="status" aria-live="polite">
+            <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+            <strong>{replyStatusLabel(replyStatus)}</strong>
+            <span>You can leave this conversation.</span>
+          </div>
+        ) : null}
+        <div style={composerFooter}>
+          <div style={composerTools}>
+            <input
+              ref={attachmentInputRef}
+              type="file"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = "";
+                if (file) onUploadAttachment(file);
+              }}
+            />
+            <button
+              type="button"
+              style={squareTool}
+              title="Attachments"
+              disabled={replyPending || uploadingAttachment || mode !== "reply"}
+              onClick={() => attachmentInputRef.current?.click()}
+            >
+              <Paperclip size={16} />
+            </button>
+          </div>
+          <div style={composerActions}>
+            {mode === "reply" ? (
+              <button
+                type="button"
+                style={{ ...primaryButton, ...(replyButtonDisabled ? primaryButtonDisabled : {}) }}
+                disabled={replyButtonDisabled}
+                aria-busy={sending || replyPending}
+                onClick={onSend}
+              >
+                {sending || replyPending ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
+                {replyButtonLabel}
+              </button>
+            ) : (
+              <button
+                type="button"
+                style={primaryButton}
+                disabled={!internalNoteText.trim()}
+                onClick={() => onSaveInternalNote(internalNoteText)}
+              >
+                Save note
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -3420,11 +3529,13 @@ function Avatar({
   label,
   index = 0,
   large = false,
+  compact = false,
   variant,
 }: {
   label: string;
   index?: number;
   large?: boolean;
+  compact?: boolean;
   variant?: "customer" | "admin" | "mailbox";
 }) {
   const colors = ["#f7d7c4", "#d7f3dc", "#dbeafe", "#fde68a"];
@@ -3437,8 +3548,8 @@ function Avatar({
     <span
       style={{
         ...avatar,
-        width: large ? 46 : 38,
-        height: large ? 46 : 38,
+        width: compact ? 32 : large ? 46 : 38,
+        height: compact ? 32 : large ? 46 : 38,
         background,
       }}
     >
@@ -3509,7 +3620,7 @@ function ageSince(value: string) {
 }
 
 const pageShell: React.CSSProperties = {
-  height: "calc(100vh - 64px)",
+  height: "100%",
   width: "100%",
   minHeight: 0,
   minWidth: 0,
@@ -3792,6 +3903,78 @@ const modalCloseButton: React.CSSProperties = {
   borderRadius: 8,
   background: "#fff",
   color: "#101828",
+  display: "grid",
+  placeItems: "center",
+  cursor: "pointer",
+};
+
+const composerInline: React.CSSProperties = {
+  flex: "0 0 auto",
+  borderTop: "1px solid #d8dee8",
+  background: "#fff",
+  boxShadow: "0 -6px 16px rgba(16, 24, 40, 0.06)",
+};
+
+const composerInlineHeader: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 12,
+  padding: "10px 16px",
+  borderBottom: "1px solid #edf0f2",
+};
+
+const composerInlineIdentity: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  color: "#475467",
+};
+
+const composerInlineIdentityText: React.CSSProperties = {
+  display: "grid",
+  gap: 2,
+};
+
+const composerInlineBody: React.CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  minHeight: 0,
+  padding: "0 12px 10px",
+};
+
+const composerLauncher: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  flex: "0 0 auto",
+  padding: "14px 16px 16px",
+  borderTop: "1px solid #edf0f2",
+  background: "#fff",
+};
+
+const composerLaunchButton: React.CSSProperties = {
+  minHeight: 40,
+  border: "1px solid #aeb7c2",
+  borderRadius: 999,
+  background: "#fff",
+  color: "#344054",
+  padding: "0 16px",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 7,
+  fontSize: 13,
+  fontWeight: 800,
+  cursor: "pointer",
+};
+
+const composerInlineCloseButton: React.CSSProperties = {
+  width: 30,
+  height: 30,
+  border: 0,
+  borderRadius: 999,
+  background: "transparent",
+  color: "#667085",
   display: "grid",
   placeItems: "center",
   cursor: "pointer",
@@ -4356,16 +4539,16 @@ const conversationScroller: React.CSSProperties = {
 
 const conversationRow: React.CSSProperties = {
   width: "100%",
-  minHeight: 84,
+  minHeight: 60,
   border: 0,
   borderBottom: "1px solid #edf0f2",
   display: "grid",
-  gridTemplateColumns: "20px 40px minmax(0, 1fr) minmax(96px, max-content)",
-  gap: 12,
+  gridTemplateColumns: "20px minmax(0, 1fr) minmax(176px, max-content)",
+  gap: 10,
   padding: "12px 14px",
   textAlign: "left",
   cursor: "pointer",
-  alignItems: "start",
+  alignItems: "center",
 };
 
 const rowLabelMenu: React.CSSProperties = {
@@ -4431,6 +4614,10 @@ const avatar: React.CSSProperties = {
 };
 
 const rowBody: React.CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "minmax(170px, 220px) minmax(0, 1fr) minmax(0, max-content)",
+  alignItems: "center",
+  gap: 10,
   minWidth: 0,
   alignSelf: "center",
 };
@@ -4440,6 +4627,9 @@ const rowTop: React.CSSProperties = {
   justifyContent: "space-between",
   alignItems: "center",
   gap: 10,
+  width: "100%",
+  minWidth: 0,
+  overflow: "hidden",
 };
 
 const rowIdentity: React.CSSProperties = {
@@ -4470,38 +4660,52 @@ const timeText: React.CSSProperties = {
 };
 
 const rowSubject: React.CSSProperties = {
-  marginTop: 8,
   color: "#101828",
   fontSize: 14,
   fontWeight: 800,
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
+  minWidth: 0,
 };
 
-const rowSnippet: React.CSSProperties = {
-  marginTop: 5,
+const rowSubjectLine: React.CSSProperties = {
+  display: "flex",
+  alignItems: "baseline",
+  gap: 4,
+  minWidth: 0,
+  flex: "1 1 auto",
+  overflow: "hidden",
+  lineHeight: 1.35,
+};
+
+const rowSnippetInline: React.CSSProperties = {
   color: "#475467",
   fontSize: 12,
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
+  minWidth: 0,
+  flex: "1 1 auto",
 };
 
 const rowMeta: React.CSSProperties = {
   display: "flex",
   gap: 7,
   alignItems: "center",
-  marginTop: 10,
-  flexWrap: "wrap",
+  minWidth: 0,
+  maxWidth: "100%",
+  overflow: "hidden",
+  whiteSpace: "nowrap",
 };
 
 const rowSide: React.CSSProperties = {
-  display: "grid",
-  justifyItems: "end",
-  alignContent: "start",
-  gap: 10,
-  minWidth: 0,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  gap: 5,
+  minWidth: 176,
+  whiteSpace: "nowrap",
 };
 
 const storeBadge: React.CSSProperties = {
@@ -4524,13 +4728,6 @@ const neutralBadge: React.CSSProperties = {
   fontWeight: 800,
 };
 
-const statusBadgeNew: React.CSSProperties = {
-  ...neutralBadge,
-  borderColor: "#ede9fe",
-  background: "#f3e8ff",
-  color: "#6d28d9",
-};
-
 const repliedBadge: React.CSSProperties = {
   ...neutralBadge,
   boxSizing: "border-box",
@@ -4547,18 +4744,14 @@ const repliedBadge: React.CSSProperties = {
   whiteSpace: "nowrap",
 };
 
-const messageCountBadge: React.CSSProperties = {
+const messageCountInline: React.CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
-  gap: 4,
-  minWidth: 26,
-  height: 22,
-  padding: "0 7px",
-  borderRadius: 8,
-  background: "#eef2ff",
-  color: "#3730a3",
+  minWidth: 14,
+  color: "#667085",
+  lineHeight: 1,
   fontSize: 12,
-  fontWeight: 700,
+  fontWeight: 800,
 };
 
 const responseTimeBadge: React.CSSProperties = {
@@ -5084,17 +5277,6 @@ const attachmentChip: React.CSSProperties = {
   background: "#f8fafc",
   fontSize: 12,
   fontWeight: 800,
-};
-
-const composer: React.CSSProperties = {
-  position: "sticky",
-  bottom: 0,
-  zIndex: 2,
-  flex: "0 0 auto",
-  borderTop: "1px solid #d8dee8",
-  background: "#fff",
-  boxShadow: "0 -8px 18px rgba(16, 24, 40, 0.06)",
-  marginTop: "auto",
 };
 
 const composerTabs: React.CSSProperties = {

@@ -40,7 +40,7 @@ function mockClient(overrides: Record<string, unknown> = {}) {
     mailboxRename: vi.fn(),
     mailboxDelete: vi.fn(),
     messageFlagsAdd: vi.fn(),
-    messageFlagsRemove: vi.fn(),
+    messageFlagsRemove: vi.fn().mockResolvedValue(true),
     ...overrides,
   };
 }
@@ -86,6 +86,7 @@ describe("Gmail IMAP adapter", () => {
     expect(result.messages[0]).toMatchObject({
       gmailMessageId: "msg-1",
       gmailThreadId: "thread-1",
+      sourceFolder: "INBOX",
       rfcMessageId: "<one@example.com>",
       subject: "Customer needs help",
       fromEmail: "customer@example.test",
@@ -144,6 +145,7 @@ describe("Gmail IMAP adapter", () => {
     expect(client.getMailboxLock).toHaveBeenCalledWith("[Gmail]/Sent Mail");
     expect(client.search).toHaveBeenCalledWith({ since: new Date("2026-01-01") }, { uid: true });
     expect(result.messages[0]?.labels).toContain("sent");
+    expect(result.messages[0]?.sourceFolder).toBe("SENT");
   });
 
   it("skips Inbox messages with incomplete Gmail metadata instead of failing the sync", async () => {
@@ -513,7 +515,7 @@ describe("Gmail IMAP adapter", () => {
 
     const result = await adapter.lookupByMessageId("<reply@example.com>");
 
-    expect(client.getMailboxLock).toHaveBeenCalledWith("[Gmail]/All Mail");
+    expect(client.getMailboxLock).toHaveBeenCalledWith("[Gmail]/All Mail", { readOnly: true });
     expect(client.search).toHaveBeenCalledWith({ gmailRaw: "rfc822msgid:reply@example.com" }, { uid: true });
     expect(result).toMatchObject({
       gmailMessageId: "msg-1",
@@ -558,38 +560,71 @@ describe("Gmail IMAP adapter", () => {
     expect(client.messageFlagsRemove).toHaveBeenCalledWith([1], ["\\Inbox"], { uid: true, useLabels: true });
   });
 
-  it("archives a known Gmail thread by removing Inbox without changing read state", async () => {
+  it("archives every matching Inbox UID without fetching metadata", async () => {
+    const client = mockClient({ search: vi.fn().mockResolvedValue([1, 2]) });
+    const adapter = createGmailAdapter({ email: "support@example.com", appPassword: "secret" }, () => client as never);
+
+    await expect(adapter.archiveThread("thread-1")).resolves.toEqual({
+      outcome: "ARCHIVED",
+      matched: 2,
+      mutationApplied: true,
+    });
+
+    expect(client.getMailboxLock).toHaveBeenCalledWith("INBOX", { acquireTimeout: 10_000 });
+    expect(client.search).toHaveBeenCalledWith({ threadId: "thread-1" }, { uid: true });
+    expect(client.messageFlagsRemove).toHaveBeenCalledWith([1, 2], ["\\Inbox"], { uid: true, useLabels: true });
+    expect(client.fetchAll).not.toHaveBeenCalled();
+    expect(client.list).not.toHaveBeenCalled();
+    expect(client.messageFlagsAdd).not.toHaveBeenCalledWith(expect.anything(), ["\\Seen"], expect.anything());
+  });
+
+  it("reports an already archived thread after an Inbox miss and All Mail hit", async () => {
     const client = mockClient({
-      fetchAll: vi.fn().mockResolvedValue([
-        {
-          uid: 1,
-          emailId: "msg-1",
-          threadId: "thread-1",
-          internalDate: new Date("2026-06-01"),
-          flags: new Set<string>(["\\Seen"]),
-          labels: new Set(["\\Inbox", "\\Important"]),
-          headers: Buffer.from("Message-ID: <one@example.com>\r\n"),
-        },
-        {
-          uid: 2,
-          emailId: "msg-2",
-          threadId: "thread-1",
-          internalDate: new Date("2026-06-01"),
-          flags: new Set<string>(),
-          labels: new Set(["\\Important"]),
-          headers: Buffer.from("Message-ID: <two@example.com>\r\n"),
-        },
-      ]),
+      search: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([7]),
     });
     const adapter = createGmailAdapter({ email: "support@example.com", appPassword: "secret" }, () => client as never);
 
-    await adapter.archiveThread("thread-1");
+    await expect(adapter.archiveThread("thread-1")).resolves.toEqual({
+      outcome: "ALREADY_ARCHIVED",
+      matched: 0,
+      mutationApplied: false,
+    });
 
-    expect(client.getMailboxLock).toHaveBeenCalledWith("[Gmail]/All Mail");
+    expect(client.getMailboxLock).toHaveBeenNthCalledWith(1, "INBOX", { acquireTimeout: 10_000 });
+    expect(client.getMailboxLock).toHaveBeenNthCalledWith(2, "[Gmail]/All Mail", { acquireTimeout: 10_000, readOnly: true });
+    expect(client.fetchAll).not.toHaveBeenCalled();
+    expect(client.messageFlagsRemove).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing thread after both Inbox and All Mail miss", async () => {
+    const client = mockClient({ search: vi.fn().mockResolvedValue([]) });
+    const adapter = createGmailAdapter({ email: "support@example.com", appPassword: "secret" }, () => client as never);
+
+    await expect(adapter.archiveThread("missing-thread")).resolves.toEqual({
+      outcome: "THREAD_NOT_FOUND",
+      matched: 0,
+      mutationApplied: false,
+    });
+  });
+
+  it("does not report Archive success when Gmail declines the label mutation", async () => {
+    const client = mockClient({
+      search: vi.fn().mockResolvedValue([1]),
+      messageFlagsRemove: vi.fn().mockResolvedValue(false),
+    });
+    const adapter = createGmailAdapter({ email: "support@example.com", appPassword: "secret" }, () => client as never);
+
+    await expect(adapter.archiveThread("thread-1")).rejects.toThrow("gmail_archive_mutation_not_applied");
+  });
+
+  it("checks whether a thread still has an Inbox message without fetching metadata", async () => {
+    const client = mockClient({ search: vi.fn().mockResolvedValue([4]) });
+    const adapter = createGmailAdapter({ email: "support@example.com", appPassword: "secret" }, () => client as never);
+
+    await expect(adapter.threadHasInbox("thread-1")).resolves.toBe(true);
+    expect(client.getMailboxLock).toHaveBeenCalledWith("INBOX", { readOnly: true });
     expect(client.search).toHaveBeenCalledWith({ threadId: "thread-1" }, { uid: true });
-    expect(client.messageFlagsRemove).toHaveBeenCalledWith([1], ["\\Inbox"], { uid: true, useLabels: true });
-    expect(client.messageFlagsRemove).not.toHaveBeenCalledWith([2], ["\\Inbox"], expect.anything());
-    expect(client.messageFlagsAdd).not.toHaveBeenCalledWith(expect.anything(), ["\\Seen"], expect.anything());
+    expect(client.fetchAll).not.toHaveBeenCalled();
   });
 
   it("moves scanned Inbox UIDs to Spam without marking them read", async () => {

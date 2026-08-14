@@ -1,4 +1,4 @@
-const WATCHLIST_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|beyonce|nfl|nba|mlb|nhl|nike|adidas|super bowl|olympics|world cup|trump|biden|maga|democrat|republican)\b/i;
+const WATCHLIST_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|beyonce|aew(?:\s*dynamite)?|nfl|nba|mlb|nhl|nike|adidas|super bowl|olympics|world cup|trump|biden|maga|democrat|republican)\b/i;
 const COPIED_RE = /\b(exact copy|copy this|replicate|same artwork|official merch|use the logo|song lyric|copied slogan)\b/i;
 
 export function decideIpQuarantine(candidate = {}) {

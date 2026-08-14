@@ -263,6 +263,34 @@ function buildDiscoveryBriefs(opportunities = []) {
   ].join('\n')).join('\n') || 'No selected design opportunities.\n'}\n## Next validation\n\nValidate trademarks/copyright, buyer language, garment mockups, and compliant listing performance before treating any idea as commercially proven.\n`;
 }
 
+function tallyBy(items, selector) {
+  const counts = {};
+  for (const item of items || []) {
+    const key = selector(item) || 'unknown';
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return Object.fromEntries(Object.entries(counts).sort(([left], [right]) => left.localeCompare(right)));
+}
+
+function summarizeNicheCoverage(inputManifest, discoveryInbox) {
+  const requiredFamilies = [...new Set(
+    inputManifest?.preset?.coverageBuckets
+      || inputManifest?.discoveryHeaders?.[0]?.preset?.coverageBuckets
+      || [],
+  )];
+  const observedFamilies = [...new Set((discoveryInbox || [])
+    .map((candidate) => candidate.nicheDefinition?.family)
+    .filter((family) => family && family !== 'unknown'))].sort();
+  const observed = new Set(observedFamilies);
+  const missingFamilies = requiredFamilies.filter((family) => !observed.has(family));
+  return {
+    requiredFamilies,
+    observedFamilies,
+    missingFamilies,
+    complete: requiredFamilies.length > 0 && missingFamilies.length === 0,
+  };
+}
+
 export async function writeDiscoveryArtifacts({
   outputRoot,
   runId,
@@ -299,6 +327,9 @@ export async function writeDiscoveryArtifacts({
       needsReview: needsReview.length,
       promptPacks: promptPack.length,
     },
+    nicheDecisions: tallyBy(discoveryInbox, (candidate) => candidate.nicheDecision),
+    nicheFamilies: tallyBy(discoveryInbox, (candidate) => candidate.nicheDefinition?.family),
+    nicheCoverage: summarizeNicheCoverage(inputManifest, discoveryInbox),
     competitorEvidenceAttached: Boolean(competitorReport),
     sourceCoverage: inputManifest.sourceCoverage || inputManifest.discoveryHeaders || {},
     warnings: inputManifest.warnings || [],

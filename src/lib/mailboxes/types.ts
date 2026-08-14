@@ -17,9 +17,27 @@ export interface GmailMessageMetadata {
   toName?: string;
   flags: string[];
   labels: string[];
+  sourceFolder?: "INBOX" | "SENT";
   body?: string;
   contentType?: string;
 }
+
+export type ArchiveResult =
+  | {
+      outcome: "ARCHIVED";
+      matched: number;
+      mutationApplied: true;
+    }
+  | {
+      outcome: "ALREADY_ARCHIVED";
+      matched: 0;
+      mutationApplied: false;
+    }
+  | {
+      outcome: "THREAD_NOT_FOUND";
+      matched: 0;
+      mutationApplied: false;
+    };
 
 export interface GmailLabelDescriptor {
   name: string;

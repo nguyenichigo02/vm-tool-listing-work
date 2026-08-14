@@ -1,0 +1,1 @@
+ALTER TYPE "GmailLabelOperationType" ADD VALUE IF NOT EXISTS 'ARCHIVE';

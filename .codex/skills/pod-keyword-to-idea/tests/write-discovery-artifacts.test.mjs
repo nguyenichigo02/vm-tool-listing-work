@@ -13,9 +13,34 @@ test('writes the reconciled discovery artifact set', async () => {
   assert.deepEqual((await readdir(result.runDir)).sort(), ['design-briefs.md', 'design-opportunities.jsonl', 'discovery-inbox.jsonl', 'ip-watchlist.jsonl', 'prompt-pack.json', 'raw-observations.jsonl', 'rejected-candidates.jsonl', 'run-summary.json']);
   const summary = JSON.parse(await readFile(join(result.runDir, 'run-summary.json'), 'utf8'));
   assert.deepEqual(summary.counts, { rawObservations: 1, discoveryCandidates: 4, selected: 1, ipWatchlist: 1, rejected: 1, needsReview: 1, promptPacks: 1 });
+  assert.deepEqual(summary.nicheDecisions, { unknown: 4 });
+  assert.deepEqual(summary.nicheFamilies, { unknown: 4 });
 });
 
 test('fails closed when terminal candidate buckets overlap or omit a raw candidate', async () => {
   const outputRoot = await mkdtemp(join(tmpdir(), 'pod-discovery-'));
   await assert.rejects(() => writeDiscoveryArtifacts({ outputRoot, runId: 'run_bad', discoveryInbox: [{ candidateId: 'a' }], selected: [{ candidateId: 'a' }], ipWatchlist: [{ candidateId: 'a' }], rejected: [], needsReview: [] }), /reconcile|overlap/);
+});
+
+test('reports broad niche coverage gaps instead of pretending every family was found', async () => {
+  const outputRoot = await mkdtemp(join(tmpdir(), 'pod-discovery-'));
+  const teacher = { candidateId: 'teacher', nicheDefinition: { family: 'profession-workplace' } };
+  const result = await writeDiscoveryArtifacts({
+    outputRoot,
+    runId: 'run_coverage',
+    inputManifest: {
+      preset: {
+        coverageBuckets: ['profession-workplace', 'hobby-outdoor', 'pet-owner'],
+      },
+    },
+    discoveryInbox: [teacher],
+    selected: [],
+    ipWatchlist: [],
+    rejected: [teacher],
+    needsReview: [],
+  });
+
+  assert.deepEqual(result.summary.nicheCoverage.observedFamilies, ['profession-workplace']);
+  assert.deepEqual(result.summary.nicheCoverage.missingFamilies, ['hobby-outdoor', 'pet-owner']);
+  assert.equal(result.summary.nicheCoverage.complete, false);
 });

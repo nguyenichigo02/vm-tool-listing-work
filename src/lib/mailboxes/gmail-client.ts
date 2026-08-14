@@ -1,6 +1,6 @@
 import { ImapFlow } from "imapflow";
 import type { FetchMessageObject, FetchQueryObject, ImapFlowOptions, ListResponse, SearchObject } from "imapflow";
-import type { GmailCredentials, GmailLabelDescriptor, GmailMessageMetadata, GmailScanResult } from "./types";
+import type { ArchiveResult, GmailCredentials, GmailLabelDescriptor, GmailMessageMetadata, GmailScanResult } from "./types";
 
 type GmailImapClient = Pick<
   ImapFlow,
@@ -23,6 +23,7 @@ type GmailImapClient = Pick<
 > & {
   authenticated: ImapFlow["authenticated"];
   usable: ImapFlow["usable"];
+  close?: ImapFlow["close"];
 };
 
 export type GmailImapFactory = (options: ImapFlowOptions) => GmailImapClient;
@@ -53,6 +54,16 @@ const GMAIL_SOCKET_TIMEOUT_MS = 120_000;
 export const GMAIL_OPERATION_TIMEOUT_MS = Number(process.env.GMAIL_OPERATION_TIMEOUT_MS ?? 180_000);
 const GMAIL_FETCH_BATCH_SIZE = Number(process.env.GMAIL_FETCH_BATCH_SIZE ?? 20);
 const GMAIL_SCAN_MESSAGE_LIMIT = Number(process.env.GMAIL_SCAN_MESSAGE_LIMIT ?? 20);
+const MAILBOX_LOCK_ACQUIRE_TIMEOUT_MS = 10_000;
+
+type GmailOperationTiming = {
+  connectMs?: number;
+  lockMs?: number;
+  searchMs?: number;
+  storeMs?: number;
+  operationMs?: number;
+  logoutMs?: number;
+};
 
 function headerSearch(field: string, value: string): SearchObject {
   return { header: [field, value] } as unknown as SearchObject;
@@ -258,7 +269,10 @@ function systemDescriptor(mailbox: Pick<ListResponse, "path" | "specialUse">): G
 export function createGmailAdapter(
   credentials: GmailCredentials,
   createClient: GmailImapFactory = (options) => new ImapFlow(options),
+  adapterOptions: { onConnectionClose?: () => void } = {},
 ) {
+  let activeConnection: GmailImapClient | null = null;
+
   function client(): GmailImapClient {
     return createClient({
       host: "imap.gmail.com",
@@ -272,24 +286,57 @@ export function createGmailAdapter(
     });
   }
 
-  async function withClient<T>(operation: (connection: GmailImapClient) => Promise<T>): Promise<T> {
+  async function withClient<T>(
+    operation: (connection: GmailImapClient) => Promise<T>,
+    options: { operationName?: string; timing?: GmailOperationTiming } = {},
+  ): Promise<T> {
     const connection = client();
+    activeConnection = connection;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     connection.on("error", () => undefined);
+    const connectStartedAt = Date.now();
     try {
       await connection.connect();
+      if (options.timing) options.timing.connectMs = Date.now() - connectStartedAt;
       if (!connection.capabilities.has("X-GM-EXT-1")) throw new Error("gmail_extension_missing");
-      return await Promise.race([
+      const operationStartedAt = Date.now();
+      const result = await Promise.race([
         operation(connection),
         new Promise<never>((_, reject) => {
           timeout = setTimeout(() => reject(new Error("gmail_operation_timeout")), GMAIL_OPERATION_TIMEOUT_MS);
         }),
       ]);
+      if (options.timing) options.timing.operationMs = Date.now() - operationStartedAt;
+      return result;
     } finally {
+      if (activeConnection === connection) activeConnection = null;
       if (timeout) clearTimeout(timeout);
+      const logoutStartedAt = Date.now();
       if (connection.usable || connection.authenticated) {
         try { await connection.logout(); } catch { /* connection may already be closed */ }
       }
+      if (options.timing) {
+        options.timing.logoutMs = Date.now() - logoutStartedAt;
+        if (options.operationName) {
+          console.log(
+            `[Gmail] ${options.operationName}_timing connectMs=${options.timing.connectMs ?? 0} lockMs=${options.timing.lockMs ?? 0} searchMs=${options.timing.searchMs ?? 0} storeMs=${options.timing.storeMs ?? 0} operationMs=${options.timing.operationMs ?? 0} logoutMs=${options.timing.logoutMs}`,
+          );
+        }
+      }
+    }
+  }
+
+  async function closeActiveConnection(): Promise<void> {
+    const connection = activeConnection;
+    activeConnection = null;
+    if (!connection) return;
+    try {
+      if (connection.close) await connection.close();
+      else if (connection.usable || connection.authenticated) await connection.logout();
+    } catch {
+      // The operation is already fenced; the normal withClient cleanup will finish if needed.
+    } finally {
+      adapterOptions.onConnectionClose?.();
     }
   }
 
@@ -393,6 +440,7 @@ export function createGmailAdapter(
   }
 
   return {
+    closeActiveConnection,
     probe: () => withClient(async () => ({ ok: true as const })),
 
     fetchInboxByUids: (uids: bigint[]) => withClient(async (connection) => {
@@ -406,7 +454,8 @@ export function createGmailAdapter(
           lock.release();
         }
       }
-      return fetchLocked(connection, "INBOX", uids.map((uid) => Number(uid)));
+      const result = await fetchLocked(connection, "INBOX", uids.map((uid) => Number(uid)));
+      return { ...result, messages: result.messages.map((message) => ({ ...message, sourceFolder: "INBOX" as const })) };
     }),
 
     scanInbox: (input: { initialSyncAfter: Date; lastCommittedUid: bigint; limit?: number | null; oldestFirst?: boolean }) => withClient(async (connection) => {
@@ -423,7 +472,12 @@ export function createGmailAdapter(
         );
         if (currentUids.length === 0) return { uidValidity, messages: [] };
         const messages = await fetchAllInBatches(connection, currentUids, FETCH_THREAD_MESSAGE);
-        return { uidValidity, messages: compactMetadata(messages, uidValidity).sort((a, b) => Number(a.uid - b.uid)) };
+        return {
+          uidValidity,
+          messages: compactMetadata(messages, uidValidity)
+            .map((message) => ({ ...message, sourceFolder: "INBOX" as const }))
+            .sort((a, b) => Number(a.uid - b.uid)),
+        };
       } finally {
         lock.release();
       }
@@ -449,7 +503,11 @@ export function createGmailAdapter(
         return {
           uidValidity,
           messages: compactMetadata(messages, uidValidity)
-            .map((message) => ({ ...message, labels: [...new Set([...message.labels, "sent"])] }))
+            .map((message) => ({
+              ...message,
+              sourceFolder: "SENT" as const,
+              labels: [...new Set([...message.labels, "sent"])],
+            }))
             .sort((a, b) => Number(a.uid - b.uid)),
         };
       } finally {
@@ -550,21 +608,52 @@ export function createGmailAdapter(
       }
     }),
 
-    archiveThread: (gmailThreadId: string) => withClient(async (connection) => {
+    archiveThread: (gmailThreadId: string): Promise<ArchiveResult> => {
+      const timing: GmailOperationTiming = {};
+      return withClient(async (connection) => {
+        if (!gmailThreadId) throw new Error("gmail_thread_id_required");
+        const lockStartedAt = Date.now();
+        const lock = await connection.getMailboxLock("INBOX", { acquireTimeout: MAILBOX_LOCK_ACQUIRE_TIMEOUT_MS });
+        timing.lockMs = (timing.lockMs ?? 0) + Date.now() - lockStartedAt;
+        try {
+          const searchStartedAt = Date.now();
+          const uids = await connection.search({ threadId: gmailThreadId }, { uid: true });
+          timing.searchMs = (timing.searchMs ?? 0) + Date.now() - searchStartedAt;
+          if (uids && uids.length > 0) {
+            const storeStartedAt = Date.now();
+            const mutationApplied = await connection.messageFlagsRemove(uids, ["\\Inbox"], { uid: true, useLabels: true });
+            timing.storeMs = (timing.storeMs ?? 0) + Date.now() - storeStartedAt;
+            if (!mutationApplied) throw new Error("gmail_archive_mutation_not_applied");
+            return { outcome: "ARCHIVED", matched: uids.length, mutationApplied: true };
+          }
+        } finally {
+          lock.release();
+        }
+        const fallbackLockStartedAt = Date.now();
+        const fallbackLock = await connection.getMailboxLock(DEFAULT_ALL_MAIL, {
+          acquireTimeout: MAILBOX_LOCK_ACQUIRE_TIMEOUT_MS,
+          readOnly: true,
+        });
+        timing.lockMs = (timing.lockMs ?? 0) + Date.now() - fallbackLockStartedAt;
+        try {
+          const fallbackSearchStartedAt = Date.now();
+          const allMailUids = await connection.search({ threadId: gmailThreadId }, { uid: true });
+          timing.searchMs = (timing.searchMs ?? 0) + Date.now() - fallbackSearchStartedAt;
+          return allMailUids && allMailUids.length > 0
+            ? { outcome: "ALREADY_ARCHIVED", matched: 0, mutationApplied: false }
+            : { outcome: "THREAD_NOT_FOUND", matched: 0, mutationApplied: false };
+        } finally {
+          fallbackLock.release();
+        }
+      }, { operationName: "archive", timing });
+    },
+
+    threadHasInbox: (gmailThreadId: string) => withClient(async (connection) => {
       if (!gmailThreadId) throw new Error("gmail_thread_id_required");
-      const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path ?? DEFAULT_ALL_MAIL;
-      const lock = await connection.getMailboxLock(allMail);
+      const lock = await connection.getMailboxLock("INBOX", { readOnly: true });
       try {
         const uids = await connection.search({ threadId: gmailThreadId }, { uid: true });
-        if (!uids || uids.length === 0) return;
-        const fetched = await connection.fetchAll(uids, FETCH_METADATA, { uid: true });
-        const inboxUids = fetched
-          .filter((message) => [...(message.labels ?? [])].some((label) => isInboxLabel(label)))
-          .map((message) => Number(message.uid));
-
-        if (inboxUids.length > 0) {
-          await connection.messageFlagsRemove(inboxUids, ["\\Inbox"], { uid: true, useLabels: true });
-        }
+        return Boolean(uids && uids.length > 0);
       } finally {
         lock.release();
       }

@@ -82,6 +82,35 @@ describe("mailbox UI source", () => {
     expect(source).toContain("rowNotePopover");
   });
 
+  it("uses the compact global shell for Mailboxes", () => {
+    const shell = readFileSync("src/app/(authed)/AuthedShell.tsx", "utf8");
+
+    expect(shell).toContain("if (pathname.startsWith(\"/auto-fulfill\") || isAiHubRoute || isMailboxRoute)");
+    expect(shell).toContain('aria-label="Back to dashboard"');
+  });
+
+  it("expands a Gmail-style inline reply composer instead of opening a modal", () => {
+    expect(source).toContain("const [composerOpen, setComposerOpen] = useState(false)");
+    expect(source).toContain("function ReplyComposerInline(");
+    expect(source).not.toContain("function ReplyComposerModal(");
+    expect(source).toContain("composerOpen ? (");
+    expect(source).toContain('role="region"');
+    expect(source).toContain('aria-label="Reply composer"');
+    expect(source).toContain("setComposerOpen(true)");
+    expect(source).toContain("onClose={() => setComposerOpen(false)}");
+    expect(source).toContain("aria-expanded={composerOpen}");
+    expect(source).toContain("ReplyComposerInline");
+    expect(source).toContain("const composerLauncher");
+  });
+
+  it("defines a one-column mailbox layout for narrow screens", () => {
+    const styles = readFileSync("src/app/globals.css", "utf8");
+
+    expect(source).toContain('className="mailbox-layout"');
+    expect(styles).toContain(".mailbox-layout");
+    expect(styles).toContain("grid-template-columns: 1fr");
+  });
+
   it("does not show the empty conversation reader on first load", () => {
     expect(source).toContain("{!selectedConv ? (");
     expect(source).toContain("{selectedConv ? (");
@@ -111,7 +140,7 @@ describe("mailbox UI source", () => {
     expect(source).toContain("Archive");
     expect(source).toContain("archiveConversation");
     expect(source).toContain("`archive:${conv.id}`");
-    expect(source).toContain('toast.loading("Archiving...")');
+    expect(source).toContain('toast.loading("Queueing archive...")');
     expect(source).toContain('toast.success("Archived", { id: toastId })');
     expect(source).toContain("Report spam");
     expect(source).toContain('window.confirm("Report this email as spam?")');
@@ -164,8 +193,66 @@ describe("mailbox UI source", () => {
   it("shows Gmail thread message counts on conversation rows", () => {
     expect(source).toContain("const messageCount = conversation.articleCount");
     expect(source).toContain("messageCount > 1");
-    expect(source).toContain("<Mail size={13} />");
+    expect(source).toContain("style={messageCountInline}");
     expect(source).toContain("{messageCount}");
+  });
+
+  it("uses a compact Gmail-style row hierarchy", () => {
+    expect(source).toContain("const rowSubjectLine: React.CSSProperties");
+    expect(source).toContain("const rowSnippetInline: React.CSSProperties");
+    expect(source).toContain("const messageCountInline: React.CSSProperties");
+    expect(source).toContain('const statusLabel = conversation.status === "closed" ? "Closed" : null');
+    expect(source).toContain('background: selected ? "#f6fbf4" : "#fff"');
+    expect(source).toContain('minHeight: 52');
+    expect(source).toContain("style={rowSubjectLine}");
+    expect(source).toContain("style={messageCountInline}");
+  });
+
+  it("keeps Gmail thread rows on one horizontal line", () => {
+    expect(source).toContain('const rowBody: React.CSSProperties = {\n  display: "grid"');
+    expect(source).toContain('alignItems: "center"');
+    expect(source).toContain('gridTemplateColumns: "minmax(170px, 220px) minmax(0, 1fr) minmax(0, max-content)"');
+    expect(source).toContain('const rowMeta: React.CSSProperties = {\n  display: "flex"');
+    expect(source).toContain('whiteSpace: "nowrap"');
+    expect(source).toContain('const rowSide: React.CSSProperties = {\n  display: "flex"');
+    expect(source).toContain("style={rowBody}");
+  });
+
+  it("keeps sender, subject, and labels in stable Gmail-style columns", () => {
+    expect(source).toContain('gridTemplateColumns: "20px minmax(0, 1fr) minmax(176px, max-content)"');
+    expect(source).toContain('gridTemplateColumns: "minmax(170px, 220px) minmax(0, 1fr) minmax(0, max-content)"');
+    expect(source).toContain("style={rowTop}");
+    expect(source).toContain("style={rowSubjectLine}");
+    expect(source).toContain("style={rowMeta}");
+  });
+
+  it("hides non-action Gmail star and importance indicators", () => {
+    expect(source).not.toContain("<Star");
+    expect(source).not.toContain("<ChevronRight");
+    expect(source).not.toContain("const gmailIndicator");
+    expect(source).toContain('gridTemplateColumns: "20px minmax(0, 1fr) minmax(176px, max-content)"');
+  });
+
+  it("cleans invisible and encoded characters from inbox previews", () => {
+    expect(source).toContain("decodeHtmlEntities");
+    expect(source).toContain("decodeHtmlEntities(conversation.latestMessagePreview");
+  });
+
+  it("orders Gmail row metadata as labels, response, reply age, then time", () => {
+    expect(source).toContain('import { formatThreadParticipants } from "@/lib/mailboxes/thread-participants";');
+    expect(source).toContain("formatThreadParticipants({");
+    expect(source).toContain('minHeight: 60');
+
+    const rowStart = source.indexOf("function ConversationRow(");
+    const rowEnd = source.indexOf("function ConversationDetail(");
+    const rowSource = source.slice(rowStart, rowEnd);
+    const responseIndex = rowSource.indexOf("{responseAge != null ?");
+    const replyIndex = rowSource.indexOf("{conversation.replyState && !unread ?");
+    const timeIndex = rowSource.indexOf("formatTime(conversation.updatedAt)");
+
+    expect(responseIndex).toBeGreaterThan(-1);
+    expect(replyIndex).toBeGreaterThan(responseIndex);
+    expect(timeIndex).toBeGreaterThan(replyIndex);
   });
 
   it("shows a durable Replied badge while giving New visual precedence", () => {

@@ -21,3 +21,11 @@ test('relevance policy states audit retention, irrelevant exclusion, and IP quar
   assert.match(policy, /irrelevant.*cluster/i);
   assert.match(policy, /IP.*quarantine/i);
 });
+
+test('skill documents broad niche discovery and honest scorecard semantics', async () => {
+  const skill = await readFile(join(skillRoot, 'SKILL.md'), 'utf8');
+  assert.match(skill, /US Broad Niche Discovery/);
+  assert.match(skill, /niche scorecard/i);
+  assert.match(skill, /20.?30 niche candidates/i);
+  assert.match(skill, /missing metrics/i);
+});

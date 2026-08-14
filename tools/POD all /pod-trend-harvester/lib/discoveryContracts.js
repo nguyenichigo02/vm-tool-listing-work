@@ -5,6 +5,7 @@ export const DISCOVERY_SCHEMA_VERSION = 'pod-discovery-plan/v1';
 const VALIDATION_SCHEMA_VERSION = 'pod-validation-plan/v1';
 const US_TARGET_MARKET = Object.freeze({ geo: 'US', locale: 'en-US', currency: 'USD' });
 const CANDIDATE_LIFECYCLES = new Set(['flash', 'rising', 'durable', 'seasonal', 'unknown']);
+const DISCOVERY_PRESET_ID = 'us-broad-niche';
 
 export const SOURCE_GROUPS = Object.freeze({
   'google-trends': 'search-trend',
@@ -58,6 +59,20 @@ function validateTargetMarket(value, errors) {
   }
   for (const [key, expected] of Object.entries(US_TARGET_MARKET)) {
     if (value[key] !== expected) errors.push(`targetMarket.${key} must equal ${expected}`);
+  }
+}
+
+function validateDiscoveryPreset(value, errors) {
+  if (!isPlainObject(value)) {
+    errors.push('preset must be an object');
+    return;
+  }
+  if (value.id !== DISCOVERY_PRESET_ID) errors.push(`preset.id must equal ${DISCOVERY_PRESET_ID}`);
+  requiredString(value.version, 'preset.version', errors);
+  requiredString(value.label, 'preset.label', errors);
+  if (!Array.isArray(value.coverageBuckets) || value.coverageBuckets.length === 0
+    || value.coverageBuckets.some((bucket) => typeof bucket !== 'string' || !bucket.trim())) {
+    errors.push('preset.coverageBuckets must be a non-empty string array');
   }
 }
 
@@ -130,6 +145,7 @@ export function validateDiscoveryPlan(value) {
   }
   requiredString(value.planId, 'planId', errors);
   validateTargetMarket(value.targetMarket, errors);
+  if (value.preset !== undefined) validateDiscoveryPreset(value.preset, errors);
   if (!isIsoTimestamp(value.createdAt)) errors.push('createdAt must be an ISO UTC timestamp');
   if (!isPlainObject(value.filters)) errors.push('filters must be an object');
   validateSteps(value.steps, { validation: false }, errors);

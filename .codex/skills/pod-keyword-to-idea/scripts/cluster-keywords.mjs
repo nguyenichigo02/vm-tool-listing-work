@@ -76,7 +76,7 @@ function flagsFor(keyword, facets) {
   return flags;
 }
 
-const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|nfl|nba|mlb|nhl|nike|adidas)\b/i;
+const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|aew(?:\s*dynamite)?|nfl|nba|mlb|nhl|nike|adidas)\b/i;
 
 export function classifyIpRisk(signal) {
   const text = [signal?.keyword, ...(signal?.aliases || [])].filter(Boolean).join(' ');

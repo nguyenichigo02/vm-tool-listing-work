@@ -10,6 +10,7 @@ import { shouldRefreshConversationCustomer } from "./customer-identity";
 import { htmlToReadableText, isHtmlEmail } from "./email-body-renderer";
 import { GMAIL_RATE_LIMIT_ERROR_CODE, gmailErrorDetails, isGmailRateLimitError } from "./gmail-errors";
 import { createGmailAdapter } from "./gmail-client";
+import { acquireMailboxImapLock, type MailboxImapLease } from "./imap-lock";
 import { parseEmailIdentity } from "./identity";
 import { durationMsBetween, mailboxResponseMetrics } from "./response-metrics";
 import { enqueueGmailLabelOperation, enqueueMailboxBackfill } from "./queue";
@@ -102,6 +103,7 @@ export interface MailboxSyncDeps {
   runGetmail(configPath: string): Promise<void>;
   acquireLease(mailboxId: string, owner: string, expiresAt: Date): Promise<boolean>;
   releaseLease(mailboxId: string, owner: string): Promise<void>;
+  acquireImapLock?(mailboxId: string): Promise<MailboxImapLease | null>;
   markError(mailboxId: string, code: string, degraded: boolean): Promise<void>;
 }
 
@@ -132,6 +134,11 @@ function normalizeObservedLabel(name: string): string {
     .normalize("NFKC")
     .trim()
     .toLocaleLowerCase("en-US");
+}
+
+export function observedGmailLabelNames(message: GmailMessageMetadata): string[] {
+  const sourceLabels = message.sourceFolder === "INBOX" ? ["inbox"] : [];
+  return [...new Set([...sourceLabels, ...message.labels.map(normalizeObservedLabel)])];
 }
 
 function isUnreadInboxMessage(message: GmailMessageMetadata): boolean {
@@ -364,7 +371,22 @@ export async function syncMailbox(
     };
   }
 
+  let imapLease: MailboxImapLease | null = null;
   try {
+    if (deps.acquireImapLock) {
+      imapLease = await deps.acquireImapLock(mailbox.id);
+      if (!imapLease) {
+        console.log(`[MailboxSync] skip mailboxId=${mailbox.id} reason=imap_lock_active`);
+        return {
+          mailboxId: mailbox.id,
+          skipped: true,
+          imported: 0,
+          inherited: 0,
+          lastCommittedUid: mailbox.syncCursor?.lastCommittedUid ?? BigInt(0),
+        };
+      }
+    }
+    const assertImapOwnership = async () => imapLease?.assertOwned();
     if (!mailbox.rtQueueId) {
       console.log(
         `[MailboxSync] auto-provision mailboxId=${mailbox.id} email=${mailbox.email} reason=missing_rt_queue`,
@@ -383,6 +405,7 @@ export async function syncMailbox(
     const appPassword = await deps.getAppPassword(mailbox.id);
     const discoveredLabels = await deps.discoverLabels({ email: mailbox.email, appPassword });
     console.log(`[MailboxSync] labels_discovered mailboxId=${mailbox.id} count=${discoveredLabels.length}`);
+    await assertImapOwnership();
     await deps.persistLabelCatalog(mailbox.id, discoveredLabels);
     await backfillRecentOrphanLinks(mailbox, appPassword);
     let effectiveLastCommittedUid = mailbox.syncCursor?.lastCommittedUid ?? BigInt(0);
@@ -452,6 +475,7 @@ export async function syncMailbox(
         ? { uidValidity: mailbox.syncCursor?.uidValidity ?? null, lastCommittedUid: effectiveLastCommittedUid }
         : null,
     };
+    await assertImapOwnership();
     const indexed = await deps.persist({
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
@@ -461,6 +485,7 @@ export async function syncMailbox(
       `[MailboxSync] persisted mailboxId=${mailbox.id} imported=${indexed.imported} inherited=${indexed.inherited} lastCommittedUid=${indexed.lastCommittedUid}`,
     );
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...indexed });
+    await assertImapOwnership();
     await deps.reconcileInboxState({
       mailbox: mailboxAtEffectiveCursor,
       messages: scan.messages,
@@ -478,12 +503,14 @@ export async function syncMailbox(
     console.log(`[MailboxSync] getmail_start mailboxId=${mailbox.id} config=${basename(configPath)}`);
     await deps.runGetmail(configPath);
     console.log(`[MailboxSync] getmail_done mailboxId=${mailbox.id}`);
+    await assertImapOwnership();
     const reconciled = await deps.persist({
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
       messages: [...scan.messages, ...sentScan.messages],
     });
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...reconciled });
+    await assertImapOwnership();
     await deps.reconcileInboxState({
       mailbox: mailboxAtEffectiveCursor,
       messages: scan.messages,
@@ -516,6 +543,7 @@ export async function syncMailbox(
     }
     throw error;
   } finally {
+    await imapLease?.release().catch(() => undefined);
     if (mailbox) await deps.releaseLease(mailbox.id, leaseOwner).catch(() => undefined);
   }
 }
@@ -545,10 +573,26 @@ export async function backfillMailbox(
     throw new Error("mailbox_backfill_lease_active");
   }
 
+  let imapLease: MailboxImapLease | null = null;
   try {
+    if (deps.acquireImapLock) {
+      imapLease = await deps.acquireImapLock(mailbox.id);
+      if (!imapLease) {
+        console.log(`[MailboxBackfill] skip mailboxId=${mailbox.id} reason=imap_lock_active`);
+        return {
+          mailboxId,
+          skipped: true,
+          imported: 0,
+          inherited: 0,
+          lastCommittedUid: mailbox.syncCursor?.lastCommittedUid ?? BigInt(0),
+        };
+      }
+    }
+    const assertImapOwnership = async () => imapLease?.assertOwned();
     const appPassword = await deps.getAppPassword(mailbox.id);
     if (folder === "INBOX" && cursor === BigInt(0)) {
       const discoveredLabels = await deps.discoverLabels({ email: mailbox.email, appPassword });
+      await assertImapOwnership();
       await deps.persistLabelCatalog(mailbox.id, discoveredLabels);
     }
 
@@ -590,12 +634,14 @@ export async function backfillMailbox(
         ? { uidValidity: mailbox.syncCursor?.uidValidity ?? null, lastCommittedUid: cursor }
         : null,
     };
+    await assertImapOwnership();
     const persisted = await deps.persist({
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
       messages: scan.messages,
     });
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...persisted });
+    await assertImapOwnership();
     if (folder === "INBOX") {
       await deps.reconcileInboxState({ mailbox: mailboxAtEffectiveCursor, messages: scan.messages });
     }
@@ -618,6 +664,7 @@ export async function backfillMailbox(
     await deps.markError(mailboxId, code, isPermanentSyncError(code));
     throw error;
   } finally {
+    await imapLease?.release().catch(() => undefined);
     await deps.releaseLease(mailbox.id, leaseOwner).catch(() => undefined);
   }
 }
@@ -642,9 +689,28 @@ function isPermanentSyncError(code: string): boolean {
   ].includes(code);
 }
 
+const activeMailboxGmailAdapters = new Map<string, ReturnType<typeof createGmailAdapter>>();
+const mailboxIdByEmail = new Map<string, string>();
+
+async function withRegisteredGmailAdapter<T>(
+  mailboxId: string,
+  credentials: { email: string; appPassword: string },
+  operation: (adapter: ReturnType<typeof createGmailAdapter>) => Promise<T>,
+): Promise<T> {
+  const adapter = createGmailAdapter(credentials);
+  activeMailboxGmailAdapters.set(mailboxId, adapter);
+  try {
+    return await operation(adapter);
+  } finally {
+    if (activeMailboxGmailAdapters.get(mailboxId) === adapter) {
+      activeMailboxGmailAdapters.delete(mailboxId);
+    }
+  }
+}
+
 export const prismaMailboxSyncDeps: MailboxSyncDeps = {
-  findMailbox: (mailboxId) =>
-    prisma.mailbox.findUnique({
+  findMailbox: async (mailboxId) => {
+    const mailbox = await prisma.mailbox.findUnique({
       where: { id: mailboxId },
       select: {
         id: true,
@@ -656,7 +722,10 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
         isActive: true,
         syncCursor: { select: { lastCommittedUid: true, uidValidity: true } },
       },
-    }),
+    });
+    if (mailbox) mailboxIdByEmail.set(mailbox.email.trim().toLowerCase(), mailbox.id);
+    return mailbox;
+  },
 
   getAppPassword: getDecryptedAppPassword,
   provisionMailbox: (mailboxId) => provisionMailbox(mailboxId),
@@ -664,14 +733,39 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
   recordCustomerMessage: mailboxResponseMetrics.recordCustomerMessage,
   recordAdminReply: mailboxResponseMetrics.recordAdminReply,
 
+  acquireImapLock: async (mailboxId) => {
+    try {
+      return await acquireMailboxImapLock(mailboxId, {
+        onLost: () => { void activeMailboxGmailAdapters.get(mailboxId)?.closeActiveConnection(); },
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message === "gmail_imap_lock_busy") {
+        return null;
+      }
+      throw error;
+    }
+  },
+
   scanInbox: ({ email, appPassword, initialSyncAfter, lastCommittedUid, limit, oldestFirst }) =>
-    createGmailAdapter({ email, appPassword }).scanInbox({ initialSyncAfter, lastCommittedUid, limit, oldestFirst }),
+    withRegisteredGmailAdapter(
+      mailboxIdByEmail.get(email.trim().toLowerCase()) ?? email.trim().toLowerCase(),
+      { email, appPassword },
+      (adapter) => adapter.scanInbox({ initialSyncAfter, lastCommittedUid, limit, oldestFirst }),
+    ),
 
   scanSent: ({ email, appPassword, initialSyncAfter, lastCommittedUid, limit, oldestFirst }) =>
-    createGmailAdapter({ email, appPassword }).scanSent({ initialSyncAfter, lastCommittedUid, limit, oldestFirst }),
+    withRegisteredGmailAdapter(
+      mailboxIdByEmail.get(email.trim().toLowerCase()) ?? email.trim().toLowerCase(),
+      { email, appPassword },
+      (adapter) => adapter.scanSent({ initialSyncAfter, lastCommittedUid, limit, oldestFirst }),
+    ),
 
   discoverLabels: ({ email, appPassword }) =>
-    createGmailAdapter({ email, appPassword }).listVisibleLabels(),
+    withRegisteredGmailAdapter(
+      mailboxIdByEmail.get(email.trim().toLowerCase()) ?? email.trim().toLowerCase(),
+      { email, appPassword },
+      (adapter) => adapter.listVisibleLabels(),
+    ),
 
   loadSkippedSenders: async (mailboxId) => {
     const rows = await prisma.mailboxSkippedSender.findMany({
@@ -682,7 +776,11 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
   },
 
   moveInboxMessagesToSpam: ({ email, appPassword, uids }) =>
-    createGmailAdapter({ email, appPassword }).moveInboxMessagesToSpam(uids),
+    withRegisteredGmailAdapter(
+      mailboxIdByEmail.get(email.trim().toLowerCase()) ?? email.trim().toLowerCase(),
+      { email, appPassword },
+      (adapter) => adapter.moveInboxMessagesToSpam(uids),
+    ),
 
   persistLabelCatalog: async (mailboxId, labels) => {
     const inFlight = await prisma.gmailLabelOperation.findMany({
@@ -1097,7 +1195,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
                 ...(latestMessagePreview && isLatestMessage ? { latestMessagePreview } : {}),
               },
             });
-            const observedNames = [...new Set(["inbox", ...message.labels.map(normalizeObservedLabel)])];
+            const observedNames = observedGmailLabelNames(message);
             const observedLabels = await tx.gmailLabel.findMany({
               where: {
                 mailboxId: mailbox.id,

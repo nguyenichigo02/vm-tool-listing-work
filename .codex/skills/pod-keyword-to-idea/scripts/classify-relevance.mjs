@@ -6,7 +6,7 @@ const STYLE_RE = /\b(funny|humou?r|sarcastic|retro|vintage|minimal(?:ist)?|cute|
 const AUDIENCE_RE = /\b(nurs(?:e|es|ing)|teacher|mom|mama|dad|papa|dog mom|cat mom|mechanic|welder|farmer|veteran|grandma|grandpa)\b/i;
 const SERVICE_RE = /\b(salary|jobs?|careers?|hiring|vacanc(?:y|ies)|login|portal|hotline|phone number|near me|school|college|degree|course|program|admission|license renewal)\b/i;
 const UNRELATED_RE = /\b(nursery|game download|episode|watch online|wiki|walkthrough)\b/i;
-const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|nfl|nba|mlb|nhl|nike|adidas)\b/i;
+const NAMED_IP_RE = /\b(disney|marvel|pokemon|star wars|barbie|harry potter|taylor swift|aew(?:\s*dynamite)?|nfl|nba|mlb|nhl|nike|adidas)\b/i;
 
 function hasMarketplaceEvidence(signal) {
   if ((signal.sourceSummary?.sources || []).some((source) => /etsy-marketplace|marketplace-purchase/i.test(source))) return true;
