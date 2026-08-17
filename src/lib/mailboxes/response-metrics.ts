@@ -37,6 +37,7 @@ export interface ResponseMetricShape {
   state?: ResponseCycleState;
   currentCycleId?: string | null;
   startDeferred?: boolean;
+  isCurrent?: boolean;
   conversation?: {
     rtTicketId: number | null;
     subject: string | null;
@@ -210,16 +211,22 @@ export function buildResponseSummary(
     current.totalDurationMs += Number(row.responseDurationMs ?? BigInt(0));
     actorMap.set(actorUserId, current);
   }
-  const overdueCount = rows.filter((row) => classifyResponseMetric(row, now).overdue).length;
+  const pendingRows = rows.filter(
+    (row) => row.latestAdminReplyAt === null && row.isCurrent !== false,
+  );
+  const overdueCount =
+    rows.filter(
+      (row) => row.latestAdminReplyAt !== null && classifyResponseMetric(row, now).overdue,
+    ).length + pendingRows.filter((row) => classifyResponseMetric(row, now).overdue).length;
   return {
     reportMonth,
     totalCycles: rows.length,
     completedCycles: replied.length,
-    pendingConversations: rows.length - replied.length,
+    pendingConversations: pendingRows.length,
     overdueCycles: overdueCount,
     totalConversations: rows.length,
     repliedConversations: replied.length,
-    unrepliedConversations: rows.length - replied.length,
+    unrepliedConversations: pendingRows.length,
     overdueConversations: overdueCount,
     averageResponseDurationMs: completedDurations.length
       ? Math.round(
@@ -228,8 +235,7 @@ export function buildResponseSummary(
       : null,
     maxResponseDurationMs: completedDurations.length ? Math.max(...completedDurations) : null,
     oldestPendingAgeMs:
-      rows
-        .filter((row) => row.latestAdminReplyAt === null)
+      pendingRows
         .map((row) => Number(elapsedResponseMs(row.responseStartedAt, now)))
         .sort((left, right) => right - left)[0] ?? null,
     actorBreakdown: [...actorMap.values()].map((actor) => ({
@@ -723,6 +729,7 @@ function toMetricShape(row: {
     subject: string | null;
     senderName: string | null;
     senderEmail: string | null;
+    responseMetric?: { currentCycleId: string | null } | null;
   } | null;
 }): ResponseMetricShape {
   return {
@@ -735,6 +742,9 @@ function toMetricShape(row: {
     state: row.state,
     currentCycleId: row.id,
     startDeferred: row.responseStartedAt.getTime() > row.customerMessageAt.getTime(),
+    isCurrent: row.conversation?.responseMetric
+      ? row.conversation.responseMetric.currentCycleId === row.id
+      : undefined,
     conversation: row.conversation ?? null,
   };
 }
@@ -853,7 +863,13 @@ export function createPrismaResponseCycleRepository(
         },
         include: {
           conversation: {
-            select: { rtTicketId: true, subject: true, senderName: true, senderEmail: true },
+            select: {
+              rtTicketId: true,
+              subject: true,
+              senderName: true,
+              senderEmail: true,
+              responseMetric: { select: { currentCycleId: true } },
+            },
           },
         },
         orderBy: [{ customerMessageAt: "asc" }, { createdAt: "asc" }],
