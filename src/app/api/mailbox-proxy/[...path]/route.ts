@@ -12,6 +12,7 @@ import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply
 import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
 import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
 import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
+import { isAutomatedInboundMessage } from "@/lib/mailboxes/customer-identity";
 import { parseEmailIdentity } from "@/lib/mailboxes/identity";
 import {
   enqueueMailboxReply,
@@ -195,7 +196,7 @@ async function repairResponseMetricFromGmailThread(input: {
   mailboxId: string;
   mailboxEmail: string;
   conversationId: string;
-  messages: Array<Pick<GmailMessageMetadata, "gmailMessageId" | "internalDate" | "fromEmail"> & {
+  messages: Array<Pick<GmailMessageMetadata, "gmailMessageId" | "internalDate" | "fromEmail" | "subject"> & {
     direction?: "INBOUND" | "OUTBOUND";
     sourceLinkId?: string | null;
   }>;
@@ -226,7 +227,13 @@ async function repairResponseMetricFromGmailThread(input: {
       });
       continue;
     }
-    if (message.fromEmail?.trim().toLowerCase() === mailboxEmail) continue;
+    if (
+      message.fromEmail?.trim().toLowerCase() === mailboxEmail
+      || isAutomatedInboundMessage({
+        messageFromEmail: message.fromEmail,
+        messageSubject: message.subject,
+      })
+    ) continue;
     responseStartedAt = message.internalDate;
     await mailboxResponseMetrics.recordCustomerMessage({
       tenantId: input.tenantId,

@@ -6,7 +6,10 @@ import { prisma } from "@/lib/db";
 import { findMailgateIdentity, getTicket, setTicketGmailLabels } from "@/lib/rt/client";
 import { provisionMailbox } from "@/lib/rt/provisioning";
 import { getDecryptedAppPassword } from "./credentials";
-import { shouldRefreshConversationCustomer } from "./customer-identity";
+import {
+  isAutomatedInboundMessage,
+  shouldRefreshConversationCustomer,
+} from "./customer-identity";
 import { htmlToReadableText, isHtmlEmail } from "./email-body-renderer";
 import { GMAIL_RATE_LIMIT_ERROR_CODE, gmailErrorDetails, isGmailRateLimitError } from "./gmail-errors";
 import { createGmailAdapter } from "./gmail-client";
@@ -1079,6 +1082,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
             const useMessageCustomerIdentity = shouldRefreshConversationCustomer({
               mailboxEmail: mailbox.email,
               messageFromEmail: message.fromEmail,
+              messageSubject: message.subject,
               messageIsOutbound,
               messageAt: message.internalDate,
               lastCustomerMessageAt: null,
@@ -1194,6 +1198,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
             const refreshCustomerIdentity = shouldRefreshConversationCustomer({
               mailboxEmail: mailbox.email,
               messageFromEmail: message.fromEmail,
+              messageSubject: message.subject,
               messageIsOutbound,
               messageAt: message.internalDate,
               lastCustomerMessageAt: currentConversation?.lastCustomerMessageAt,
@@ -1205,7 +1210,14 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
                 actorUserId: null,
                 repliedAt: message.internalDate,
               });
-            } else if (senderEmail && senderEmail !== mailboxEmail) {
+            } else if (
+              senderEmail
+              && senderEmail !== mailboxEmail
+              && !isAutomatedInboundMessage({
+                messageFromEmail: message.fromEmail,
+                messageSubject: message.subject,
+              })
+            ) {
               responseMetricInputs.push({
                 tenantId: mailbox.tenantId,
                 storeId: mailbox.storeId,

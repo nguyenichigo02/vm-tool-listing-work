@@ -63,3 +63,10 @@ test("mailbox sync reconnects orphan Gmail links to RT conversations", () => {
   assert.doesNotMatch(source, /limit:\s*null/);
   assert.doesNotMatch(source, /lastCommittedUid:\s*BigInt\(0\),\n\s*\}\);\n\s*if \(/);
 });
+
+test("mailbox sync excludes automated inbound messages from response metrics", () => {
+  const source = readFileSync("src/lib/mailboxes/sync.ts", "utf8");
+
+  assert.match(source, /isAutomatedInboundMessage/);
+  assert.match(source, /messageSubject:\s*message\.subject/);
+});
