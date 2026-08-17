@@ -1,9 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { formatInTimeZone } from "date-fns-tz";
 import { prisma } from "@/lib/db";
-import { getDecryptedAppPassword } from "@/lib/mailboxes/credentials";
-import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
-import type { GmailMessageMetadata } from "@/lib/mailboxes/types";
 import {
   effectiveResponseStartAt,
   elapsedResponseMs,
@@ -124,12 +121,31 @@ export interface ResponseCycleRepository {
     written: number;
     skipped: number;
     replied: number;
+    created?: number;
+    completed?: number;
+    pending?: number;
+    failures?: number;
     nextCursorId?: string | null;
     done?: boolean;
   }>;
 }
 
 export type ResponseMetricRepository = ResponseCycleRepository;
+
+export interface ResponseRebuildEvent {
+  tenantId: string;
+  storeId: string;
+  mailboxId: string;
+  conversationId: string;
+  sourceId: string;
+  direction: "INBOUND" | "OUTBOUND";
+  messageAt: Date;
+}
+
+export type ResponseMetricService = Pick<
+  ReturnType<typeof createResponseMetricService>,
+  "recordCustomerMessage" | "recordAdminReply"
+>;
 
 async function inResponseTransaction<T>(
   repository: ResponseCycleRepository,
@@ -361,6 +377,128 @@ export function createResponseMetricService(repository: ResponseCycleRepository)
   };
 }
 
+export async function replayResponseCycleEvents(
+  service: ResponseMetricService,
+  events: ResponseRebuildEvent[],
+) {
+  let created = 0;
+  let reset = 0;
+  let completed = 0;
+  let skipped = 0;
+  for (const event of events) {
+    const result =
+      event.direction === "INBOUND"
+        ? await service.recordCustomerMessage({
+            tenantId: event.tenantId,
+            storeId: event.storeId,
+            mailboxId: event.mailboxId,
+            conversationId: event.conversationId,
+            customerMessageLinkId: event.sourceId,
+            messageAt: event.messageAt,
+          })
+        : await service.recordAdminReply({
+            conversationId: event.conversationId,
+            adminReplyMessageLinkId: event.sourceId,
+            actorUserId: null,
+            repliedAt: event.messageAt,
+          });
+    if (result.action === "CREATED") created += 1;
+    else if (result.action === "RESET") reset += 1;
+    else if (result.action === "COMPLETED") completed += 1;
+    else skipped += 1;
+  }
+  return { created, reset, completed, skipped };
+}
+
+function createInMemoryResponseCycleRepository(
+  initialCycles: ResponseCycleShape[] = [],
+): ResponseCycleRepository {
+  const cycles = initialCycles.map((cycle) => ({ ...cycle }));
+  const snapshots = new Map<string, CurrentResponseSnapshot>();
+  let sequence = cycles.length;
+  const currentCycle = (conversationId: string) =>
+    cycles
+      .filter((cycle) => cycle.conversationId === conversationId)
+      .sort(
+        (left, right) =>
+          right.customerMessageAt.getTime() - left.customerMessageAt.getTime() ||
+          right.id.localeCompare(left.id),
+      )[0] ?? null;
+
+  return {
+    async findCurrentCycle(conversationId) {
+      return currentCycle(conversationId);
+    },
+    async findCycleByCustomerMessageLinkId(customerMessageLinkId) {
+      return cycles.find((cycle) => cycle.customerMessageLinkId === customerMessageLinkId) ?? null;
+    },
+    async findCycleByAdminReplyMessageLinkId(adminReplyMessageLinkId) {
+      return (
+        cycles.find((cycle) => cycle.adminReplyMessageLinkId === adminReplyMessageLinkId) ?? null
+      );
+    },
+    async createPendingCycle(input) {
+      const cycle: ResponseCycleShape = {
+        id: `rebuild-cycle-${++sequence}`,
+        tenantId: input.tenantId,
+        storeId: input.storeId,
+        mailboxId: input.mailboxId,
+        conversationId: input.conversationId,
+        state: "PENDING",
+        customerMessageLinkId: input.customerMessageLinkId ?? null,
+        customerMessageAt: input.customerMessageAt,
+        responseStartedAt: input.responseStartedAt,
+        adminReplyMessageLinkId: null,
+        adminReplyAt: null,
+        adminReplyActorUserId: null,
+        responseDurationMs: null,
+      };
+      cycles.push(cycle);
+      return cycle;
+    },
+    async resetPendingCycle(input) {
+      const cycle = cycles.find((candidate) => candidate.id === input.cycleId);
+      if (!cycle) throw new Error("response_cycle_missing");
+      Object.assign(cycle, {
+        customerMessageLinkId: input.customerMessageLinkId ?? null,
+        customerMessageAt: input.customerMessageAt,
+        responseStartedAt: input.responseStartedAt,
+      });
+      return cycle;
+    },
+    async completePendingCycle(input) {
+      const cycle = cycles.find((candidate) => candidate.id === input.cycleId);
+      if (!cycle || cycle.state !== "PENDING") return null;
+      Object.assign(cycle, {
+        state: "COMPLETED" as const,
+        adminReplyMessageLinkId: input.adminReplyMessageLinkId ?? null,
+        adminReplyAt: input.repliedAt,
+        adminReplyActorUserId: input.actorUserId,
+        responseDurationMs: input.responseDurationMs,
+      });
+      return cycle;
+    },
+    async enrichCompletedCycle(input) {
+      const cycle = cycles.find((candidate) => candidate.id === input.cycleId);
+      if (!cycle || cycle.state !== "COMPLETED") return null;
+      cycle.adminReplyActorUserId = input.actorUserId;
+      return cycle;
+    },
+    async saveCurrentSnapshot(snapshot) {
+      snapshots.set(snapshot.conversationId, snapshot);
+    },
+    async listForSummary() {
+      return [...snapshots.values()];
+    },
+    async listOverdue() {
+      return [...snapshots.values()];
+    },
+    async rebuild() {
+      return { examined: 0, written: 0, skipped: 0, replied: 0, nextCursorId: null, done: true };
+    },
+  };
+}
+
 interface RebuildMailboxResponseMetricsInput {
   tenantId?: string;
   mailboxId?: string;
@@ -387,6 +525,7 @@ export async function rebuildMailboxResponseMetricsBatch(input: {
   const batchSize = input.batchSize ?? 200;
   const conversations = await prisma.mailboxConversation.findMany({
     where: {
+      status: "active",
       ...(input.mailboxId ? { mailboxId: input.mailboxId } : {}),
       ...(input.tenantId ? { mailbox: { tenantId: input.tenantId } } : {}),
       ...(input.cursorId ? { id: { gt: input.cursorId } } : {}),
@@ -395,9 +534,34 @@ export async function rebuildMailboxResponseMetricsBatch(input: {
         ? { OR: [{ responseMetric: null }, { responseMetric: { responseDurationMs: null } }] }
         : {}),
     },
-    include: {
-      mailbox: { select: { tenantId: true, storeId: true, email: true } },
-      messages: { select: { direction: true, gmailInternalDate: true, createdAt: true } },
+    select: {
+      id: true,
+      mailboxId: true,
+      articleCount: true,
+      mailbox: { select: { tenantId: true, storeId: true } },
+      messages: {
+        where: { direction: { in: ["INBOUND", "OUTBOUND"] } },
+        select: { id: true, direction: true, gmailInternalDate: true, createdAt: true },
+        orderBy: [{ gmailInternalDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      },
+      responseCycles: {
+        select: {
+          id: true,
+          tenantId: true,
+          storeId: true,
+          mailboxId: true,
+          conversationId: true,
+          state: true,
+          customerMessageLinkId: true,
+          customerMessageAt: true,
+          responseStartedAt: true,
+          adminReplyMessageLinkId: true,
+          adminReplyAt: true,
+          adminReplyActorUserId: true,
+          responseDurationMs: true,
+        },
+        orderBy: [{ customerMessageAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      },
     },
     orderBy: { id: "asc" },
     take: batchSize,
@@ -406,110 +570,74 @@ export async function rebuildMailboxResponseMetricsBatch(input: {
   let written = 0;
   let skipped = 0;
   let replied = 0;
-  const gmailByMailboxId = new Map<string, ReturnType<typeof createGmailAdapter>>();
-  async function gmailForMailbox(mailbox: { id: string; email: string }) {
-    const cached = gmailByMailboxId.get(mailbox.id);
-    if (cached) return cached;
-    const gmail = createGmailAdapter({
-      email: mailbox.email,
-      appPassword: await getDecryptedAppPassword(mailbox.id),
-    });
-    gmailByMailboxId.set(mailbox.id, gmail);
-    return gmail;
-  }
-  function gmailTimeline(messages: GmailMessageMetadata[], mailboxEmail: string) {
-    const ordered = [...messages].sort(
-      (left, right) => left.internalDate.getTime() - right.internalDate.getTime(),
-    );
-    const inbound = ordered.find(
-      (message) => message.fromEmail?.trim().toLowerCase() !== mailboxEmail,
-    );
-    const responseStartedAt = inbound?.internalDate ?? null;
-    return {
-      responseStartedAt,
-      latestAdminReplyAt: responseStartedAt
-        ? latestReplyAfterStart(
-            ordered
-              .filter((message) => message.fromEmail?.trim().toLowerCase() === mailboxEmail)
-              .map((message) => message.internalDate),
-            responseStartedAt,
-          )
-        : null,
-    };
-  }
+  let created = 0;
+  let completed = 0;
+  let pending = 0;
+  let failures = 0;
   for (const conversation of conversations) {
-    const inbound = conversation.messages
-      .filter((message) => message.direction === "INBOUND")
+    const events = conversation.messages
+      .map((message) => ({
+        tenantId: conversation.mailbox.tenantId,
+        storeId: conversation.mailbox.storeId,
+        mailboxId: conversation.mailboxId,
+        conversationId: conversation.id,
+        sourceId: message.id,
+        direction: message.direction,
+        messageAt: message.gmailInternalDate ?? message.createdAt,
+      }))
       .sort(
         (left, right) =>
-          (left.gmailInternalDate ?? left.createdAt).getTime() -
-          (right.gmailInternalDate ?? right.createdAt).getTime(),
-      )[0];
-    if (!inbound) {
+          left.messageAt.getTime() - right.messageAt.getTime() ||
+          (left.direction === right.direction ? 0 : left.direction === "INBOUND" ? -1 : 1) ||
+          left.sourceId.localeCompare(right.sourceId),
+      );
+    if (
+      events.length === 0 ||
+      (input.repliedOnly && !events.some((event) => event.direction === "OUTBOUND"))
+    ) {
       skipped += 1;
       continue;
     }
-    let responseStartedAt = inbound.gmailInternalDate ?? inbound.createdAt;
-    let latestAdminReplyAt = latestReplyAfterStart(
-      conversation.messages
-        .filter((message) => message.direction === "OUTBOUND")
-        .map((message) => message.gmailInternalDate ?? message.createdAt),
-      responseStartedAt,
-    );
-    if (!latestAdminReplyAt) {
-      try {
-        const gmail = await gmailForMailbox({
-          id: conversation.mailboxId,
-          email: conversation.mailbox.email,
-        });
-        const thread = await gmail.fetchThreadMessages(conversation.gmailThreadId);
-        const gmailTimes = gmailTimeline(
-          thread.messages,
-          conversation.mailbox.email.trim().toLowerCase(),
-        );
-        responseStartedAt = gmailTimes.responseStartedAt ?? responseStartedAt;
-        latestAdminReplyAt = gmailTimes.latestAdminReplyAt;
-      } catch (error) {
-        console.error(
-          `[MailboxResponseMetrics] gmail_thread_rebuild_failed conversationId=${conversation.id} gmailThreadId=${conversation.gmailThreadId}`,
-          error,
-        );
-      }
+    const replay = async (service: ResponseMetricService, repository: ResponseCycleRepository) => {
+      const result = await replayResponseCycleEvents(service, events);
+      const current = await repository.findCurrentCycle(conversation.id);
+      return { ...result, current };
+    };
+    try {
+      const result = input.dryRun
+        ? await (() => {
+            const repository = createInMemoryResponseCycleRepository(
+              conversation.responseCycles.map((cycle) => ({ ...cycle })),
+            );
+            return replay(createResponseMetricService(repository), repository);
+          })()
+        : await prisma.$transaction(async (transaction) => {
+            const repository = createPrismaResponseCycleRepository(transaction);
+            return replay(createResponseMetricService(repository), repository);
+          });
+      created += result.created;
+      completed += result.completed;
+      skipped += result.skipped;
+      if (result.current?.state === "PENDING") pending += 1;
+      if (result.completed > 0) replied += 1;
+      if (result.created > 0 || result.reset > 0 || result.completed > 0) written += 1;
+    } catch (error) {
+      failures += 1;
+      console.error(
+        `[MailboxResponseMetrics] rebuild_failed conversationId=${conversation.id}`,
+        error,
+      );
     }
-    if (latestAdminReplyAt) replied += 1;
-    if (!latestAdminReplyAt && input.repliedOnly) {
-      skipped += 1;
-      continue;
-    }
-    const responseDurationMs = latestAdminReplyAt
-      ? durationMsBetween(effectiveResponseStartAt(responseStartedAt), latestAdminReplyAt)
-      : null;
-    if (!input.dryRun) {
-      await prisma.mailboxResponseMetric.upsert({
-        where: { conversationId: conversation.id },
-        create: {
-          conversationId: conversation.id,
-          mailboxId: conversation.mailboxId,
-          tenantId: conversation.mailbox.tenantId,
-          storeId: conversation.mailbox.storeId,
-          responseStartedAt: effectiveResponseStartAt(responseStartedAt),
-          latestAdminReplyAt,
-          responseDurationMs,
-        },
-        update: {
-          responseStartedAt: effectiveResponseStartAt(responseStartedAt),
-          latestAdminReplyAt,
-          responseDurationMs,
-        },
-      });
-    }
-    written += 1;
   }
   return {
     examined: conversations.length,
     written,
     skipped,
     replied,
+    created,
+    completed,
+    pending,
+    failures,
     nextCursorId: conversations.length === batchSize ? (conversations.at(-1)?.id ?? null) : null,
     done: conversations.length < batchSize,
   };
@@ -522,6 +650,10 @@ async function rebuildMailboxResponseMetrics(input: RebuildMailboxResponseMetric
   let written = 0;
   let skipped = 0;
   let replied = 0;
+  let created = 0;
+  let completed = 0;
+  let pending = 0;
+  let failures = 0;
   do {
     const remaining = input.limit ? input.limit - examined : undefined;
     const result = await rebuildMailboxResponseMetricsBatch({
@@ -533,15 +665,30 @@ async function rebuildMailboxResponseMetrics(input: RebuildMailboxResponseMetric
     written += result.written;
     skipped += result.skipped;
     replied += result.replied;
+    created += result.created ?? 0;
+    completed += result.completed ?? 0;
+    pending += result.pending ?? 0;
+    failures += result.failures ?? 0;
     cursorId = result.nextCursorId ?? undefined;
     if (input.progressEvery && examined % input.progressEvery === 0) {
       console.log(
-        `[MailboxResponseMetrics] progress examined=${examined} written=${written} replied=${replied} skipped=${skipped}`,
+        `[MailboxResponseMetrics] progress examined=${examined} created=${created} completed=${completed} pending=${pending} skipped=${skipped} failures=${failures}`,
       );
     }
     if (input.limit && examined >= input.limit) break;
   } while (cursorId);
-  return { examined, written, skipped, replied, nextCursorId: cursorId ?? null, done: !cursorId };
+  return {
+    examined,
+    written,
+    skipped,
+    replied,
+    created,
+    completed,
+    pending,
+    failures,
+    nextCursorId: cursorId ?? null,
+    done: !cursorId,
+  };
 }
 
 function toCycleShape(row: {
@@ -594,7 +741,7 @@ function toMetricShape(row: {
 
 type ResponsePrismaClient = typeof prisma | Prisma.TransactionClient;
 
-function createPrismaResponseCycleRepository(
+export function createPrismaResponseCycleRepository(
   dbClient: ResponsePrismaClient,
 ): ResponseCycleRepository {
   const repository: ResponseCycleRepository = {

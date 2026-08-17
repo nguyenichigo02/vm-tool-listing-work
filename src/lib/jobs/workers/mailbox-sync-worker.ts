@@ -137,7 +137,7 @@ export function startMailboxResponseMetricsWorker() {
             dryRun: job.data.dryRun ?? false,
           });
           console.log(
-            `[MailboxResponseMetrics] chunk_done mailboxId=${job.data.mailboxId ?? "all"} cursor=${job.data.cursorId ?? "start"} examined=${result.examined} written=${result.written} replied=${result.replied} skipped=${result.skipped} next=${result.nextCursorId ?? "done"}`,
+            `[MailboxResponseMetrics] chunk_done mailboxId=${job.data.mailboxId ?? "all"} cursor=${job.data.cursorId ?? "start"} examined=${result.examined} created=${result.created ?? 0} completed=${result.completed ?? result.replied} pending=${result.pending ?? 0} skipped=${result.skipped} failures=${result.failures ?? 0} next=${result.nextCursorId ?? "done"}`,
           );
           if (result.nextCursorId) {
             await enqueueMailboxResponseMetricsRebuild({
