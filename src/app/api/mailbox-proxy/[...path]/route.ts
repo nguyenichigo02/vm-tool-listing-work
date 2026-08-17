@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
@@ -31,6 +32,7 @@ import {
 import { prepareReplyContent } from "@/lib/mailboxes/reply-content";
 import type { PreparedReplyContent } from "@/lib/mailboxes/reply-content";
 import { buildMonthlyResponseSummary, buildResponseSummary, mailboxResponseMetrics } from "@/lib/mailboxes/response-metrics";
+import { MAILBOX_RESPONSE_TIME_ZONE } from "@/lib/mailboxes/response-time-policy";
 import type { GmailMessageMetadata } from "@/lib/mailboxes/types";
 import {
   createLabelSchema,
@@ -319,15 +321,21 @@ function pageSize(value: string | null): number {
 }
 
 function monthRange(value: string | null) {
-  const month = value && /^\d{4}-\d{2}$/.test(value) ? value : new Date().toISOString().slice(0, 7);
-  const from = new Date(`${month}-01T00:00:00.000Z`);
-  const to = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 1));
+  const month = value && /^\d{4}-\d{2}$/.test(value)
+    ? value
+    : formatInTimeZone(new Date(), MAILBOX_RESPONSE_TIME_ZONE, "yyyy-MM");
+  const [year, monthNumber] = month.split("-").map(Number);
+  const nextMonth = monthNumber === 12
+    ? `${year + 1}-01`
+    : `${year}-${String(monthNumber + 1).padStart(2, "0")}`;
+  const from = fromZonedTime(`${month}-01T00:00:00.000`, MAILBOX_RESPONSE_TIME_ZONE);
+  const to = fromZonedTime(`${nextMonth}-01T00:00:00.000`, MAILBOX_RESPONSE_TIME_ZONE);
   return { month, from, to };
 }
 
 function parseRangeBoundary(value: string, endOfDay: boolean) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const start = new Date(`${value}T00:00:00.000Z`);
+    const start = fromZonedTime(`${value}T00:00:00.000`, MAILBOX_RESPONSE_TIME_ZONE);
     return endOfDay ? new Date(start.getTime() + 24 * 60 * 60 * 1000) : start;
   }
   if (value.includes("T")) return new Date(value);
@@ -348,7 +356,11 @@ function dateRange(searchParams: URLSearchParams) {
 }
 
 function serializeOverdueResponseMetric(metric: {
+  customerMessageAt?: Date | null;
   responseStartedAt: Date;
+  state?: "PENDING" | "COMPLETED";
+  currentCycleId?: string | null;
+  startDeferred?: boolean;
   latestAdminReplyAt: Date | null;
   latestAdminReplyActorUserId?: string | null;
   responseDurationMs: bigint | null;
@@ -364,7 +376,11 @@ function serializeOverdueResponseMetric(metric: {
     subject: metric.conversation?.subject ?? null,
     fromName: metric.conversation?.senderName ?? null,
     fromEmail: metric.conversation?.senderEmail ?? null,
+    customerMessageAt: (metric.customerMessageAt ?? metric.responseStartedAt).toISOString(),
     responseStartedAt: metric.responseStartedAt.toISOString(),
+    state: metric.state ?? (metric.latestAdminReplyAt ? "COMPLETED" : "PENDING"),
+    currentCycleId: metric.currentCycleId ?? null,
+    startDeferred: metric.startDeferred ?? false,
     latestAdminReplyAt: metric.latestAdminReplyAt?.toISOString() ?? null,
     latestAdminReplyActorUserId: metric.latestAdminReplyActorUserId ?? null,
     responseDurationMs: metric.responseDurationMs?.toString() ?? null,
@@ -833,7 +849,11 @@ async function handleListConversations(request: NextRequest, tenantId: string) {
           select: {
             responseStartedAt: true,
             latestAdminReplyAt: true,
+            latestAdminReplyActorUserId: true,
             responseDurationMs: true,
+            currentCycle: {
+              select: { id: true, customerMessageAt: true, state: true },
+            },
           },
         },
         internalNotes: {
@@ -876,7 +896,13 @@ async function handleGetConversation(
     where: conversationWhere(mailbox.id, token),
     include: {
       labels: { include: { label: true } },
-      responseMetric: true,
+      responseMetric: {
+        include: {
+          currentCycle: {
+            select: { id: true, customerMessageAt: true, state: true },
+          },
+        },
+      },
     },
   });
   if (!conversation) return errorJson("Conversation not found", 404);
@@ -899,6 +925,18 @@ async function handleGetConversation(
           direction: link.direction as "INBOUND" | "OUTBOUND",
           sourceLinkId: link.id,
         })),
+      });
+      const repairedResponseMetric = await prisma.mailboxResponseMetric.findUnique({
+        where: { conversationId: conversation.id },
+        include: {
+          currentCycle: {
+            select: { id: true, customerMessageAt: true, state: true },
+          },
+        },
+      });
+      const normalizedConversation = normalizeMailboxConversationListRow({
+        ...conversation,
+        responseMetric: repairedResponseMetric ?? conversation.responseMetric,
       });
       const id = `gmail:${conversation.id}`;
       const [internalNotes] = await Promise.all([
@@ -934,7 +972,7 @@ async function handleGetConversation(
       ].sort((left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime());
 
       return json({
-        conversation: normalizeMailboxConversationListRow(conversation),
+        conversation: normalizedConversation,
         gmailThreadId: conversation.gmailThreadId,
         threads,
       });
@@ -966,6 +1004,18 @@ async function handleGetConversation(
       mailboxEmail: mailbox.email,
       conversationId: conversation.id,
       messages: threadResult.messages,
+    });
+    const repairedResponseMetric = await prisma.mailboxResponseMetric.findUnique({
+      where: { conversationId: conversation.id },
+      include: {
+        currentCycle: {
+          select: { id: true, customerMessageAt: true, state: true },
+        },
+      },
+    });
+    const normalizedConversation = normalizeMailboxConversationListRow({
+      ...conversation,
+      responseMetric: repairedResponseMetric ?? conversation.responseMetric,
     });
     if (
       messageCount > 0
@@ -1014,9 +1064,9 @@ async function handleGetConversation(
 
     return json({
       conversation: {
-        ...normalizeMailboxConversationListRow(conversation),
+        ...normalizedConversation,
         articleCount: messageCount > 0 ? messageCount : conversation.articleCount,
-        updatedAt: latestMessageAt?.toISOString() ?? normalizeMailboxConversationListRow(conversation).updatedAt,
+        updatedAt: latestMessageAt?.toISOString() ?? normalizedConversation.updatedAt,
       },
       gmailThreadId: conversation.gmailThreadId,
       threads,

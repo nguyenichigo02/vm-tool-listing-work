@@ -47,6 +47,10 @@ describe("mailbox response proxy hooks", () => {
     expect(source).toContain("parseRangeBoundary");
     expect(source).toContain("value.includes(\"T\")");
     expect(source).toContain("buildResponseSummary");
+    expect(source).toContain("currentCycle:");
+    expect(source).toContain("customerMessageAt: true");
+    expect(source).toContain("startDeferred");
+    expect(source).toContain("MAILBOX_RESPONSE_TIME_ZONE");
   });
 
   it("keeps overdue count scoped to active Inbox conversations", () => {

@@ -32,9 +32,19 @@ export type MailboxConversationListRow = {
     createdAt: Date;
   }>;
   responseMetric?: {
+    customerMessageAt?: Date | null;
     responseStartedAt: Date;
+    state?: "PENDING" | "COMPLETED";
+    currentCycleId?: string | null;
+    startDeferred?: boolean;
     latestAdminReplyAt: Date | null;
+    latestAdminReplyActorUserId?: string | null;
     responseDurationMs: bigint | number | string | null;
+    currentCycle?: {
+      id: string;
+      customerMessageAt: Date;
+      state: "PENDING" | "COMPLETED";
+    } | null;
   } | null;
 };
 
@@ -47,6 +57,17 @@ export function normalizeMailboxConversationListRow(row: MailboxConversationList
     lastCustomerMessageAt: row.lastCustomerMessageAt,
     latestAdminReplyAt: row.responseMetric?.latestAdminReplyAt ?? null,
   });
+  const currentCycle = row.responseMetric?.currentCycle;
+  const customerMessageAt =
+    row.responseMetric?.customerMessageAt ?? currentCycle?.customerMessageAt ?? row.lastCustomerMessageAt;
+  const responseState =
+    row.responseMetric?.state ?? currentCycle?.state ?? (row.responseMetric?.latestAdminReplyAt ? "COMPLETED" : "PENDING");
+  const currentCycleId = row.responseMetric?.currentCycleId ?? currentCycle?.id ?? null;
+  const startDeferred =
+    row.responseMetric?.startDeferred
+    ?? (customerMessageAt
+      ? row.responseMetric!.responseStartedAt.getTime() > customerMessageAt.getTime()
+      : false);
 
   return {
     id: conversationId,
@@ -74,10 +95,15 @@ export function normalizeMailboxConversationListRow(row: MailboxConversationList
     })),
     responseMetric: row.responseMetric
       ? {
+          customerMessageAt: customerMessageAt?.toISOString() ?? null,
           responseStartedAt: row.responseMetric.responseStartedAt.toISOString(),
+          state: responseState,
+          currentCycleId,
+          startDeferred,
           latestAdminReplyAt: row.responseMetric.latestAdminReplyAt?.toISOString() ?? null,
-        responseDurationMs: row.responseMetric.responseDurationMs?.toString() ?? null,
-      }
+          latestAdminReplyActorUserId: row.responseMetric.latestAdminReplyActorUserId,
+          responseDurationMs: row.responseMetric.responseDurationMs?.toString() ?? null,
+        }
       : null,
     replyState: replyState
       ? { kind: replyState.kind, repliedAt: replyState.repliedAt.toISOString() }
