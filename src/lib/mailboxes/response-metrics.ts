@@ -894,12 +894,20 @@ export function createPrismaResponseCycleRepository(
         },
         include: {
           conversation: {
-            select: { rtTicketId: true, subject: true, senderName: true, senderEmail: true },
+            select: {
+              rtTicketId: true,
+              subject: true,
+              senderName: true,
+              senderEmail: true,
+              responseMetric: { select: { currentCycleId: true } },
+            },
           },
         },
         orderBy: [{ responseStartedAt: "asc" }, { customerMessageAt: "asc" }],
       });
-      return rows.map(toMetricShape);
+      return rows
+        .map(toMetricShape)
+        .filter((row) => row.latestAdminReplyAt !== null || row.isCurrent !== false);
     },
     rebuild: rebuildMailboxResponseMetrics,
   };
