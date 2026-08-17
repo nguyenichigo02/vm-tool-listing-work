@@ -23,6 +23,6 @@ describe("mailbox response start policy", () => {
   it("clamps a reply before a deferred start to zero", () => {
     expect(
       elapsedResponseMs(new Date("2026-08-24T01:00:00.000Z"), new Date("2026-08-23T12:00:00.000Z")),
-    ).toBe(0n);
+    ).toBe(BigInt(0));
   });
 });

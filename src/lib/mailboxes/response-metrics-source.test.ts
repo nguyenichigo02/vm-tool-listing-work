@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-test("response metrics can repair an earlier customer start", () => {
+test("response metrics use cycle source links and the effective-start policy", () => {
   const source = readFileSync("src/lib/mailboxes/response-metrics.ts", "utf8");
 
-  assert.match(source, /findUnique\(\{\s*where: \{ conversationId: input\.conversationId \}/);
-  assert.match(source, /input\.responseStartedAt\.getTime\(\) < existing\.responseStartedAt\.getTime\(\)/);
-  assert.match(source, /responseStartedAt: input\.responseStartedAt/);
-  assert.match(source, /durationMsBetween\(input\.responseStartedAt, existing\.latestAdminReplyAt\)/);
+  assert.match(source, /findCycleByCustomerMessageLinkId/);
+  assert.match(source, /findCycleByAdminReplyMessageLinkId/);
+  assert.match(source, /effectiveResponseStartAt\(input\.messageAt\)/);
+  assert.match(source, /resetPendingCycle/);
+  assert.match(source, /completePendingCycle/);
+  assert.match(source, /saveCurrentSnapshot/);
+  assert.match(source, /elapsedResponseMs\(current\.responseStartedAt, input\.repliedAt\)/);
 });
