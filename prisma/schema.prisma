@@ -27,6 +27,7 @@ model Tenant {
   mockupLibraryItems  MockupLibraryItem[]
   mailboxes           Mailbox[]
   responseMetrics     MailboxResponseMetric[]
+  responseCycles      MailboxResponseCycle[]
   aiHubWorkspaces     AiHubWorkspace[]
   colorGroupOverrides ColorGroupOverride[]
   salesTargets        SalesTarget[]
@@ -50,6 +51,7 @@ model User {
   sessions                   Session[]
   uploadedMockupLibraryItems MockupLibraryItem[]         @relation("MockupLibraryUploadedBy")
   mailboxResponseMetrics     MailboxResponseMetric[]     @relation("MailboxResponseLatestReplyActor")
+  mailboxResponseCycles      MailboxResponseCycle[]      @relation("MailboxResponseCycleReplyActor")
   mailboxInternalNotes       MailboxInternalNote[]       @relation("MailboxInternalNoteActor")
   mailboxComposerAttachments MailboxComposerAttachment[] @relation("MailboxComposerAttachmentUploadedBy")
   mailboxSkippedSenders      MailboxSkippedSender[]      @relation("MailboxSkippedSenderCreatedBy")
@@ -266,6 +268,7 @@ model Store {
   mockupLibraryItems MockupLibraryItem[]
   mailboxes          Mailbox[]
   responseMetrics    MailboxResponseMetric[]
+  responseCycles     MailboxResponseCycle[]
   salesTargets       SalesTarget[]
 
   @@unique([tenantId, shopifyDomain])
@@ -1266,6 +1269,11 @@ enum GmailLabelOperationState {
   DEAD_LETTER
 }
 
+enum MailboxResponseCycleState {
+  PENDING
+  COMPLETED
+}
+
 model Mailbox {
   id                   String            @id @default(cuid())
   tenantId             String            @map("tenant_id")
@@ -1293,6 +1301,7 @@ model Mailbox {
   messageLinks        GmailMessageLink[]
   operations          GmailLabelOperation[]
   responseMetrics     MailboxResponseMetric[]
+  responseCycles      MailboxResponseCycle[]
   internalNotes       MailboxInternalNote[]
   composerAttachments MailboxComposerAttachment[]
   skippedSenders      MailboxSkippedSender[]
@@ -1375,6 +1384,7 @@ model MailboxConversation {
   labels               ConversationLabel[]
   operations           GmailLabelOperation[]
   responseMetric       MailboxResponseMetric?
+  responseCycles       MailboxResponseCycle[]
   internalNotes        MailboxInternalNote[]
   composerAttachments  MailboxComposerAttachment[]
 
@@ -1445,6 +1455,8 @@ model GmailMessageLink {
   updatedAt         DateTime              @updatedAt @map("updated_at")
   mailbox           Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
   conversation      MailboxConversation?  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  responseCycleCustomerMessage MailboxResponseCycle? @relation("MailboxResponseCycleCustomerMessage")
+  responseCycleAdminReply      MailboxResponseCycle? @relation("MailboxResponseCycleAdminReply")
 
   @@unique([mailboxId, gmailMessageId])
   @@unique([mailboxId, uidValidity, imapUid])
@@ -1499,6 +1511,7 @@ model MailboxResponseMetric {
   mailboxId                   String    @map("mailbox_id")
   tenantId                    String    @map("tenant_id")
   storeId                     String    @map("store_id")
+  currentCycleId              String?   @unique @map("current_cycle_id")
   responseStartedAt           DateTime  @map("response_started_at")
   latestAdminReplyAt          DateTime? @map("latest_admin_reply_at")
   latestAdminReplyActorUserId String?   @map("latest_admin_reply_actor_user_id")
@@ -1511,10 +1524,43 @@ model MailboxResponseMetric {
   tenant                Tenant              @relation(fields: [tenantId], references: [id])
   store                 Store               @relation(fields: [storeId], references: [id], onDelete: Cascade)
   latestAdminReplyActor User?               @relation("MailboxResponseLatestReplyActor", fields: [latestAdminReplyActorUserId], references: [id], onDelete: SetNull)
+  currentCycle          MailboxResponseCycle? @relation("MailboxResponseCurrentSnapshot", fields: [currentCycleId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, storeId, responseStartedAt])
   @@index([mailboxId, responseStartedAt])
   @@index([latestAdminReplyAt])
   @@index([latestAdminReplyActorUserId, responseStartedAt])
   @@map("mailbox_response_metrics")
+}
+
+model MailboxResponseCycle {
+  id                      String                    @id @default(cuid())
+  tenantId                String                    @map("tenant_id")
+  storeId                 String                    @map("store_id")
+  mailboxId               String                    @map("mailbox_id")
+  conversationId          String                    @map("conversation_id")
+  state                   MailboxResponseCycleState @default(PENDING)
+  customerMessageLinkId   String?                   @unique @map("customer_message_link_id")
+  customerMessageAt       DateTime                  @map("customer_message_at")
+  responseStartedAt       DateTime                  @map("response_started_at")
+  adminReplyMessageLinkId String?                   @unique @map("admin_reply_message_link_id")
+  adminReplyAt            DateTime?                 @map("admin_reply_at")
+  adminReplyActorUserId   String?                   @map("admin_reply_actor_user_id")
+  responseDurationMs      BigInt?                   @map("response_duration_ms")
+  createdAt               DateTime                  @default(now()) @map("created_at")
+  updatedAt               DateTime                  @updatedAt @map("updated_at")
+
+  tenant                Tenant                @relation(fields: [tenantId], references: [id])
+  store                 Store                 @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  mailbox               Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  conversation          MailboxConversation   @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  customerMessageLink  GmailMessageLink?     @relation("MailboxResponseCycleCustomerMessage", fields: [customerMessageLinkId], references: [id], onDelete: SetNull)
+  adminReplyMessageLink GmailMessageLink?    @relation("MailboxResponseCycleAdminReply", fields: [adminReplyMessageLinkId], references: [id], onDelete: SetNull)
+  adminReplyActor       User?                 @relation("MailboxResponseCycleReplyActor", fields: [adminReplyActorUserId], references: [id], onDelete: SetNull)
+  currentSnapshot       MailboxResponseMetric? @relation("MailboxResponseCurrentSnapshot")
+
+  @@index([conversationId, customerMessageAt])
+  @@index([mailboxId, customerMessageAt])
+  @@index([tenantId, state, responseStartedAt])
+  @@map("mailbox_response_cycles")
 }

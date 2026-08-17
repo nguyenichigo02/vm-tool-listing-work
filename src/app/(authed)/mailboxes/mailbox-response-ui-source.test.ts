@@ -14,12 +14,25 @@ describe("mailbox response metric UI", () => {
 
   it("loads date-filtered response metrics through mailbox proxy", () => {
     expect(source).toContain("/api/mailbox-proxy/response-metrics/summary");
-    expect(source).toContain("type=\"date\"");
+    expect(source).toContain("DatePickerField");
     expect(source).toContain("Last 24 hours");
     expect(source).toContain("Last 30 days");
     expect(source).toContain("Avg response time");
-    expect(source).toContain("only conversations with replies");
+    expect(source).toContain("completed response cycles");
+    expect(source).toContain("Total response cycles");
+    expect(source).toContain("SLA-breached cycles");
     expect(source).not.toContain("Export CSV");
     expect(source).not.toContain("distribution");
+  });
+
+  it("renders the current cycle state, including deferred Monday starts", () => {
+    expect(source).toContain('responseState === "PENDING"');
+    expect(source).toContain("startDeferred");
+    expect(source).toContain("formatDeferredResponseStart");
+    expect(source).toContain(`Starts \${weekday} \${hour}:\${minute}`);
+    expect(source).toContain("Asia/Ho_Chi_Minh");
+    expect(source).toContain("responseTimeBadgeDeferred");
+    expect(source).toContain("responseTimeBadgePending");
+    expect(source).toContain("!responsePending");
   });
 });

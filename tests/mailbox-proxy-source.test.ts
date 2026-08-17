@@ -54,6 +54,13 @@ describe("mailbox proxy source", () => {
     expect(source).not.toContain("countInboxUnread()");
   });
 
+  it("does not create response cycles for automated inbound Gmail messages", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+
+    expect(source).toContain("isAutomatedInboundMessage");
+    expect(source).toContain("messageSubject: message.subject");
+  });
+
   it("implements skip sender as an app-side rule plus current thread spam", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
     const body = functionBody(source, "handleSkipSender");

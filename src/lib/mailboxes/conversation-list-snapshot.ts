@@ -1,4 +1,5 @@
 import { deriveConversationReplyState } from "./conversation-reply-state";
+import { isAutomatedInboundMessage } from "./customer-identity";
 
 export type MailboxConversationListRow = {
   id: string;
@@ -32,9 +33,19 @@ export type MailboxConversationListRow = {
     createdAt: Date;
   }>;
   responseMetric?: {
+    customerMessageAt?: Date | null;
     responseStartedAt: Date;
+    state?: "PENDING" | "COMPLETED";
+    currentCycleId?: string | null;
+    startDeferred?: boolean;
     latestAdminReplyAt: Date | null;
+    latestAdminReplyActorUserId?: string | null;
     responseDurationMs: bigint | number | string | null;
+    currentCycle?: {
+      id: string;
+      customerMessageAt: Date;
+      state: "PENDING" | "COMPLETED";
+    } | null;
   } | null;
 };
 
@@ -43,10 +54,30 @@ export function normalizeMailboxConversationListRow(row: MailboxConversationList
   const createdAt = row.rtCreatedAt ?? row.createdAt;
   const conversationId = row.rtTicketId == null ? `gmail:${row.id}` : String(row.rtTicketId);
   const latestMessagePreview = row.latestMessagePreview?.trim() || null;
+  const responseMetric = row.responseMetric && !isAutomatedInboundMessage({
+    messageFromEmail: row.senderEmail,
+    messageSubject: row.subject,
+  })
+    ? row.responseMetric
+    : null;
   const replyState = deriveConversationReplyState({
     lastCustomerMessageAt: row.lastCustomerMessageAt,
-    latestAdminReplyAt: row.responseMetric?.latestAdminReplyAt ?? null,
+    latestAdminReplyAt: responseMetric?.latestAdminReplyAt ?? null,
   });
+  const currentCycle = responseMetric?.currentCycle;
+  const customerMessageAt = responseMetric
+    ? responseMetric.customerMessageAt ?? currentCycle?.customerMessageAt ?? row.lastCustomerMessageAt
+    : null;
+  const responseState =
+    responseMetric?.state ?? currentCycle?.state ?? (responseMetric?.latestAdminReplyAt ? "COMPLETED" : "PENDING");
+  const currentCycleId = responseMetric?.currentCycleId ?? currentCycle?.id ?? null;
+  const startDeferred =
+    responseMetric?.startDeferred
+    ?? (customerMessageAt
+      ? responseMetric
+        ? responseMetric.responseStartedAt.getTime() > customerMessageAt.getTime()
+        : false
+      : false);
 
   return {
     id: conversationId,
@@ -72,12 +103,18 @@ export function normalizeMailboxConversationListRow(row: MailboxConversationList
       body: note.body,
       createdAt: note.createdAt.toISOString(),
     })),
-    responseMetric: row.responseMetric
+    responseMetric:
+      responseMetric
       ? {
-          responseStartedAt: row.responseMetric.responseStartedAt.toISOString(),
-          latestAdminReplyAt: row.responseMetric.latestAdminReplyAt?.toISOString() ?? null,
-        responseDurationMs: row.responseMetric.responseDurationMs?.toString() ?? null,
-      }
+          customerMessageAt: customerMessageAt?.toISOString() ?? null,
+          responseStartedAt: responseMetric.responseStartedAt.toISOString(),
+          state: responseState,
+          currentCycleId,
+          startDeferred,
+          latestAdminReplyAt: responseMetric.latestAdminReplyAt?.toISOString() ?? null,
+          latestAdminReplyActorUserId: responseMetric.latestAdminReplyActorUserId,
+          responseDurationMs: responseMetric.responseDurationMs?.toString() ?? null,
+        }
       : null,
     replyState: replyState
       ? { kind: replyState.kind, repliedAt: replyState.repliedAt.toISOString() }

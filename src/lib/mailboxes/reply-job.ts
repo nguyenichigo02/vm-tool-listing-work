@@ -109,8 +109,7 @@ async function persistMailboxReply({
     select: { id: true },
   });
   const alreadyPersisted = Boolean(existingLink);
-  if (!alreadyPersisted) {
-    await prisma.gmailMessageLink.create({
+  const outboundLink = existingLink ?? await prisma.gmailMessageLink.create({
       data: {
         mailboxId: mailbox.id,
         conversationId: conversation.id,
@@ -126,7 +125,6 @@ async function persistMailboxReply({
         contentType: preparedReply.contentType,
       },
     });
-  }
   if (composerAttachments.length > 0) {
     await prisma.mailboxComposerAttachment.updateMany({
       where: { id: { in: composerAttachments.map((attachment) => attachment.id) } },
@@ -137,16 +135,18 @@ async function persistMailboxReply({
     });
   }
 
-  // A mailbox sync can discover the outbound message before this confirmation
-  // job. In that case the link and conversation counters are already recorded.
-  if (alreadyPersisted) return;
-
   const repliedAt = sent.internalDate;
   await mailboxResponseMetrics.recordAdminReply({
     conversationId: conversation.id,
+    adminReplyMessageLinkId: outboundLink.id,
     actorUserId: input.actorUserId,
     repliedAt,
   });
+
+  // A mailbox sync can discover the outbound message before this confirmation
+  // job. In that case the link and response cycle are already recorded; this
+  // call only enriches an actorless completion and avoids duplicate counters.
+  if (alreadyPersisted) return;
 
   if (conversation.rtTicketId != null) {
     await comment(conversation.rtTicketId, {

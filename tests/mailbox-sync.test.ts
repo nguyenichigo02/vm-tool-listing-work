@@ -408,7 +408,7 @@ describe("mailbox sync state machine", () => {
     expect(deps.releaseLease).toHaveBeenCalled();
   });
 
-  it("records a response metric for inbound customer messages linked to conversations", async () => {
+  it("records chronological inbound and confirmed outbound response events", async () => {
     const mailbox = {
       id: "mailbox-1",
       tenantId: "tenant-1",
@@ -420,6 +420,7 @@ describe("mailbox sync state machine", () => {
       syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
     };
     const recordCustomerMessage = vi.fn().mockResolvedValue(undefined);
+    const recordAdminReply = vi.fn().mockResolvedValue(undefined);
     const deps: MailboxSyncDeps = {
       findMailbox: vi.fn().mockResolvedValue(mailbox),
       getAppPassword: vi.fn().mockResolvedValue("app-pass"),
@@ -442,7 +443,7 @@ describe("mailbox sync state machine", () => {
       persistLabelCatalog: vi.fn().mockResolvedValue(undefined),
       reconcileInboxState: vi.fn().mockResolvedValue(undefined),
       recordCustomerMessage,
-      recordAdminReply: vi.fn().mockResolvedValue(undefined),
+      recordAdminReply,
       persist: vi.fn()
         .mockResolvedValueOnce({
           imported: 1,
@@ -453,9 +454,15 @@ describe("mailbox sync state machine", () => {
             storeId: "store-1",
             mailboxId: "mailbox-1",
             conversationId: "conversation-1",
+            customerMessageLinkId: "link-inbound-1",
             messageAt: new Date("2026-01-02T10:00:00Z"),
           }],
-          adminReplyMetricInputs: [],
+          adminReplyMetricInputs: [{
+            conversationId: "conversation-1",
+            adminReplyMessageLinkId: "link-outbound-1",
+            actorUserId: null,
+            repliedAt: new Date("2026-01-02T11:00:00Z"),
+          }],
         })
         .mockResolvedValueOnce({ imported: 0, inherited: 0, lastCommittedUid: BigInt(42), responseMetricInputs: [], adminReplyMetricInputs: [] }),
       materializeConfig: vi.fn().mockResolvedValue("/runtime/configs/mailbox-1.getmailrc"),
@@ -472,8 +479,18 @@ describe("mailbox sync state machine", () => {
       storeId: "store-1",
       mailboxId: "mailbox-1",
       conversationId: "conversation-1",
+      customerMessageLinkId: "link-inbound-1",
       messageAt: new Date("2026-01-02T10:00:00Z"),
     });
+    expect(recordAdminReply).toHaveBeenCalledWith({
+      conversationId: "conversation-1",
+      adminReplyMessageLinkId: "link-outbound-1",
+      actorUserId: null,
+      repliedAt: new Date("2026-01-02T11:00:00Z"),
+    });
+    expect(recordCustomerMessage.mock.invocationCallOrder[0]).toBeLessThan(
+      recordAdminReply.mock.invocationCallOrder[0],
+    );
   });
 
 });

@@ -7,25 +7,38 @@ describe("mailbox response metric rebuild script", () => {
 
   it("supports dry-run by default and explicit write mode", () => {
     expect(script).toContain('import "dotenv/config"');
+    expect(script).toContain("--dry-run");
     expect(script).toContain("--write");
+    expect(script).toContain("--mailbox-id=");
+    expect(script).toContain("--batch-size=");
+    expect(script).toContain("--cursor=");
     expect(script).toContain("--limit=");
-    expect(script).toContain("dryRun: !write");
+    expect(script).toContain("dryRun,");
+    expect(script).toContain("Dry-run is the default");
     expect(script).toContain("mailboxResponseMetrics.rebuild");
     expect(script).toContain("prisma.$disconnect()");
   });
 
-  it("derives start and latest reply from Gmail thread data when DB links lack outbound replies", () => {
-    expect(service).toContain("createGmailAdapter");
-    expect(service).toContain("getDecryptedAppPassword");
-    expect(service).toContain("fetchThreadMessages(conversation.gmailThreadId)");
-    expect(service).toContain("message.fromEmail?.trim().toLowerCase() === mailboxEmail");
-    expect(service).toContain("message.fromEmail?.trim().toLowerCase() !== mailboxEmail");
-    expect(service).toContain('direction: "INBOUND"');
-    expect(service).toContain('direction: "OUTBOUND"');
+  it("replays stored links chronologically through the shared cycle service", () => {
+    expect(service).toContain("prisma.mailboxConversation.findMany");
+    expect(service).toContain("responseCycles");
+    expect(service).toContain("replayResponseCycleEvents");
+    expect(service).toContain("recordCustomerMessage");
+    expect(service).toContain("customerMessageLinkId: event.sourceId");
+    expect(service).toContain("recordAdminReply");
+    expect(service).toContain("adminReplyMessageLinkId: event.sourceId");
+    expect(service).toContain('orderBy: [{ gmailInternalDate: "asc" }, { createdAt: "asc" }, { id: "asc" }]');
+    expect(service).toContain('direction: { in: ["INBOUND", "OUTBOUND"] }');
+    expect(service).toContain('event.direction === "INBOUND"');
     expect(service).toContain("gmailInternalDate");
-    expect(service).toContain("responseStartedAt");
-    expect(service).toContain("latestAdminReplyAt");
-    expect(service).toContain("latestAdminReplyActorUserId");
-    expect(service).toContain("replied += 1");
+    expect(service).toContain("created");
+    expect(service).toContain("completed");
+    expect(service).toContain("pending");
+    expect(service).toContain("failures");
+    expect(service).toContain("input.dryRun");
+    expect(service).toContain("prisma.$transaction");
+    expect(service).not.toContain("createGmailAdapter");
+    expect(service).not.toContain("getDecryptedAppPassword");
+    expect(service).not.toContain("fetchThreadMessages");
   });
 });

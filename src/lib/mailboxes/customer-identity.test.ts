@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { shouldRefreshConversationCustomer } from "./customer-identity";
+import {
+  isAutomatedInboundMessage,
+  shouldRefreshConversationCustomer,
+} from "./customer-identity";
 
 describe("mailbox conversation customer identity", () => {
   it("never replaces the customer with an outbound mailbox sender", () => {
@@ -28,5 +31,22 @@ describe("mailbox conversation customer identity", () => {
       messageAt: new Date("2026-08-09T10:00:00.000Z"),
       lastCustomerMessageAt: new Date("2026-08-10T10:00:00.000Z"),
     })).toBe(false);
+  });
+
+  it.each([
+    {
+      messageFromEmail: "googleone-noreply@google.com",
+      messageSubject: "A new member joined your family group",
+    },
+    {
+      messageFromEmail: "mailer-daemon@googlemail.com",
+      messageSubject: "Delivery Status Notification (Failure)",
+    },
+    {
+      messageFromEmail: "team@openai.com",
+      messageSubject: "OpenAI Dev News: Build Week",
+    },
+  ])("identifies automated mail as non-customer: $messageFromEmail", (message) => {
+    expect(isAutomatedInboundMessage(message)).toBe(true);
   });
 });

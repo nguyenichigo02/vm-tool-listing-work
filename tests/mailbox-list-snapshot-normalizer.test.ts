@@ -45,8 +45,13 @@ describe("normalizeMailboxConversationListRow", () => {
         { id: "note_1", body: "Check refund", createdAt: new Date("2026-06-28T07:00:00.000Z") },
       ],
       responseMetric: {
+        customerMessageAt: new Date("2026-06-28T04:30:00.000Z"),
         responseStartedAt: new Date("2026-06-28T04:30:00.000Z"),
+        state: "COMPLETED",
+        currentCycleId: "cycle_1",
+        startDeferred: false,
         latestAdminReplyAt: new Date("2026-06-28T06:30:00.000Z"),
+        latestAdminReplyActorUserId: "user_1",
         responseDurationMs: BigInt(7_200_000),
       },
     });
@@ -68,8 +73,13 @@ describe("normalizeMailboxConversationListRow", () => {
       ],
       internalNotes: [{ id: "note_1", body: "Check refund", createdAt: "2026-06-28T07:00:00.000Z" }],
       responseMetric: {
+        customerMessageAt: "2026-06-28T04:30:00.000Z",
         responseStartedAt: "2026-06-28T04:30:00.000Z",
+        state: "COMPLETED",
+        currentCycleId: "cycle_1",
+        startDeferred: false,
         latestAdminReplyAt: "2026-06-28T06:30:00.000Z",
+        latestAdminReplyActorUserId: "user_1",
         responseDurationMs: "7200000",
       },
       replyState: {
@@ -191,12 +201,60 @@ describe("normalizeMailboxConversationListRow", () => {
       updatedAt: new Date("2026-06-28T07:00:00.000Z"),
       labels: [],
       responseMetric: {
+        customerMessageAt: new Date("2026-06-28T04:00:00.000Z"),
         responseStartedAt: new Date("2026-06-28T04:00:00.000Z"),
+        state: "COMPLETED",
+        currentCycleId: "cycle_follow_up",
+        startDeferred: false,
         latestAdminReplyAt: new Date("2026-06-28T06:30:00.000Z"),
+        latestAdminReplyActorUserId: "user_2",
         responseDurationMs: BigInt(9_000_000),
       },
     });
 
+    expect(result.replyState).toBeNull();
+  });
+
+  it("exposes a deferred pending cycle without showing a stale reply", () => {
+    const result = normalizeMailboxConversationListRow({
+      id: "conv_deferred",
+      mailboxId: "mailbox_1",
+      rtTicketId: 127,
+      subject: "Weekend question",
+      status: "active",
+      isUnread: true,
+      articleCount: 1,
+      senderName: "Customer",
+      senderEmail: "customer@example.com",
+      lastActivityAt: new Date("2026-08-21T15:00:00.000Z"),
+      lastCustomerMessageAt: new Date("2026-08-21T15:00:00.000Z"),
+      rtCreatedAt: null,
+      rtLastUpdatedAt: null,
+      createdAt: new Date("2026-08-21T15:00:00.000Z"),
+      updatedAt: new Date("2026-08-21T15:00:00.000Z"),
+      labels: [],
+      responseMetric: {
+        customerMessageAt: new Date("2026-08-21T15:00:00.000Z"),
+        responseStartedAt: new Date("2026-08-24T01:00:00.000Z"),
+        state: "PENDING",
+        currentCycleId: "cycle_deferred",
+        startDeferred: true,
+        latestAdminReplyAt: null,
+        latestAdminReplyActorUserId: null,
+        responseDurationMs: null,
+      },
+    });
+
+    expect(result.responseMetric).toEqual({
+      customerMessageAt: "2026-08-21T15:00:00.000Z",
+      responseStartedAt: "2026-08-24T01:00:00.000Z",
+      state: "PENDING",
+      currentCycleId: "cycle_deferred",
+      startDeferred: true,
+      latestAdminReplyAt: null,
+      latestAdminReplyActorUserId: null,
+      responseDurationMs: null,
+    });
     expect(result.replyState).toBeNull();
   });
 });

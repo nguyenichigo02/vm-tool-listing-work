@@ -17,6 +17,7 @@ export interface MailgateMetricInput {
   storeId: string;
   mailboxId: string;
   conversationId: string;
+  customerMessageLinkId: string;
   messageAt: Date;
 }
 
@@ -71,7 +72,10 @@ async function persistResolvedIdentity(
     subject,
   });
   if (metricInput) {
-    await dependencies.recordCustomerMessage(metricInput);
+    await dependencies.recordCustomerMessage({
+      ...metricInput,
+      customerMessageLinkId: metricInput.customerMessageLinkId || mapping.gmailMessageLinkId,
+    });
   }
   return true;
 }
@@ -243,6 +247,7 @@ const defaults: MailgateDependencies = {
         storeId: link.mailbox.storeId,
         mailboxId: link.mailboxId,
         conversationId: conversation.id,
+        customerMessageLinkId: link.id,
         messageAt: internalDate,
       };
     });
