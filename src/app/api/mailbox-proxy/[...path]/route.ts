@@ -175,6 +175,7 @@ async function cachedGmailThreadMessages(mailboxId: string, conversationId: stri
     },
     orderBy: [{ gmailInternalDate: "asc" }, { createdAt: "asc" }],
     select: {
+      id: true,
       gmailMessageId: true,
       gmailInternalDate: true,
       createdAt: true,
@@ -192,31 +193,49 @@ async function repairResponseMetricFromGmailThread(input: {
   mailboxId: string;
   mailboxEmail: string;
   conversationId: string;
-  messages: GmailMessageMetadata[];
+  messages: Array<Pick<GmailMessageMetadata, "gmailMessageId" | "internalDate" | "fromEmail"> & {
+    direction?: "INBOUND" | "OUTBOUND";
+    sourceLinkId?: string | null;
+  }>;
 }) {
   const mailboxEmail = input.mailboxEmail.trim().toLowerCase();
   const ordered = [...input.messages].sort((left, right) => left.internalDate.getTime() - right.internalDate.getTime());
-  const inbound = ordered.find((message) => message.fromEmail?.trim().toLowerCase() !== mailboxEmail);
-  if (!inbound) return null;
-  await mailboxResponseMetrics.recordCustomerMessage({
-    tenantId: input.tenantId,
-    storeId: input.storeId,
-    mailboxId: input.mailboxId,
-    conversationId: input.conversationId,
-    messageAt: inbound.internalDate,
-  });
-  const latestReply = [...ordered].reverse().find((message) =>
-    message.fromEmail?.trim().toLowerCase() === mailboxEmail
-    && message.internalDate.getTime() >= inbound.internalDate.getTime()
-  );
-  if (latestReply) {
-    await mailboxResponseMetrics.recordAdminReply({
+  const linkedRows = await prisma.gmailMessageLink.findMany({
+    where: {
       conversationId: input.conversationId,
-      actorUserId: null,
-      repliedAt: latestReply.internalDate,
+      gmailMessageId: { in: ordered.map((message) => message.gmailMessageId) },
+    },
+    select: { id: true, gmailMessageId: true },
+  });
+  const linkIdByGmailMessageId = new Map(linkedRows.map((link) => [link.gmailMessageId, link.id]));
+  let responseStartedAt: Date | null = null;
+  let latestAdminReplyAt: Date | null = null;
+  for (const message of ordered) {
+    const direction = message.direction
+      ?? (message.fromEmail?.trim().toLowerCase() === mailboxEmail ? "OUTBOUND" : "INBOUND");
+    const sourceLinkId = message.sourceLinkId ?? linkIdByGmailMessageId.get(message.gmailMessageId) ?? null;
+    if (direction === "OUTBOUND") {
+      latestAdminReplyAt = message.internalDate;
+      await mailboxResponseMetrics.recordAdminReply({
+        conversationId: input.conversationId,
+        adminReplyMessageLinkId: sourceLinkId,
+        actorUserId: null,
+        repliedAt: message.internalDate,
+      });
+      continue;
+    }
+    if (message.fromEmail?.trim().toLowerCase() === mailboxEmail) continue;
+    responseStartedAt = message.internalDate;
+    await mailboxResponseMetrics.recordCustomerMessage({
+      tenantId: input.tenantId,
+      storeId: input.storeId,
+      mailboxId: input.mailboxId,
+      conversationId: input.conversationId,
+      customerMessageLinkId: sourceLinkId,
+      messageAt: message.internalDate,
     });
   }
-  return { responseStartedAt: inbound.internalDate, latestAdminReplyAt: latestReply?.internalDate ?? null };
+  return { responseStartedAt, latestAdminReplyAt };
 }
 
 async function resolveGmailConversation(
@@ -868,6 +887,19 @@ async function handleGetConversation(
   if (conversation.rtTicketId == null) {
     const cachedLinks = await cachedGmailThreadMessages(mailbox.id, conversation.id, conversation.articleCount);
     if (cachedLinks) {
+      await repairResponseMetricFromGmailThread({
+        tenantId: mailbox.tenantId,
+        storeId: mailbox.storeId,
+        mailboxId: mailbox.id,
+        mailboxEmail: mailbox.email,
+        conversationId: conversation.id,
+        messages: cachedLinks.map((link) => ({
+          gmailMessageId: link.gmailMessageId,
+          internalDate: link.gmailInternalDate ?? link.createdAt,
+          direction: link.direction as "INBOUND" | "OUTBOUND",
+          sourceLinkId: link.id,
+        })),
+      });
       const id = `gmail:${conversation.id}`;
       const [internalNotes] = await Promise.all([
         prisma.mailboxInternalNote.findMany({
@@ -1052,7 +1084,21 @@ async function handleGetConversation(
   const latestMessageAt = cachedLinks
     ? cachedLinks.at(-1)?.gmailInternalDate ?? cachedLinks.at(-1)?.createdAt
     : threadResult.messages.at(-1)?.internalDate;
-  if (threadResult.messages.length > 0) {
+  if (cachedLinks) {
+    await repairResponseMetricFromGmailThread({
+      tenantId: mailbox.tenantId,
+      storeId: mailbox.storeId,
+      mailboxId: mailbox.id,
+      mailboxEmail: mailbox.email,
+      conversationId: conversation.id,
+      messages: cachedLinks.map((link) => ({
+        gmailMessageId: link.gmailMessageId,
+        internalDate: link.gmailInternalDate ?? link.createdAt,
+        direction: link.direction as "INBOUND" | "OUTBOUND",
+        sourceLinkId: link.id,
+      })),
+    });
+  } else if (threadResult.messages.length > 0) {
     await repairResponseMetricFromGmailThread({
       tenantId: mailbox.tenantId,
       storeId: mailbox.storeId,

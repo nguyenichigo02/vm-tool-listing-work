@@ -14,6 +14,7 @@ describe("verified mailgate response metrics", () => {
         storeId: "store-1",
         mailboxId: "mailbox-1",
         conversationId: "conversation-1",
+        customerMessageLinkId: "link-1",
         messageAt: new Date("2026-06-01T10:00:00Z"),
       }),
       recordCustomerMessage,
@@ -30,6 +31,7 @@ describe("verified mailgate response metrics", () => {
       storeId: "store-1",
       mailboxId: "mailbox-1",
       conversationId: "conversation-1",
+      customerMessageLinkId: "link-1",
       messageAt: new Date("2026-06-01T10:00:00Z"),
     });
   });

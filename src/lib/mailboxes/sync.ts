@@ -12,7 +12,7 @@ import { GMAIL_RATE_LIMIT_ERROR_CODE, gmailErrorDetails, isGmailRateLimitError }
 import { createGmailAdapter } from "./gmail-client";
 import { acquireMailboxImapLock, type MailboxImapLease } from "./imap-lock";
 import { parseEmailIdentity } from "./identity";
-import { durationMsBetween, mailboxResponseMetrics } from "./response-metrics";
+import { mailboxResponseMetrics } from "./response-metrics";
 import { enqueueGmailLabelOperation, enqueueMailboxBackfill } from "./queue";
 import { writeRuntimeMailboxConfig } from "./runtime-config";
 import type { GmailLabelDescriptor, GmailMessageMetadata } from "./types";
@@ -76,10 +76,12 @@ export interface MailboxSyncDeps {
       storeId: string;
       mailboxId: string;
       conversationId: string;
+      customerMessageLinkId: string;
       messageAt: Date;
     }>;
     adminReplyMetricInputs: Array<{
       conversationId: string;
+      adminReplyMessageLinkId: string;
       actorUserId: string | null;
       repliedAt: Date;
     }>;
@@ -89,9 +91,15 @@ export interface MailboxSyncDeps {
     storeId: string;
     mailboxId: string;
     conversationId: string;
+    customerMessageLinkId?: string | null;
     messageAt: Date;
   }): Promise<unknown>;
-  recordAdminReply(input: { conversationId: string; actorUserId: string | null; repliedAt: Date }): Promise<unknown>;
+  recordAdminReply(input: {
+    conversationId: string;
+    adminReplyMessageLinkId?: string | null;
+    actorUserId: string | null;
+    repliedAt: Date;
+  }): Promise<unknown>;
   provisionMailbox(mailboxId: string): Promise<
     { status: "ACTIVE"; queueId: number } | { status: "DEGRADED"; errorCode: string }
   >;
@@ -175,10 +183,33 @@ async function recordResponseMetrics(
     adminReplyMetricInputs: Awaited<ReturnType<MailboxSyncDeps["persist"]>>["adminReplyMetricInputs"];
   },
 ) {
-  await Promise.all(input.responseMetricInputs.map((metric) => deps.recordCustomerMessage(metric)));
-  // Admin reply metrics are rebuilt from the persisted conversation timeline below.
-  // Per-message writes can run before old inbound links are visible and spam false missing/negative skips.
-  void input.adminReplyMetricInputs;
+  const events = [
+    ...input.responseMetricInputs.map((metric) => ({
+      kind: "CUSTOMER" as const,
+      at: metric.messageAt,
+      sourceId: metric.customerMessageLinkId,
+      metric,
+    })),
+    ...input.adminReplyMetricInputs.map((metric) => ({
+      kind: "ADMIN" as const,
+      at: metric.repliedAt,
+      sourceId: metric.adminReplyMessageLinkId,
+      metric,
+    })),
+  ].sort((left, right) => {
+    const byTime = left.at.getTime() - right.at.getTime();
+    if (byTime !== 0) return byTime;
+    if (left.kind !== right.kind) return left.kind === "CUSTOMER" ? -1 : 1;
+    return left.sourceId.localeCompare(right.sourceId);
+  });
+
+  for (const event of events) {
+    if (event.kind === "CUSTOMER") {
+      await deps.recordCustomerMessage(event.metric);
+    } else {
+      await deps.recordAdminReply(event.metric);
+    }
+  }
 }
 
 function ticketSenderIdentity(ticket: Awaited<ReturnType<typeof getTicket>>) {
@@ -1016,10 +1047,12 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
       storeId: string;
       mailboxId: string;
       conversationId: string;
+      customerMessageLinkId: string;
       messageAt: Date;
     }> = [];
     const adminReplyMetricInputs: Array<{
       conversationId: string;
+      adminReplyMessageLinkId: string;
       actorUserId: string | null;
       repliedAt: Date;
     }> = [];
@@ -1168,6 +1201,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
             if (messageIsOutbound) {
               adminReplyMetricInputs.push({
                 conversationId: link.conversationId,
+                adminReplyMessageLinkId: link.id,
                 actorUserId: null,
                 repliedAt: message.internalDate,
               });
@@ -1177,6 +1211,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
                 storeId: mailbox.storeId,
                 mailboxId: mailbox.id,
                 conversationId: link.conversationId,
+                customerMessageLinkId: link.id,
                 messageAt: message.internalDate,
               });
             }
@@ -1248,39 +1283,10 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
     for (const conversationId of touchedConversationIdsList) {
       const links = linksByConversationId.get(conversationId) ?? [];
       const messageCount = links.length;
-      const inbound = links.find((link) => link.direction === "INBOUND");
-      const responseStartedAt = inbound?.gmailInternalDate ?? inbound?.createdAt ?? null;
-      const latestReply = responseStartedAt
-        ? [...links].reverse().find((link) =>
-            link.direction === "OUTBOUND"
-            && (link.gmailInternalDate ?? link.createdAt).getTime() >= responseStartedAt.getTime()
-          )
-        : null;
-      const latestAdminReplyAt = latestReply ? latestReply.gmailInternalDate ?? latestReply.createdAt : null;
       const latestMessage = [...links].reverse()[0];
       const latestInboundMessage = [...links].reverse().find((link) => link.direction === "INBOUND");
       const latestScannedMessage = latestScannedMessageByConversation.get(conversationId);
       const latestMessagePreview = latestScannedMessage ? summarizeMessagePreview(latestScannedMessage) : null;
-      if (responseStartedAt) {
-        await prisma.mailboxResponseMetric.upsert({
-          where: { conversationId },
-          create: {
-            tenantId: mailbox.tenantId,
-            storeId: mailbox.storeId,
-            mailboxId: mailbox.id,
-            conversationId,
-            responseStartedAt,
-            latestAdminReplyAt,
-            responseDurationMs: latestAdminReplyAt ? durationMsBetween(responseStartedAt, latestAdminReplyAt) : null,
-          },
-          update: {
-            responseStartedAt,
-            latestAdminReplyAt,
-            latestAdminReplyActorUserId: null,
-            responseDurationMs: latestAdminReplyAt ? durationMsBetween(responseStartedAt, latestAdminReplyAt) : null,
-          },
-        });
-      }
       await prisma.mailboxConversation.update({
         where: { id: conversationId },
         data: {
