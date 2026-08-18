@@ -1,0 +1,110 @@
+import { createHash } from "node:crypto";
+
+import { getClientForStore } from "@/lib/printify/account";
+import {
+  type CachedVariant,
+  computeEnabledVariantSelection,
+  readVariantCatalogForSelection,
+} from "@/lib/printify/variant-catalog";
+import {
+  evaluatePrintifyVariantLimit,
+  type PrintifyVariantLimitResult,
+} from "@/lib/printify/variant-limit";
+
+type VariantTemplate = {
+  printifyBlueprintId: number | null;
+  printifyPrintProviderId: number | null;
+  isDefault?: boolean;
+};
+
+export type DraftVariantPreflightSource = {
+  storeId: string | null;
+  enabledColorIds: string[] | null;
+  enabledSizes: string[] | null;
+  enabledSizesByColor: unknown;
+  template: VariantTemplate | null;
+  store: {
+    colors?: Array<{ id: string; name: string }>;
+    templates?: VariantTemplate[];
+  } | null;
+};
+
+export type DraftVariantPreflightResult = PrintifyVariantLimitResult & {
+  selectionFingerprint: string;
+  variants: CachedVariant[];
+};
+
+export function selectionFingerprint(enabledVariantIds: number[]): string {
+  const stableIds = [...new Set(enabledVariantIds)].sort((a, b) => a - b);
+  return createHash("sha256").update(stableIds.join(",")).digest("hex");
+}
+
+export function evaluateDraftVariantPreflight(input: {
+  variants: CachedVariant[];
+  selectedColorNames: string[];
+  enabledSizes: string[];
+  enabledSizesByColor: Record<string, string[]> | null;
+}): PrintifyVariantLimitResult & { selectionFingerprint: string } {
+  const { effectiveVariantIds } = computeEnabledVariantSelection(
+    input.variants,
+    input.selectedColorNames,
+    input.enabledSizesByColor,
+    input.enabledSizes,
+  );
+  const variantLimit = evaluatePrintifyVariantLimit(effectiveVariantIds);
+
+  return {
+    ...variantLimit,
+    selectionFingerprint: selectionFingerprint(variantLimit.enabledVariantIds),
+  };
+}
+
+export async function loadDraftVariantPreflight(
+  draft: DraftVariantPreflightSource,
+): Promise<DraftVariantPreflightResult> {
+  if (!draft.storeId) {
+    throw new Error("Draft store is required for Printify variant preflight");
+  }
+
+  const template =
+    draft.template ?? draft.store?.templates?.find((candidate) => candidate.isDefault) ?? null;
+  if (!template?.printifyBlueprintId || !template.printifyPrintProviderId) {
+    throw new Error("Printify template is not configured for this draft");
+  }
+
+  const selectedColorIds = new Set(draft.enabledColorIds ?? []);
+  const selectedColorNames = (draft.store?.colors ?? [])
+    .filter((color) => selectedColorIds.has(color.id))
+    .map((color) => color.name);
+  const account = await getClientForStore(draft.storeId);
+
+  try {
+    const variants = await readVariantCatalogForSelection({
+      printifyShopId: account.printifyShopId,
+      tenantId: account.tenantId,
+      blueprintId: template.printifyBlueprintId,
+      printProviderId: template.printifyPrintProviderId,
+      preferredAccountId: account.merchantAccountId,
+    });
+    const result = evaluateDraftVariantPreflight({
+      variants,
+      selectedColorNames,
+      enabledSizes: draft.enabledSizes ?? [],
+      enabledSizesByColor: normalizeSizesByColor(draft.enabledSizesByColor),
+    });
+
+    return { ...result, variants };
+  } finally {
+    account.close();
+  }
+}
+
+function normalizeSizesByColor(value: unknown): Record<string, string[]> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, string[]] =>
+      Array.isArray(entry[1]) && entry[1].every((size) => typeof size === "string"),
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
+}

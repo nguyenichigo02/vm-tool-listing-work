@@ -7,6 +7,7 @@ import {
   computeEnabledVariantSelection,
   ensureVariantCostCache,
   PRINTIFY_POSITION_TO_ENUM,
+  readVariantCatalogForSelection,
   type CachedVariant,
   type VariantCatalogCommercialRow,
   type VariantCatalogDependencies,
@@ -103,11 +104,7 @@ function dependencies(rows: VariantCatalogCommercialRow[], calls: number[]) {
   return { deps, storedRows };
 }
 
-function input(
-  client: PrintifyClient,
-  printifyShopId: string,
-  preferredAccountId = "account-1",
-) {
+function input(client: PrintifyClient, printifyShopId: string, preferredAccountId = "account-1") {
   return {
     client,
     printifyShopId,
@@ -118,6 +115,41 @@ function input(
     preferredAccountId,
   };
 }
+
+test("selection catalog reads existing data without creating a dummy product", async () => {
+  const { deps } = dependencies([freshRow("shop-a", 725)], []);
+
+  const result = await readVariantCatalogForSelection(
+    {
+      printifyShopId: "shop-a",
+      tenantId: "tenant-1",
+      blueprintId: 706,
+      printProviderId: 99,
+      preferredAccountId: "account-1",
+    },
+    deps,
+  );
+
+  assert.equal(result[0]?.costCents, 725);
+});
+
+test("selection catalog fails closed when exact availability is missing", async () => {
+  const { deps } = dependencies([], []);
+
+  await assert.rejects(
+    readVariantCatalogForSelection(
+      {
+        printifyShopId: "shop-a",
+        tenantId: "tenant-1",
+        blueprintId: 706,
+        printProviderId: 99,
+        preferredAccountId: "account-1",
+      },
+      deps,
+    ),
+    /Fresh Printify variant availability is unavailable/,
+  );
+});
 
 test("commercial rows are never reused across shops", async () => {
   const createProductCalls: number[] = [];

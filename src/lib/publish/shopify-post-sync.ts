@@ -85,10 +85,9 @@ export async function repairAndVerifyShopifyPostSync(input: {
     uniqueInOrder(input.printifyRows.map((row) => row.colorName)),
     input.primaryColorName,
   );
-  const orderedSizes = orderSizeValues(
-    input.sizesInOrder?.length
-      ? input.sizesInOrder
-      : uniqueInOrder(input.printifyRows.map((row) => row.size)),
+  const orderedSizes = resolveActualOrderedSizes(
+    input.sizesInOrder ?? [],
+    input.printifyRows.map((row) => row.size),
   );
 
   await input.onPhaseChange?.("REPAIRING_OPTIONS");
@@ -714,6 +713,20 @@ function orderSizeValues(values: string[]): string[] {
     if (rankA !== rankB) return rankA - rankB;
     return a.localeCompare(b);
   });
+}
+
+export function resolveActualOrderedSizes(
+  configuredSizes: string[],
+  actualSizes: string[],
+): string[] {
+  const uniqueActual = uniqueInOrder(actualSizes);
+  const actualByKey = new Map(uniqueActual.map((size) => [normalize(size), size]));
+  const configuredKeys = new Set(configuredSizes.map(normalize));
+  const configuredActual = configuredSizes
+    .map((size) => actualByKey.get(normalize(size)))
+    .filter((size): size is string => Boolean(size));
+  const remainingActual = uniqueActual.filter((size) => !configuredKeys.has(normalize(size)));
+  return uniqueInOrder([...configuredActual, ...orderSizeValues(remainingActual)]);
 }
 
 function uniqueInOrder(values: string[]): string[] {

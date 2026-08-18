@@ -15,6 +15,7 @@ import {
   type PrintifyProductImage,
   PrintifyValidationError,
 } from "./client";
+import { assertPrintifyVariantLimit } from "./variant-limit";
 
 const MAX_PRINTIFY_BASE64_FALLBACK_BYTES = Number(
   process.env.MAX_PRINTIFY_BASE64_FALLBACK_BYTES ?? 5 * 1024 * 1024,
@@ -343,6 +344,10 @@ export async function createOrUpdatePrintifyProduct(input: {
     (id) => !payloadVariants.some((v) => v.id === id),
   );
 
+  assertPrintifyVariantLimit(
+    payloadVariants.filter((variant) => variant.is_enabled).map((variant) => variant.id),
+  );
+
   console.log(
     `[Printify] ${input.productId ? "PUT" : "POST"} payload debug:`,
     JSON.stringify(
@@ -366,24 +371,6 @@ export async function createOrUpdatePrintifyProduct(input: {
       2,
     ),
   );
-
-  // Defensive cap: Printify hard limit is 100 enabled variants per product.
-  // If more are enabled (e.g. due to large catalog merge), disable overflow.
-  const MAX_ENABLED_PER_PRODUCT = 100;
-  if (enabledCount > MAX_ENABLED_PER_PRODUCT) {
-    console.warn(
-      `[Printify] Capping enabled variants from ${enabledCount} to ${MAX_ENABLED_PER_PRODUCT}`,
-    );
-    let seen = 0;
-    for (const v of payloadVariants) {
-      if (v.is_enabled) {
-        seen++;
-        if (seen > MAX_ENABLED_PER_PRODUCT) {
-          (v as any).is_enabled = false;
-        }
-      }
-    }
-  }
 
   let product;
   if (input.productId) {

@@ -61,8 +61,13 @@ import {
   computeEnabledVariantSelection,
   computeVariantMatrixPerColor,
   ensureVariantCostCache,
+  readVariantCatalogForSelection,
   type ShopifyVariantPlanItem,
 } from "@/lib/printify/variant-catalog";
+import {
+  assertPrintifyVariantLimit,
+  PrintifyVariantLimitError,
+} from "@/lib/printify/variant-limit";
 import { publishUserMessageForCode } from "@/lib/publish/errors";
 import {
   acquireMerchantAccountLock,
@@ -109,9 +114,19 @@ const CUSTOM_MOCKUP_REFERENCE_PRINT_AREA = { widthMm: 340, heightMm: 420 };
 const CLEAR_PUBLISH_JOB_PHASE = {
   phase: null,
   progressMessage: null,
-  progressData: Prisma.DbNull,
   phaseStartedAt: null,
 };
+
+function mergeProgressData(
+  current: Prisma.JsonValue | null,
+  next: Prisma.InputJsonObject,
+): Prisma.InputJsonObject {
+  const existing =
+    current && typeof current === "object" && !Array.isArray(current)
+      ? (current as Prisma.JsonObject)
+      : {};
+  return { ...existing, ...next };
+}
 
 async function setPublishJobPhase(input: {
   jobId: string;
@@ -1465,7 +1480,6 @@ async function runPrintifyShopifyChannelPublish(input: {
           ? null
           : await (async () => {
               assertLock();
-              await markFirstExternalWriteStarted(publishAttemptId);
               return resolvePrintifyProductPublishInput({
                 listing,
                 draft,
@@ -1481,13 +1495,19 @@ async function runPrintifyShopifyChannelPublish(input: {
                   draft.printifyDraftProductId ??
                   null,
                 globalColorGroupOverrides,
+                beforeExternalWrite: async () => {
+                  assertLock();
+                  await markFirstExternalWriteStarted(publishAttemptId);
+                },
               });
             })();
         const printifyRecoveryData = publishInput ? buildPrintifyRecoveryData(publishInput) : null;
         if (printifyRecoveryData) {
           await prisma.publishJob.update({
             where: { id: printifyJob.id },
-            data: { progressData: printifyRecoveryData },
+            data: {
+              progressData: mergeProgressData(printifyJob.progressData, printifyRecoveryData),
+            },
           });
         }
 
@@ -1658,6 +1678,7 @@ async function runPrintifyShopifyChannelPublish(input: {
       });
     } catch (err) {
       rethrowIfPublishRetryControl(err);
+      if (err instanceof PrintifyVariantLimitError) throw err;
       const technicalError = err instanceof Error ? err.message : null;
       const error = formatPrintifyPublishError(technicalError);
       await prisma.publishJob.update({
@@ -2233,9 +2254,7 @@ function enabledSkuSetFromPrintifyProduct(product: any): Set<string> {
   const variants = Array.isArray(product?.variants) ? product.variants : [];
   return new Set(
     variants
-      .filter(
-        (variant: any) => variant?.is_enabled !== false && variant?.is_available !== false,
-      )
+      .filter((variant: any) => variant?.is_enabled !== false && variant?.is_available !== false)
       .map((variant: any) => (typeof variant.sku === "string" ? variant.sku.trim() : ""))
       .filter(Boolean),
   );
@@ -2408,6 +2427,7 @@ async function resolvePrintifyProductPublishInput(input: {
   externalShopId: number;
   productId: string | null;
   globalColorGroupOverrides: Awaited<ReturnType<typeof loadColorGroupOverrideMap>>;
+  beforeExternalWrite?: () => Promise<void>;
 }): Promise<{
   productId: string | null;
   blueprintId: number;
@@ -2444,10 +2464,8 @@ async function resolvePrintifyProductPublishInput(input: {
     throw new Error("Printify template is not configured for this store");
   }
 
-  const cachedVariants = await ensureVariantCostCache({
-    client: input.printifyClient,
+  const selectionVariants = await readVariantCatalogForSelection({
     printifyShopId: input.printifyShopId,
-    externalShopId: input.externalShopId,
     tenantId: input.tenantId,
     blueprintId: template.printifyBlueprintId,
     printProviderId: template.printifyPrintProviderId,
@@ -2456,10 +2474,9 @@ async function resolvePrintifyProductPublishInput(input: {
 
   const enabledColorIdSet = new Set(input.draft.enabledColorIds ?? []);
   const storeColors = ((input.draft.store as any)?.colors ?? []) as StoreColorForGrouping[];
-  const effectiveStoreColors = applyEffectivePrintifyColorHexes(storeColors, cachedVariants);
   const selectedColorNames =
-    effectiveStoreColors.length > 0
-      ? effectiveStoreColors
+    storeColors.length > 0
+      ? storeColors
           .filter((color: any) => enabledColorIdSet.has(color.id))
           .map((color: any) => color.name)
       : Array.from(
@@ -2469,6 +2486,28 @@ async function resolvePrintifyProductPublishInput(input: {
     throw new Error("No selected colors for Printify publish");
   }
 
+  const selection = computeEnabledVariantSelection(
+    selectionVariants,
+    selectedColorNames,
+    input.draft.enabledSizesByColor as Record<string, string[]> | null,
+    input.draft.enabledSizes ?? [],
+  );
+  if (selection.effectiveVariantIds.length === 0) {
+    throw new Error("No selected Printify variants for publish");
+  }
+  assertPrintifyVariantLimit(selection.effectiveVariantIds);
+
+  await input.beforeExternalWrite?.();
+  const cachedVariants = await ensureVariantCostCache({
+    client: input.printifyClient,
+    printifyShopId: input.printifyShopId,
+    externalShopId: input.externalShopId,
+    tenantId: input.tenantId,
+    blueprintId: template.printifyBlueprintId,
+    printProviderId: template.printifyPrintProviderId,
+    preferredAccountId: input.preferredAccountId,
+  });
+  const effectiveStoreColors = applyEffectivePrintifyColorHexes(storeColors, cachedVariants);
   const { effectiveVariantIds, effectiveSizesForPayload } = computeEnabledVariantSelection(
     cachedVariants,
     selectedColorNames,
@@ -2478,6 +2517,7 @@ async function resolvePrintifyProductPublishInput(input: {
   if (effectiveVariantIds.length === 0) {
     throw new Error("No selected Printify variants for publish");
   }
+  assertPrintifyVariantLimit(effectiveVariantIds);
 
   const baseRetailPriceUSD = resolveBaseTemplatePrice({
     templateBasePriceUsd: template.basePriceUsd,
@@ -2539,10 +2579,7 @@ async function resolvePrintifyProductPublishInput(input: {
     for (const color of effectiveStoreColors) {
       colorNameToId.set(color.name.trim().toLowerCase(), color.id);
     }
-    const colorGroups = resolveColorGroups(
-      effectiveStoreColors,
-      input.globalColorGroupOverrides,
-    );
+    const colorGroups = resolveColorGroups(effectiveStoreColors, input.globalColorGroupOverrides);
     const lightVariantIds: number[] = [];
     const darkVariantIds: number[] = [];
 

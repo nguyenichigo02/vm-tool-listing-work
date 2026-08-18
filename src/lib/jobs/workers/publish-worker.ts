@@ -3,6 +3,7 @@ import { DelayedError, type Job, UnrecoverableError, Worker } from "bullmq";
 import { prisma } from "@/lib/db";
 import { PrintifyRateLimitError } from "@/lib/printify/client";
 import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
+import { PrintifyVariantLimitError } from "@/lib/printify/variant-limit";
 import {
   AmbiguousExternalWriteError,
   type PublishErrorCode,
@@ -475,6 +476,17 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
 
         if (error instanceof DelayedError) {
           throw error;
+        }
+
+        if (error instanceof PrintifyVariantLimitError) {
+          await finalizeFailedPublishAttemptIdempotently({
+            listingId: job.data.listingId,
+            publishAttemptId: job.data.publishAttemptId,
+            error,
+            errorCode: "PRINTIFY_VARIANT_LIMIT_EXCEEDED",
+            userMessage: error.message,
+          });
+          throw new UnrecoverableError(error.message);
         }
 
         if (error instanceof AmbiguousExternalWriteError) {

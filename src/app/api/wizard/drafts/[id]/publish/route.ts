@@ -8,8 +8,18 @@ import { validateSession } from "@/lib/auth/session";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
 import { normalizeMoneyValue, resolveBaseTemplatePrice } from "@/lib/pricing/template-pricing";
+import type { DraftVariantPreflightResult } from "@/lib/publish/variant-preflight";
+import { loadDraftVariantPreflight } from "@/lib/publish/variant-preflight";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
+import {
+  draftChangedDuringPublishBody,
+  noVariantsSelectedBody,
+  variantCheckUnavailableBody,
+  variantLimitExceededBody,
+} from "./variant-limit-response";
+
+class DraftChangedDuringPublishError extends Error {}
 
 type DraftDesignSelection = {
   id: string;
@@ -46,6 +56,7 @@ type ExistingListingForPublish = {
     stage: string;
     status: string;
     publishAttemptId?: string | null;
+    progressData?: Prisma.JsonValue | null;
   }>;
 };
 
@@ -82,14 +93,22 @@ function nextAttemptNo(listing: { publishAttempts?: Array<{ attemptNo: number }>
 function shouldCarryForwardStage(input: {
   listing: ExistingListingForPublish;
   stage: "SHOPIFY" | "PRINTIFY";
+  selectionFingerprint: string;
 }): boolean {
   const previousJob = latestSucceededJobForStage(input.listing, input.stage);
   if (previousJob?.status !== "SUCCEEDED") return false;
 
-  if (input.stage === "SHOPIFY") {
-    return Boolean(input.listing.shopifyProductId);
-  }
-  return Boolean(input.listing.printifyProductId);
+  if (input.stage === "SHOPIFY") return Boolean(input.listing.shopifyProductId);
+  return (
+    readSelectionFingerprint(previousJob.progressData) === input.selectionFingerprint &&
+    Boolean(input.listing.printifyProductId)
+  );
+}
+
+function readSelectionFingerprint(value: Prisma.JsonValue | null | undefined): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const fingerprint = (value as Prisma.JsonObject).selectionFingerprint;
+  return typeof fingerprint === "string" ? fingerprint : null;
 }
 
 function latestSucceededJobForStage(
@@ -113,6 +132,7 @@ async function createPublishAttemptForListing(input: {
   };
   draftId: string;
   tenantId: string;
+  variantPreflight: DraftVariantPreflightResult;
 }) {
   const attempt = await input.tx.publishAttempt.create({
     data: {
@@ -125,12 +145,22 @@ async function createPublishAttemptForListing(input: {
     },
   });
 
-  const shopifyStatus = shouldCarryForwardStage({ listing: input.listing, stage: "SHOPIFY" })
+  const printifyStatus = shouldCarryForwardStage({
+    listing: input.listing,
+    stage: "PRINTIFY",
+    selectionFingerprint: input.variantPreflight.selectionFingerprint,
+  })
     ? "SUCCEEDED"
     : "PENDING";
-  const printifyStatus = shouldCarryForwardStage({ listing: input.listing, stage: "PRINTIFY" })
-    ? "SUCCEEDED"
-    : "PENDING";
+  const shopifyStatus =
+    printifyStatus === "SUCCEEDED" &&
+    shouldCarryForwardStage({
+      listing: input.listing,
+      stage: "SHOPIFY",
+      selectionFingerprint: input.variantPreflight.selectionFingerprint,
+    })
+      ? "SUCCEEDED"
+      : "PENDING";
   const shopifyResumeFromAttemptId =
     shopifyStatus === "SUCCEEDED"
       ? latestSucceededJobForStage(input.listing, "SHOPIFY")?.publishAttemptId
@@ -157,9 +187,13 @@ async function createPublishAttemptForListing(input: {
         stage: "SHOPIFY",
         status: shopifyStatus,
         completedAt: shopifyStatus === "SUCCEEDED" ? new Date() : null,
-        progressData: shopifyResumeFromAttemptId
-          ? { resumedFromAttemptId: shopifyResumeFromAttemptId }
-          : Prisma.DbNull,
+        progressData: {
+          selectionFingerprint: input.variantPreflight.selectionFingerprint,
+          selectedVariantCount: input.variantPreflight.selectedCount,
+          ...(shopifyResumeFromAttemptId
+            ? { resumedFromAttemptId: shopifyResumeFromAttemptId }
+            : {}),
+        },
       },
       {
         listingId: input.listing.id,
@@ -168,9 +202,14 @@ async function createPublishAttemptForListing(input: {
         stage: "PRINTIFY",
         status: printifyStatus,
         completedAt: printifyStatus === "SUCCEEDED" ? new Date() : null,
-        progressData: printifyResumeFromAttemptId
-          ? { resumedFromAttemptId: printifyResumeFromAttemptId }
-          : Prisma.DbNull,
+        progressData: {
+          selectionFingerprint: input.variantPreflight.selectionFingerprint,
+          selectedVariantCount: input.variantPreflight.selectedCount,
+          enabledVariantIds: input.variantPreflight.enabledVariantIds,
+          ...(printifyResumeFromAttemptId
+            ? { resumedFromAttemptId: printifyResumeFromAttemptId }
+            : {}),
+        },
       },
     ],
   });
@@ -328,10 +367,36 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     );
   }
 
-  const listings = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw(
-      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${session.tenantId}), hashtext(${draftId}))`,
-    );
+  let variantPreflight: Awaited<ReturnType<typeof loadDraftVariantPreflight>>;
+  try {
+    variantPreflight = await loadDraftVariantPreflight({ ...draft, template });
+  } catch (error) {
+    console.error("[PublishRoute] Variant preflight unavailable", {
+      draftId,
+      storeId: draft.storeId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return NextResponse.json(variantCheckUnavailableBody(), { status: 503 });
+  }
+  if (variantPreflight.exceeded) {
+    return NextResponse.json(variantLimitExceededBody(variantPreflight), { status: 422 });
+  }
+  if (variantPreflight.selectedCount === 0) {
+    return NextResponse.json(noVariantsSelectedBody(), { status: 422 });
+  }
+
+  let listings: PublishListingResponse[];
+  try {
+    listings = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw(
+        Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${session.tenantId}), hashtext(${draftId}))`,
+      );
+      const [lockedDraft] = await tx.$queryRaw<Array<{ updatedAt: Date }>>(
+        Prisma.sql`SELECT updated_at AS "updatedAt" FROM wizard_drafts WHERE id = ${draftId} AND tenant_id = ${session.tenantId} FOR UPDATE`,
+      );
+      if (!lockedDraft || lockedDraft.updatedAt.getTime() !== draft.updatedAt.getTime()) {
+        throw new DraftChangedDuringPublishError();
+      }
 
     const createdListings: PublishListingResponse[] = [];
 
@@ -348,7 +413,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         include: {
           publishAttempts: { select: { id: true, attemptNo: true } },
           publishJobs: {
-            select: { stage: true, status: true, publishAttemptId: true },
+            select: { stage: true, status: true, publishAttemptId: true, progressData: true },
             orderBy: { createdAt: "desc" },
           },
         },
@@ -371,6 +436,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             listing: existingListing,
             draftId,
             tenantId: session.tenantId,
+            variantPreflight,
           });
         }
         continue;
@@ -405,6 +471,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         listing: { ...listing, publishJobs: [], publishAttempts: [] },
         draftId,
         tenantId: session.tenantId,
+        variantPreflight,
       });
 
       createdListings.push({
@@ -431,7 +498,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         include: {
           publishAttempts: { select: { id: true, attemptNo: true } },
           publishJobs: {
-            select: { stage: true, status: true, publishAttemptId: true },
+            select: { stage: true, status: true, publishAttemptId: true, progressData: true },
             orderBy: { createdAt: "desc" },
           },
         },
@@ -454,6 +521,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             listing: existingListing,
             draftId,
             tenantId: session.tenantId,
+            variantPreflight,
           });
         }
         continue;
@@ -488,6 +556,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         listing: { ...listing, publishJobs: [], publishAttempts: [] },
         draftId,
         tenantId: session.tenantId,
+        variantPreflight,
       });
 
       createdListings.push({
@@ -506,8 +575,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       data: { status: "PUBLISHED" },
     });
 
-    return createdListings;
-  });
+      return createdListings;
+    });
+  } catch (error) {
+    if (error instanceof DraftChangedDuringPublishError) {
+      return NextResponse.json(draftChangedDuringPublishBody(), { status: 409 });
+    }
+    throw error;
+  }
 
   return NextResponse.json({ listings });
 }

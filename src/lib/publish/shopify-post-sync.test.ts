@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { resolveActualOrderedSizes } from "./shopify-post-sync";
+
+describe("resolveActualOrderedSizes", () => {
+  it("removes configured sizes absent from actual Printify rows", () => {
+    assert.deepEqual(
+      resolveActualOrderedSizes(
+        ["XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL"],
+        ["S", "M", "L", "XL", "2XL", "3XL", "4XL"],
+      ),
+      ["S", "M", "L", "XL", "2XL", "3XL", "4XL"],
+    );
+  });
+
+  it("appends actual unconfigured sizes in apparel order", () => {
+    assert.deepEqual(resolveActualOrderedSizes(["M", "S"], ["S", "M", "XS"]), ["M", "S", "XS"]);
+  });
+});
 
 describe("Shopify post-sync repair source contract", () => {
   const source = readFileSync(new URL("./shopify-post-sync.ts", import.meta.url), "utf8");
@@ -36,13 +53,10 @@ describe("Shopify post-sync repair source contract", () => {
     assert.match(source, /has no media/);
   });
 
-  it("does not derive Size order directly from Printify row order", () => {
+  it("filters configured Size order through actual Printify rows", () => {
     assert.match(source, /sizesInOrder/);
     assert.match(source, /APPAREL_SIZE_ORDER/);
-    assert.doesNotMatch(
-      source,
-      /const orderedSizes = uniqueInOrder\(input\.printifyRows\.map\(\(row\) => row\.size\)\);/,
-    );
+    assert.match(source, /resolveActualOrderedSizes/);
   });
 
   it("emits phase changes at the actual post-sync step boundaries", () => {

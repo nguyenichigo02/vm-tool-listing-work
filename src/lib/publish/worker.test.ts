@@ -355,6 +355,35 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
     assert.doesNotMatch(pairLoopSource, /enabledSet\.has\(variant\.variantId\).*continue/s);
   });
 
+  it("checks the exact variant limit before recording the first external write", () => {
+    const resolverIndex = source.indexOf("async function resolvePrintifyProductPublishInput");
+    const resolverSource = source.slice(
+      resolverIndex,
+      source.indexOf("async function publishExistingPrintifyDraftProduct", resolverIndex),
+    );
+    const limitIndex = resolverSource.indexOf(
+      "assertPrintifyVariantLimit(selection.effectiveVariantIds)",
+    );
+    const writeMarkerIndex = resolverSource.indexOf("await input.beforeExternalWrite?.()");
+    const commercialRefreshIndex = resolverSource.indexOf(
+      "await ensureVariantCostCache",
+      writeMarkerIndex,
+    );
+    const uploadIndex = resolverSource.indexOf("await ensurePrintifyImage", writeMarkerIndex);
+
+    assert.ok(limitIndex > -1, "variant limit assertion should exist");
+    assert.ok(writeMarkerIndex > limitIndex, "write marker must follow the limit assertion");
+    assert.ok(
+      commercialRefreshIndex > writeMarkerIndex,
+      "commercial cache refresh must follow the write marker",
+    );
+    assert.ok(uploadIndex > writeMarkerIndex, "image upload must follow the write marker");
+  });
+
+  it("rethrows typed variant overflow so BullMQ can classify it as terminal", () => {
+    assert.match(channelSource, /if \(err instanceof PrintifyVariantLimitError\) throw err;/);
+  });
+
   it("persists each paired Printify image id immediately after its own upload", () => {
     const uploadPattern = /const lightImageId = await ensurePrintifyImage/;
     const uploadMatches = [...source.matchAll(new RegExp(uploadPattern.source, "g"))];

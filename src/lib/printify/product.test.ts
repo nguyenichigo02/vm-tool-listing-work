@@ -13,12 +13,14 @@ import {
 } from "./client";
 import {
   buildPrintifyProductPayload,
+  createOrUpdatePrintifyProduct,
   ensurePrintifyImage,
   PrintifyMockupTimeoutError,
   parsePrintifyMockupImages,
   pollPrintifyMockups,
   resolvePrintifyUploadUrl,
 } from "./product";
+import { PrintifyVariantLimitError } from "./variant-limit";
 
 const placementData = {
   version: "2.1" as const,
@@ -82,6 +84,37 @@ test("buildPrintifyProductPayload includes one placeholder per enabled placement
   );
   assert.equal("visible" in payload, false);
   assert.equal("is_locked" in payload, false);
+});
+
+test("createOrUpdatePrintifyProduct rejects overflow instead of silently disabling variants", async () => {
+  let createCalls = 0;
+  const client = {
+    createProduct: async () => {
+      createCalls += 1;
+      return { id: "unexpected", title: "unexpected", images: [] };
+    },
+  } as unknown as PrintifyClient;
+
+  await assert.rejects(
+    createOrUpdatePrintifyProduct({
+      client,
+      shopId: 1,
+      blueprintId: 1,
+      printProviderId: 2,
+      variantIds: Array.from({ length: 101 }, (_, index) => index + 1),
+      variants: Array.from({ length: 101 }, (_, index) => ({
+        id: index + 1,
+        price: 2000,
+        is_enabled: true,
+      })),
+      imageId: "image",
+      placementData,
+      title: "Overflow",
+      description: "Overflow",
+    }),
+    PrintifyVariantLimitError,
+  );
+  assert.equal(createCalls, 0);
 });
 
 test("buildPrintifyProductPayload normalizes placement with per-view print areas", () => {

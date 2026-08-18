@@ -205,6 +205,7 @@ export default function Step3PreviewPage() {
   // Per-color size selection: colorId → Set<size>
   const [storeSizes, setStoreSizes] = useState<Array<{ size: string; costDeltaCents: number; isAvailable: boolean }>>([]);
   const [sizesByColorId, setSizesByColorId] = useState<Map<string, Set<string>>>(new Map());
+  const [availableSizesByColorName, setAvailableSizesByColorName] = useState<Record<string, string[]>>({});
   const [error, setError] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
   const authedUser = useAuthedUser();
@@ -347,7 +348,10 @@ export default function Step3PreviewPage() {
         if (!r.ok) throw new Error("Failed to fetch wizard config");
         return r.json();
       }),
-      fetch(`/api/stores/${storeId}/sizes`, { signal: controller.signal }).then((r) => {
+      fetch(
+        `/api/stores/${storeId}/sizes${draft.templateId ? `?templateId=${encodeURIComponent(draft.templateId)}` : ""}`,
+        { signal: controller.signal },
+      ).then((r) => {
         if (!r.ok) return null;
         return r.json();
       }).catch((err) => {
@@ -389,6 +393,7 @@ export default function Step3PreviewPage() {
           templateEnabledSizes.length === 0 || templateEnabledSizes.includes(s.size),
         );
         setStoreSizes(availableSizes);
+        setAvailableSizesByColorName(sizeData?.availableSizesByColor ?? {});
 
         // Init per-color sizes from draft or template
         const draftSizesByColor = (draft as any)?.enabledSizesByColor as Record<string, string[]> | null;
@@ -1554,7 +1559,12 @@ export default function Step3PreviewPage() {
             sizes={storeSizes}
             selectedColors={storeColors
               .filter((c) => selectedColorIds.has(c.id))
-              .map((c) => ({ id: c.id, name: c.name, hex: c.hex }))}
+              .map((c) => ({
+                id: c.id,
+                name: c.name,
+                hex: c.hex,
+                availableSizes: new Set(availableSizesByColorName[c.name] ?? []),
+              }))}
             sizesByColorId={sizesByColorId}
             onToggle={toggleSize}
             onSelectAll={selectAllSizes}

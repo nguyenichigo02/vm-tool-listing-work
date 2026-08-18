@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildChecklist } from "./checklist";
+import { buildChecklist as buildChecklistImpl } from "./checklist";
+
+const validVariantLimit = {
+  selectedCount: 100,
+  limit: 100,
+  excessCount: 0,
+  exceeded: false,
+  enabledVariantIds: Array.from({ length: 100 }, (_, index) => index + 1),
+};
+
+function buildChecklist(draft: any) {
+  return buildChecklistImpl(draft, { variantLimit: validVariantLimit });
+}
 
 const placement = {
   version: "2.1",
@@ -35,6 +47,7 @@ function legacyDraftWithMockups(images: ImageInput[]) {
   return {
     designId: "design_1",
     enabledColorIds: ["blue", "gold"],
+    placementOverride: placement,
     store: {
       colors: [
         { id: "blue", name: "Royal Blue" },
@@ -55,10 +68,20 @@ function legacyDraftWithMockups(images: ImageInput[]) {
       height: 1000,
       dpi: 300,
     },
+    draftDesigns: [
+      {
+        id: "draft-design-legacy",
+        designId: "design_1",
+        sortOrder: 0,
+        aiContent: { title: "Title" },
+        design: { id: "design_1", name: "Design 1" },
+      },
+    ],
     mockupsStale: false,
     mockupJobs: [
       {
         id: "job-legacy",
+        draftDesignId: "draft-design-legacy",
         designId: "design_1",
         status: "completed",
         createdAt: "2026-05-24T10:00:00.000Z",
@@ -72,6 +95,7 @@ function multiDesignDraft() {
   return {
     designId: "design_a",
     enabledColorIds: ["blue", "gold"],
+    placementOverride: placement,
     store: {
       colors: [
         { id: "blue", name: "Royal Blue" },
@@ -97,6 +121,7 @@ function multiDesignDraft() {
         id: "draft-design-a",
         designId: "design_a",
         sortOrder: 0,
+        aiContent: { title: "Design A" },
         design: {
           id: "design_a",
           name: "Design A",
@@ -108,6 +133,7 @@ function multiDesignDraft() {
         id: "draft-design-b",
         designId: "design_b",
         sortOrder: 1,
+        aiContent: { title: "Design B" },
         design: {
           id: "design_b",
           name: "Design B",
@@ -121,6 +147,50 @@ function multiDesignDraft() {
 }
 
 describe("buildChecklist", () => {
+  it("blocks a ready draft when the exact selection exceeds the Printify limit", async () => {
+    const checklist = await buildChecklistImpl(
+      legacyDraftWithMockups(
+        makeImages([
+          {
+            colorName: "Royal Blue",
+            included: true,
+            sourceUrl: "https://images-api.printify.com/mockup/blue.png",
+          },
+          {
+            colorName: "Gold",
+            included: true,
+            sourceUrl: "https://images-api.printify.com/mockup/gold.png",
+          },
+        ]),
+      ),
+      {
+        variantLimit: {
+          selectedCount: 106,
+          limit: 100,
+          excessCount: 6,
+          exceeded: true,
+          enabledVariantIds: Array.from({ length: 106 }, (_, index) => index + 1),
+        },
+      },
+    );
+
+    assert.equal(checklist.variantCount, 106);
+    assert.equal(checklist.variantExcessCount, 6);
+    assert.equal(checklist.variantLimitValid, false);
+    assert.equal(checklist.variantLimitCheckAvailable, true);
+    assert.equal(checklist.readyToPublish, false);
+  });
+
+  it("blocks publish when the Printify variant check is unavailable", async () => {
+    const checklist = await buildChecklistImpl(legacyDraftWithMockups([]), {
+      variantLimit: null,
+    });
+
+    assert.equal(checklist.variantCount, null);
+    assert.equal(checklist.variantLimitCheckAvailable, false);
+    assert.equal(checklist.readyToPublish, false);
+  });
+
   it("counts included mockup images per selected color for the legacy single design", async () => {
     const checklist = await buildChecklist(
       legacyDraftWithMockups(
@@ -298,25 +368,6 @@ describe("buildChecklist", () => {
   });
 
   it("marks contentComplete when only title is provided (description and tags optional)", async () => {
-    const checklist = await buildChecklist(
-      legacyDraftWithMockups(
-        makeImages([
-          {
-            colorName: "Royal Blue",
-            included: true,
-            compositeUrl: "https://images-api.printify.com/mockup/blue.png",
-            sourceUrl: "https://images-api.printify.com/mockup/blue.png",
-          },
-          {
-            colorName: "Gold",
-            included: true,
-            compositeUrl: "https://images-api.printify.com/mockup/gold.png",
-            sourceUrl: "https://images-api.printify.com/mockup/gold.png",
-          },
-        ]),
-      ),
-    );
-
     // Override aiContent to only have title
     const draft = legacyDraftWithMockups(
       makeImages([

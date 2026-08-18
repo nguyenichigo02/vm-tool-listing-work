@@ -1,7 +1,11 @@
 "use client";
 
-import { useState, useMemo } from "react";
-import { Ruler, CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Ruler } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  countSelectedAvailableCombinations,
+  PRINTIFY_MAX_ENABLED_VARIANTS,
+} from "@/lib/printify/variant-limit";
 
 type SizeEntry = {
   size: string;
@@ -38,24 +42,23 @@ export function SizePicker({
   onSelectAll,
   onClearAll,
 }: Props) {
-  const [activeColorId, setActiveColorId] = useState<string | null>(
-    selectedColors[0]?.id ?? null,
-  );
+  const [activeColorId, setActiveColorId] = useState<string | null>(selectedColors[0]?.id ?? null);
 
   // Keep active tab valid when colors change
   const activeId = selectedColors.some((c) => c.id === activeColorId)
     ? activeColorId
-    : selectedColors[0]?.id ?? null;
+    : (selectedColors[0]?.id ?? null);
 
   const activeColor = selectedColors.find((c) => c.id === activeId) ?? null;
-  const enabledForActive = activeId ? (sizesByColorId.get(activeId) ?? new Set<string>()) : new Set<string>();
+  const enabledForActive = activeId
+    ? (sizesByColorId.get(activeId) ?? new Set<string>())
+    : new Set<string>();
 
-  // Total selected sizes across all colors (for summary badge)
-  const totalSelected = useMemo(() => {
-    let total = 0;
-    for (const [, sizesSet] of sizesByColorId) total += sizesSet.size;
-    return total;
-  }, [sizesByColorId]);
+  const totalSelected = useMemo(
+    () => countSelectedAvailableCombinations(selectedColors, sizesByColorId),
+    [selectedColors, sizesByColorId],
+  );
+  const exceedsVariantLimit = totalSelected > PRINTIFY_MAX_ENABLED_VARIANTS;
 
   if (sizes.length === 0 || selectedColors.length === 0) return null;
 
@@ -69,16 +72,20 @@ export function SizePicker({
         </h3>
         {totalSelected > 0 && (
           <span
+            role={exceedsVariantLimit ? "alert" : undefined}
             style={{
               fontSize: "0.72rem",
               padding: "2px 8px",
               borderRadius: 20,
-              background: "rgba(159,232,112,0.15)",
-              color: "var(--color-wise-green)",
+              background: exceedsVariantLimit ? "rgba(239,68,68,0.12)" : "rgba(159,232,112,0.15)",
+              color: exceedsVariantLimit ? "#ef4444" : "var(--color-wise-green)",
               fontWeight: 600,
             }}
           >
-            {totalSelected} size đã chọn
+            {totalSelected}/{PRINTIFY_MAX_ENABLED_VARIANTS} biến thể Printify
+            {exceedsVariantLimit
+              ? ` — vượt quá ${totalSelected - PRINTIFY_MAX_ENABLED_VARIANTS}`
+              : ""}
           </span>
         )}
       </div>
@@ -130,9 +137,7 @@ export function SizePicker({
                   }}
                 />
                 <span>{color.name.split(" ").slice(-2).join(" ")}</span>
-                {count > 0 && (
-                  <span style={{ opacity: 0.6, fontSize: "0.7rem" }}>({count})</span>
-                )}
+                {count > 0 && <span style={{ opacity: 0.6, fontSize: "0.7rem" }}>({count})</span>}
               </button>
             );
           })}
@@ -228,7 +233,9 @@ export function SizePicker({
                     gap: 5,
                     padding: "5px 10px",
                     borderRadius: 8,
-                    border: on ? "1px solid var(--color-wise-green)" : "1px solid var(--border-default)",
+                    border: on
+                      ? "1px solid var(--color-wise-green)"
+                      : "1px solid var(--border-default)",
                     backgroundColor: isDisabled
                       ? "rgba(148,163,184,0.06)"
                       : on

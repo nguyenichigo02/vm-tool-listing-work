@@ -1,20 +1,21 @@
 import { PRODUCT_DEFAULTS } from "@/lib/config/runtime-controls";
-import { resolveColorGroups, type EffectiveColorGroup } from "@/lib/designs/color-classifier";
+import { prisma } from "@/lib/db";
+import { type EffectiveColorGroup, resolveColorGroups } from "@/lib/designs/color-classifier";
 import { loadColorGroupOverrideMap } from "@/lib/designs/color-group-overrides";
 import { applyEffectivePrintifyColorHexes } from "@/lib/designs/effective-color-hex";
-import { prisma } from "@/lib/db";
 import { getLatestJobByDraftDesignId } from "@/lib/mockup/multi-design";
 import { isRealPrintifyMockupMedia } from "@/lib/mockup/real-printify-media";
 import { migratePlacementOnRead } from "@/lib/placement/migrate";
-import { validatePlacementSet } from "@/lib/placement/validate";
+import type { DesignMeta, PlacementData } from "@/lib/placement/types";
 import { DEFAULT_PRINT_AREA } from "@/lib/placement/types";
-import type { PlacementData, DesignMeta } from "@/lib/placement/types";
-import {
-  getIndependentDraftDesigns,
-  hasAiTitle,
-} from "@/lib/wizard/publish-units";
+import { validatePlacementSet } from "@/lib/placement/validate";
+import type { PrintifyVariantLimitResult } from "@/lib/printify/variant-limit";
+import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
 
-export async function buildChecklist(draft: any) {
+export async function buildChecklist(
+  draft: any,
+  input: { variantLimit: PrintifyVariantLimitResult | null } = { variantLimit: null },
+) {
   const selectedColorIds = new Set((draft.enabledColorIds ?? []) as string[]);
   const template = draft.template || draft.store?.templates?.find((t: any) => t.isDefault) || null;
   const storeColors = (draft.store?.colors ?? []) as Array<{
@@ -101,12 +102,16 @@ export async function buildChecklist(draft: any) {
 
       const lightMockupColors = new Set(
         (lightJob.images ?? [])
-          .filter((img) => img.included && (!requireRealPrintifyMockups || isRealPrintifyMockup(img)))
+          .filter(
+            (img) => img.included && (!requireRealPrintifyMockups || isRealPrintifyMockup(img)),
+          )
           .map((img) => normalizeColorName(img.colorName)),
       );
       const darkMockupColors = new Set(
         (darkJob.images ?? [])
-          .filter((img) => img.included && (!requireRealPrintifyMockups || isRealPrintifyMockup(img)))
+          .filter(
+            (img) => img.included && (!requireRealPrintifyMockups || isRealPrintifyMockup(img)),
+          )
           .map((img) => normalizeColorName(img.colorName)),
       );
 
@@ -160,8 +165,8 @@ export async function buildChecklist(draft: any) {
       const placementData: PlacementData = migratePlacementOnRead(
         draft.placementOverride ?? template?.defaultPlacement,
       );
-      
-      // Clamp small negative coordinates (< 5mm) to 0 to prevent minor drag/drop imprecisions 
+
+      // Clamp small negative coordinates (< 5mm) to 0 to prevent minor drag/drop imprecisions
       // from triggering outside_print_area validation errors.
       clampNegativeCoords(placementData);
 
@@ -181,12 +186,16 @@ export async function buildChecklist(draft: any) {
   }
 
   const mockupsNotStale = !draft.mockupsStale;
+  const variantLimitCheckAvailable = input.variantLimit !== null;
+  const variantLimitValid = input.variantLimit ? !input.variantLimit.exceeded : false;
   const readyToPublish =
     mockupsMatchColors &&
     contentComplete &&
     placementValid &&
     mockupsNotStale &&
-    colorGroupsBalanced;
+    colorGroupsBalanced &&
+    variantLimitCheckAvailable &&
+    variantLimitValid;
 
   return {
     mockupsMatchColors,
@@ -194,6 +203,11 @@ export async function buildChecklist(draft: any) {
     placementValid,
     mockupsNotStale,
     colorGroupsBalanced,
+    variantCount: input.variantLimit?.selectedCount ?? null,
+    variantLimit: input.variantLimit?.limit ?? 100,
+    variantExcessCount: input.variantLimit?.excessCount ?? 0,
+    variantLimitValid,
+    variantLimitCheckAvailable,
     readyToPublish,
   };
 }
@@ -202,7 +216,10 @@ function normalizeColorName(value: string): string {
   return value.trim().toLowerCase();
 }
 
-function isRealPrintifyMockup(image: { compositeUrl?: string | null; sourceUrl?: string | null }): boolean {
+function isRealPrintifyMockup(image: {
+  compositeUrl?: string | null;
+  sourceUrl?: string | null;
+}): boolean {
   if (
     image.sourceUrl?.startsWith("mockup://custom/") ||
     image.sourceUrl?.startsWith("mockup://custom-") ||

@@ -8,20 +8,17 @@
 import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
-import { getDraft, updateDraft, deleteDraft } from "@/lib/wizard/state";
-import { getClientForStore } from "@/lib/printify/account";
-import { ensureVariantCostCache, groupSizes } from "@/lib/printify/variant-catalog";
 import { hasActiveMockupJob, regenerateMockupsForDraft } from "@/lib/mockup/regenerate";
+import { groupSizes } from "@/lib/printify/variant-catalog";
+import { loadDraftVariantPreflight } from "@/lib/publish/variant-preflight";
 import {
   loadTemplateDefaultCollections,
   loadTemplateDefaultTags,
 } from "@/lib/stores/store-service";
+import { deleteDraft, getDraft, updateDraft } from "@/lib/wizard/state";
 import { buildChecklist } from "./checklist";
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -37,43 +34,30 @@ export async function GET(
   // Parse ?expand=sizes for step-5 data bundling
   const url = new URL(request.url);
   const expandParam = url.searchParams.get("expand") ?? "";
-  const expandSet = new Set(expandParam.split(",").map((s) => s.trim()).filter(Boolean));
+  const expandSet = new Set(
+    expandParam
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
 
-  // Run checklist + expansions in parallel
-  const [checklist, sizesData] = await Promise.all([
-    buildChecklist(draft),
+  let variantPreflight: Awaited<ReturnType<typeof loadDraftVariantPreflight>> | null = null;
+  try {
+    variantPreflight = await loadDraftVariantPreflight(draft);
+  } catch (error) {
+    console.error(`[GET drafts/${id}] variant preflight failed:`, {
+      draftId: id,
+      storeId: draft.storeId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 
-    // Expand: sizes with cost data from variant cache
-    expandSet.has("sizes") && draft.storeId
-      ? (async () => {
-          try {
-
-
-            const template =
-              draft.template ??
-              draft.store?.templates?.find((t) => t.isDefault) ??
-              null;
-            if (!template) return null;
-
-            const { client, printifyShopId, externalShopId, tenantId, merchantAccountId } =
-              await getClientForStore(draft.storeId!);
-            const variants = await ensureVariantCostCache({
-              client,
-              printifyShopId,
-              externalShopId,
-              tenantId,
-              blueprintId: template.printifyBlueprintId,
-              printProviderId: template.printifyPrintProviderId,
-              preferredAccountId: merchantAccountId,
-            });
-            return { sizes: groupSizes(variants) };
-          } catch (err) {
-            console.error(`[GET drafts/${id}] sizes expand failed:`, err);
-            return null;
-          }
-        })()
-      : Promise.resolve(undefined),
-  ]);
+  const checklist = await buildChecklist(draft, { variantLimit: variantPreflight });
+  const sizesData = expandSet.has("sizes")
+    ? variantPreflight
+      ? { sizes: groupSizes(variantPreflight.variants) }
+      : null
+    : undefined;
 
   const defaultTagsByTemplateId = await loadTemplateDefaultTags([
     ...(draft.template ? [draft.template.id] : []),
@@ -109,10 +93,7 @@ export async function GET(
   return NextResponse.json(response);
 }
 
-export async function PATCH(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -152,10 +133,7 @@ export async function PATCH(
   }
 }
 
-export async function DELETE(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

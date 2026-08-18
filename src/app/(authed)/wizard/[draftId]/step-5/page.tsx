@@ -54,6 +54,11 @@ interface Checklist {
   placementValid: boolean;
   mockupsNotStale: boolean;
   colorGroupsBalanced?: boolean;
+  variantCount: number | null;
+  variantLimit: number;
+  variantExcessCount: number;
+  variantLimitValid: boolean;
+  variantLimitCheckAvailable: boolean;
   readyToPublish: boolean;
 }
 
@@ -1197,6 +1202,20 @@ export default function Step5ReviewPage() {
               ok={localChecklist.mockupsNotStale}
               label="Mockup cập nhật (không bị outdated)"
               linkLabel="Tạo lại"
+              linkHref={`/wizard/${draftId}/step-3`}
+            />
+            <ChecklistItem
+              ok={localChecklist.variantLimitCheckAvailable && localChecklist.variantLimitValid}
+              label={
+                localChecklist.variantLimitCheckAvailable
+                  ? `Biến thể Printify: ${localChecklist.variantCount}/${localChecklist.variantLimit}${
+                      localChecklist.variantLimitValid
+                        ? ""
+                        : ` — vượt quá ${localChecklist.variantExcessCount}`
+                    }`
+                  : "Chưa kiểm tra được số lượng biến thể Printify"
+              }
+              linkLabel="Quay lại chọn màu/size"
               linkHref={`/wizard/${draftId}/step-3`}
             />
           </div>

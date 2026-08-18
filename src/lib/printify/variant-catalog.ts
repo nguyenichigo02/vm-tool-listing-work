@@ -129,6 +129,33 @@ const defaultDependencies: VariantCatalogDependencies = {
  */
 const inFlightCache = new Map<string, Promise<CachedVariant[]>>();
 
+/** Read exact selection data without creating temporary Printify products. */
+export async function readVariantCatalogForSelection(
+  input: {
+    printifyShopId: string;
+    tenantId: string;
+    blueprintId: number;
+    printProviderId: number;
+    preferredAccountId: string | null;
+  },
+  dependencies: VariantCatalogDependencies = defaultDependencies,
+): Promise<CachedVariant[]> {
+  const [catalog, commercialRows] = await Promise.all([
+    dependencies.readCatalog(catalogInput(input)),
+    dependencies.readCommercialRows({
+      printifyShopId: input.printifyShopId,
+      blueprintId: input.blueprintId,
+      printProviderId: input.printProviderId,
+    }),
+  ]);
+  const commercialIds = new Set(commercialRows.map((row) => row.variantId));
+  const availabilityIsComplete = catalog.variants.every((variant) => commercialIds.has(variant.id));
+  if (!isWithinFreshWindow(commercialRows) || !availabilityIsComplete) {
+    throw new Error("Fresh Printify variant availability is unavailable");
+  }
+  return mergeCatalogAndCommercialRows(catalog.variants, commercialRows);
+}
+
 /**
  * Ensure variant cost cache exists for blueprint+provider.
  * Creates dummy product(s) on Printify to fetch costs, then deletes them.

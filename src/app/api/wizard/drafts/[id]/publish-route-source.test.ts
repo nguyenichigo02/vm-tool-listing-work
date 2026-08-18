@@ -11,6 +11,7 @@ describe("wizard publish route queue contract", () => {
       /pg_advisory_xact_lock\(hashtext\(\$\{session\.tenantId\}\), hashtext\(\$\{draftId\}\)\)/,
     );
     assert.match(source, /prisma\.\$transaction/);
+    assert.match(source, /FROM wizard_drafts[\s\S]*FOR UPDATE/);
   });
 
   it("creates publish attempts, attempt-scoped jobs, and outbox rows", () => {
@@ -39,5 +40,16 @@ describe("wizard publish route queue contract", () => {
   it("does not run publish workers inline in the web process", () => {
     assert.doesNotMatch(source, /runPublishWorker/);
     assert.doesNotMatch(source, /runPublishWorkersWithConcurrency/);
+  });
+
+  it("runs variant preflight before the transaction", () => {
+    const preflightIndex = source.indexOf("await loadDraftVariantPreflight");
+    const transactionIndex = source.indexOf("await prisma.$transaction");
+
+    assert.ok(preflightIndex >= 0);
+    assert.ok(transactionIndex >= 0);
+    assert.ok(preflightIndex < transactionIndex);
+    assert.match(source, /status:\s*422/);
+    assert.match(source, /status:\s*503/);
   });
 });

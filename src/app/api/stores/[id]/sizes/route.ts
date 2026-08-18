@@ -75,10 +75,14 @@ export async function GET(
     });
 
     const sizes = groupSizes(variants);
+    const availableSizesByColor = groupAvailableSizesByColor(
+      variants.filter((variant) => variant.isAvailable),
+    );
 
     return NextResponse.json({
       sizes,
       enabledSizes,
+      availableSizesByColor,
     }, {
       headers: { "Cache-Control": "private, max-age=120" },
     });
@@ -107,10 +111,17 @@ export async function GET(
       costCents: 0,
       costDeltaCents: 0,
     }));
+    const availableSizesByColor = groupAvailableSizesByColor(
+      catalogResponse.variants.map((variant) => ({
+        colorName: variant.options.color ?? "Unknown",
+        size: variant.options.size ?? "ONE_SIZE",
+      })),
+    );
 
     return NextResponse.json({
       sizes,
       enabledSizes,
+      availableSizesByColor,
       pricing: "unavailable",
       warning:
         "Không lấy được giá Printify. Variants vẫn dùng được, nhưng size delta sẽ = $0.",
@@ -118,4 +129,18 @@ export async function GET(
       headers: { "Cache-Control": "private, max-age=120" },
     });
   }
+}
+
+function groupAvailableSizesByColor(
+  variants: Array<{ colorName: string; size: string }>,
+): Record<string, string[]> {
+  const sizesByColor = new Map<string, Set<string>>();
+  for (const variant of variants) {
+    const sizes = sizesByColor.get(variant.colorName) ?? new Set<string>();
+    sizes.add(variant.size);
+    sizesByColor.set(variant.colorName, sizes);
+  }
+  return Object.fromEntries(
+    [...sizesByColor.entries()].map(([colorName, sizes]) => [colorName, [...sizes]]),
+  );
 }

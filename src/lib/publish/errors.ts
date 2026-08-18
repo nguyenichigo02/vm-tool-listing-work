@@ -1,4 +1,5 @@
 export type PublishErrorCode =
+  | "PRINTIFY_VARIANT_LIMIT_EXCEEDED"
   | "PRINTIFY_RATE_LIMITED"
   | "PRINTIFY_AMBIGUOUS_WRITE"
   | "PRINTIFY_AUTHENTICATION_FAILED"
@@ -14,6 +15,8 @@ export type PublishErrorCode =
   | "UNKNOWN";
 
 const PUBLISH_ERROR_MESSAGES: Record<PublishErrorCode, string> = {
+  PRINTIFY_VARIANT_LIMIT_EXCEEDED:
+    "Số biến thể Printify vượt quá giới hạn 100. Hãy bỏ bớt màu hoặc size rồi publish lại.",
   PRINTIFY_RATE_LIMITED: "Printify đang giới hạn tần suất yêu cầu. Hệ thống sẽ tự thử lại.",
   PRINTIFY_AMBIGUOUS_WRITE:
     "Chưa xác nhận được trạng thái cập nhật trên Printify. Vui lòng kiểm tra sản phẩm và thử lại thủ công.",
