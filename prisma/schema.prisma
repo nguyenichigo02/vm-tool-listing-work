@@ -242,6 +242,7 @@ model Store {
   shopifyDomain     String      @map("shopify_domain") // mystore.myshopify.com
   shopifyShopId     String?     @map("shopify_shop_id") // gid://shopify/Shop/...
   shopifyCurrencyCode String?   @map("shopify_currency_code")
+  shopifyStoreName  String?     @map("shopify_store_name")
   printifyShopId    String?     @unique @map("printify_shop_id") // 1 shop = 1 store
   printifyShopTitle String?     @map("printify_shop_title") // Cached shop display name
   inkhubShopId      Int?        @map("inkhub_shop_id") // Inkhub shop id; stable sync key

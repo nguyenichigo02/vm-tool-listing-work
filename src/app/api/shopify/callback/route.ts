@@ -13,6 +13,7 @@ import {
   parseOAuthState,
 } from "@/lib/shopify/oauth";
 import { ShopifyClient } from "@/lib/shopify/client";
+import { normalizeShopifyStoreName } from "@/lib/shopify/store-name";
 import { requireFeature } from "@/lib/auth/guards";
 import { logAudit, getRequestInfo } from "@/lib/audit";
 import { prisma } from "@/lib/db";
@@ -97,6 +98,7 @@ export async function GET(request: Request) {
         shopifyDomain: cleanShop,
         shopifyShopId: shopInfo.id,
         shopifyCurrencyCode: shopInfo.currencyCode,
+        shopifyStoreName: normalizeShopifyStoreName(shopInfo.name),
         name: shopInfo.name || undefined,
         status: "ACTIVE",
       },

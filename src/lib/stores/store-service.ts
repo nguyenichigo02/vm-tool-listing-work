@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db";
 import { encrypt, decrypt } from "@/lib/crypto/envelope";
 import { PrintifyClient } from "@/lib/printify/client";
 import { ShopifyClient } from "@/lib/shopify/client";
+import { normalizeShopifyStoreName } from "@/lib/shopify/store-name";
 import { getPresetStatusSync } from "@/lib/stores/preset";
 import { enrichColorHex } from "@/lib/printify/color-hex";
 import { normalizeCompositeRegionPx } from "@/lib/mockup/custom-library";
@@ -228,11 +229,16 @@ export async function testStoreConnection(storeId: string) {
     newStatus = isAuthError ? "TOKEN_EXPIRED" : "ERROR";
   }
 
+  const shopifyStoreName = shopifyResult.ok
+    ? normalizeShopifyStoreName(shopifyResult.shopName ?? "")
+    : null;
+
   await prisma.store.update({
     where: { id: storeId },
     data: {
       status: newStatus,
       lastHealthCheck: new Date(),
+      ...(shopifyStoreName ? { shopifyStoreName } : {}),
     },
   });
 
