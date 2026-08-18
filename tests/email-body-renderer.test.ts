@@ -4,6 +4,7 @@ import {
   buildEmailFrameDocument,
   decodeHtmlEntities,
   htmlToReadableText,
+  hasUnresolvedInlineImageReference,
   isHtmlEmail,
   sanitizeEmailHtml,
 } from "../src/lib/mailboxes/email-body-renderer";
@@ -82,6 +83,19 @@ describe("email body rendering helpers", () => {
     expect(html).toContain('src="https://example.com/pixel.png"');
   });
 
+  it("keeps safe inline data image URLs for resolved Gmail CIDs", () => {
+    const html = sanitizeEmailHtml('<img src="data:image/jpeg;base64,ZmFrZQ==" alt="photo">');
+
+    expect(html).toContain('src="data:image/jpeg;base64,ZmFrZQ=="');
+  });
+
+  it("detects cached HTML bodies that still contain unresolved CID images", () => {
+    expect(hasUnresolvedInlineImageReference('<img src="cid:image0.jpeg" alt="image0">')).toBe(true);
+    expect(hasUnresolvedInlineImageReference('<img src="data:image/jpeg;base64,ZmFrZQ==" alt="image0">')).toBe(false);
+    expect(hasUnresolvedInlineImageReference("<image0.jpeg>\n<image1.jpeg>")).toBe(true);
+    expect(hasUnresolvedInlineImageReference("<p>No inline images</p>")).toBe(false);
+  });
+
   it("removes inline event handlers from HTML email", () => {
     const html = sanitizeEmailHtml('<a href="https://example.com" onclick="evil()">open</a>');
 
@@ -116,6 +130,6 @@ describe("email body rendering helpers", () => {
     const source = readFileSync("src/components/mailboxes/EmailBodyRenderer.tsx", "utf8");
 
     expect(source).toContain('sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"');
-    expect(source).toContain("frame.contentDocument?.documentElement");
+    expect(source).toContain('frame.contentDocument?.querySelector<HTMLElement>(".mail-root")');
   });
 });

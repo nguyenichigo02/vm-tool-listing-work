@@ -138,39 +138,104 @@ function boundaryFrom(headerText: string): string | null {
   return headerValue(headerText, "content-type")?.match(/boundary="?([^";]+)"?/i)?.[1] ?? null;
 }
 
-function decodeQuotedPrintable(input: string, charset: BufferEncoding): string {
-  const bytes: number[] = [];
+function decodeQuotedPrintableBytes(input: string): Buffer {
+  const chunks: Buffer[] = [];
   const normalized = input.replace(/=\r?\n/g, "");
+  let text = "";
+  const flushText = () => {
+    if (!text) return;
+    chunks.push(Buffer.from(text, "utf8"));
+    text = "";
+  };
   for (let index = 0; index < normalized.length; index += 1) {
     if (normalized[index] === "=" && /^[0-9a-f]{2}$/i.test(normalized.slice(index + 1, index + 3))) {
-      bytes.push(parseInt(normalized.slice(index + 1, index + 3), 16));
+      flushText();
+      chunks.push(Buffer.from([parseInt(normalized.slice(index + 1, index + 3), 16)]));
       index += 2;
     } else {
-      bytes.push(normalized.charCodeAt(index));
+      text += normalized[index];
     }
   }
-  return Buffer.from(bytes).toString(charset);
+  flushText();
+  return Buffer.concat(chunks);
 }
 
-function decodeMimeBody(body: string, encoding: string, charset: BufferEncoding): string {
+function decodeMimeBodyBytes(body: string, encoding: string): Buffer {
   if (encoding === "base64") {
-    return Buffer.from(body.replace(/\s/g, ""), "base64").toString(charset);
+    return Buffer.from(body.replace(/\s/g, ""), "base64");
   }
-  if (encoding === "quoted-printable") return decodeQuotedPrintable(body, charset);
-  return body;
+  if (encoding === "quoted-printable") return decodeQuotedPrintableBytes(body);
+  return Buffer.from(body, "utf8");
 }
 
-function parseMimePart(headerText: string, body: string, depth = 0): { body: string; contentType: string } {
+type ParsedMimePart = {
+  body: string;
+  contentType: string;
+  inlineImages: Map<string, { contentType: string; bytes: Buffer }>;
+};
+
+type ParseMimeOptions = {
+  // Metadata scans do not need image bytes; detail fetches opt in for rendering.
+  resolveInlineImages?: boolean;
+};
+
+function normalizeContentId(value: string | null): string | null {
+  if (!value) return null;
+  const withoutBrackets = value.trim().replace(/^<|>$/g, "").replace(/^cid:/i, "").trim();
+  if (!withoutBrackets) return null;
+  try {
+    return decodeURIComponent(withoutBrackets).toLowerCase();
+  } catch {
+    return withoutBrackets.toLowerCase();
+  }
+}
+
+function rewriteInlineCidImages(
+  body: string,
+  inlineImages: Map<string, { contentType: string; bytes: Buffer }>,
+): string {
+  if (inlineImages.size === 0) return body;
+  return body.replace(/cid:([^\s"'<>]+)/gi, (reference, rawContentId: string) => {
+    const image = inlineImages.get(normalizeContentId(rawContentId) ?? "");
+    return image
+      // Data URLs keep the rendered body self-contained; no unauthenticated CID endpoint is needed.
+      ? `data:${image.contentType};base64,${image.bytes.toString("base64")}`
+      : reference;
+  });
+}
+
+function parseMimePart(
+  headerText: string,
+  body: string,
+  depth = 0,
+  options: ParseMimeOptions = {},
+): ParsedMimePart {
   const contentType = contentTypeFrom(headerText);
   if (!contentType.startsWith("multipart/") || depth > 8) {
+    const transferEncoding = contentTransferEncodingFrom(headerText);
+    const isImagePart = contentType.startsWith("image/");
+    const contentId = normalizeContentId(headerValue(headerText, "content-id"));
+    const shouldDecodeBytes = !isImagePart || (options.resolveInlineImages && Boolean(contentId));
+    const decodedBytes = shouldDecodeBytes
+      ? decodeMimeBodyBytes(body, transferEncoding)
+      : Buffer.alloc(0);
+    const inlineImages = new Map<string, { contentType: string; bytes: Buffer }>();
+    if (options.resolveInlineImages && isImagePart && contentId) {
+      inlineImages.set(contentId, { contentType, bytes: decodedBytes });
+    }
     return {
-      body: decodeMimeBody(body, contentTransferEncodingFrom(headerText), charsetFrom(headerText)).trim(),
+      body: isImagePart
+        ? ""
+        : (transferEncoding === "base64" || transferEncoding === "quoted-printable"
+          ? decodedBytes.toString(charsetFrom(headerText))
+          : body).trim(),
       contentType,
+      inlineImages,
     };
   }
 
   const boundary = boundaryFrom(headerText);
-  if (!boundary) return { body: body.trim(), contentType: "text/plain" };
+  if (!boundary) return { body: body.trim(), contentType: "text/plain", inlineImages: new Map() };
 
   const parts = body
     .split(`--${boundary}`)
@@ -178,21 +243,29 @@ function parseMimePart(headerText: string, body: string, depth = 0): { body: str
     .filter(Boolean)
     .map((part) => {
       const parsed = splitMessage(part);
-      return parseMimePart(parsed.headerText, parsed.body, depth + 1);
+      return parseMimePart(parsed.headerText, parsed.body, depth + 1, options);
     });
+  const inlineImages = new Map<string, { contentType: string; bytes: Buffer }>();
+  for (const part of parts) {
+    for (const [contentId, image] of part.inlineImages) inlineImages.set(contentId, image);
+  }
   const readable = parts.find((part) => part.contentType === "text/html")
     ?? parts.find((part) => part.contentType === "text/plain");
+  const readableBody = readable?.body.trim() ?? parts[0]?.body.trim() ?? body.trim();
   return {
-    body: readable?.body.trim() ?? parts[0]?.body.trim() ?? body.trim(),
+    body: options.resolveInlineImages && readable?.contentType === "text/html"
+      ? rewriteInlineCidImages(readableBody, inlineImages)
+      : readableBody,
     contentType: readable?.contentType ?? parts[0]?.contentType ?? "text/plain",
+    inlineImages,
   };
 }
 
-function parseBody(source?: Buffer): { body: string; contentType: string } {
+function parseBody(source?: Buffer, options?: ParseMimeOptions): { body: string; contentType: string } {
   if (!source) return { body: "", contentType: "text/plain" };
   const raw = source.toString("utf8");
   const { headerText, body } = splitMessage(raw);
-  return parseMimePart(headerText, body);
+  return parseMimePart(headerText, body, 0, options);
 }
 
 function toMetadata(message: FetchMessageObject, uidValidity: bigint): GmailMessageMetadata {
@@ -763,7 +836,7 @@ export function createGmailAdapter(
           if (message.threadId !== gmailThreadId) throw new Error("gmail_thread_mismatch");
           const sender = message.envelope?.from?.[0];
           const recipient = message.envelope?.to?.[0];
-          const parsed = parseBody(message.source);
+          const parsed = parseBody(message.source, { resolveInlineImages: true });
           return {
             uid: BigInt(message.uid),
             uidValidity,

@@ -32,7 +32,10 @@ export function EmailBodyRenderer({
   const html = isHtmlEmail(contentType, body);
   const sanitizedHtml = useMemo(() => sanitizeEmailHtml(body, showImages), [body, showImages]);
   const readableText = useMemo(() => (html ? htmlToReadableText(body) : body), [body, html]);
-  const frameDocument = useMemo(() => buildEmailFrameDocument(sanitizedHtml), [sanitizedHtml]);
+  const frameDocument = useMemo(
+    () => buildEmailFrameDocument(sanitizedHtml, { collapseQuotes: compact }),
+    [compact, sanitizedHtml],
+  );
 
   useEffect(() => {
     if (mode !== "rendered" || !html) return;
@@ -40,23 +43,31 @@ export function EmailBodyRenderer({
     if (!frame) return;
 
     const resize = () => {
-      const documentElement = frame.contentDocument?.documentElement;
-      const bodyElement = frame.contentDocument?.body;
+      const mailRoot = frame.contentDocument?.querySelector<HTMLElement>(".mail-root");
       const nextHeight = Math.max(
-        documentElement?.scrollHeight ?? 0,
-        bodyElement?.scrollHeight ?? 0,
-        documentElement?.offsetHeight ?? 0,
-        bodyElement?.offsetHeight ?? 0,
+        mailRoot?.scrollHeight ?? 0,
+        mailRoot?.offsetHeight ?? 0,
         minimumFrameHeight,
       );
       setFrameHeight(Math.max(minimumFrameHeight, Math.min(nextHeight, 12000)));
     };
 
-    const timer = window.setTimeout(resize, 80);
-    frame.addEventListener("load", resize);
+    let resizeObserver: ResizeObserver | null = null;
+    const observeFrame = () => {
+      resize();
+      const mailRoot = frame.contentDocument?.querySelector<HTMLElement>(".mail-root");
+      if (!mailRoot) return;
+      resizeObserver?.disconnect();
+      resizeObserver = new ResizeObserver(resize);
+      resizeObserver.observe(mailRoot);
+    };
+
+    const timer = window.setTimeout(observeFrame, 80);
+    frame.addEventListener("load", observeFrame);
     return () => {
       window.clearTimeout(timer);
-      frame.removeEventListener("load", resize);
+      resizeObserver?.disconnect();
+      frame.removeEventListener("load", observeFrame);
     };
   }, [html, minimumFrameHeight, mode]);
 

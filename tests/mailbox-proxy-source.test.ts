@@ -25,7 +25,7 @@ describe("mailbox proxy source", () => {
 
     expect(source).toContain("parseConversationToken");
     expect(source).toContain('raw.startsWith("gmail:")');
-    expect(source).toContain("normalizeMailboxConversationListRow(conversation)");
+    expect(source).toContain("conversationRows.map(normalizeMailboxConversationListRow)");
     expect(source).toContain("getTicket(ticketId)");
     expect(source).toContain("ticketQueueId !== mailbox.rtQueueId");
     expect(source).toContain("...normalizeRtTicket(");
@@ -52,6 +52,14 @@ describe("mailbox proxy source", () => {
     expect(source).toContain("isUnread: true");
     expect(source).not.toContain("loadLiveUnreadStates");
     expect(source).not.toContain("countInboxUnread()");
+  });
+
+  it("refreshes cached Gmail threads when an inline CID image is still unresolved", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+
+    expect(source).toContain("hasUnresolvedInlineImageReference");
+    expect(source).toContain("const hasUnresolvedInlineImages = links.some");
+    expect(source).toContain("&& !hasUnresolvedInlineImages");
   });
 
   it("does not create response cycles for automated inbound Gmail messages", () => {

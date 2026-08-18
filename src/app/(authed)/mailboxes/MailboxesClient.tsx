@@ -26,7 +26,11 @@ import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { EmailBodyRenderer } from "@/components/mailboxes/EmailBodyRenderer";
 import { ReplyRichTextEditor } from "@/components/mailboxes/ReplyRichTextEditor";
-import { decodeHtmlEntities, htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
+import {
+  decodeHtmlEntities,
+  htmlToReadableText,
+  isHtmlEmail,
+} from "@/lib/mailboxes/email-body-renderer";
 import { displayMailboxIdentity, parseEmailIdentity } from "@/lib/mailboxes/identity";
 import {
   mergeOptimisticReplies,
@@ -89,8 +93,13 @@ interface Conversation {
   labels?: MailboxLabel[];
   internalNotes?: InternalNotePreview[];
   responseMetric?: {
+    customerMessageAt: string | null;
     responseStartedAt: string;
+    state: "PENDING" | "COMPLETED";
+    currentCycleId: string | null;
+    startDeferred: boolean;
     latestAdminReplyAt: string | null;
+    latestAdminReplyActorUserId: string | null;
     responseDurationMs: string | number | null;
   } | null;
   replyState?: {
@@ -163,6 +172,10 @@ interface PageInfo {
 }
 
 interface ResponseSummaryRow {
+  totalCycles: number;
+  completedCycles: number;
+  pendingConversations: number;
+  overdueCycles: number;
   totalConversations: number;
   repliedConversations: number;
   unrepliedConversations: number;
@@ -264,7 +277,9 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const [selectedConv, setSelectedConv] = useState<Conversation | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [optimisticReplies, setOptimisticReplies] = useState<Thread[]>([]);
-  const [restoredReplyConversationId, setRestoredReplyConversationId] = useState<string | null>(null);
+  const [restoredReplyConversationId, setRestoredReplyConversationId] = useState<string | null>(
+    null,
+  );
   const [loadingMailboxes, setLoadingMailboxes] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -272,7 +287,9 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const [sending, setSending] = useState(false);
   const [activeReplyJobs, setActiveReplyJobs] = useState<ActiveReplyJob[]>([]);
   const [replyDeliveryJobId, setReplyDeliveryJobId] = useState<string | null>(null);
-  const [pendingConversationActionId, setPendingConversationActionId] = useState<string | null>(null);
+  const [pendingConversationActionId, setPendingConversationActionId] = useState<string | null>(
+    null,
+  );
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -299,7 +316,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     [labels],
   );
   const effectiveSelectedLabelId = selectedLabelId ?? inboxLabel?.id ?? null;
-const searchActive = debouncedQuery.trim().length > 0;
+  const searchActive = debouncedQuery.trim().length > 0;
   const selectedLabel = useMemo(
     () => labels.find((label) => label.id === effectiveSelectedLabelId) ?? null,
     [effectiveSelectedLabelId, labels],
@@ -307,15 +324,20 @@ const searchActive = debouncedQuery.trim().length > 0;
   const totalConversations = pageInfo?.totalElements ?? conversations.length;
   const mailboxUnreadCount = selectedMailbox?.unreadCount ?? null;
   const isInboxView = selectedLabel?.type === "INBOX";
-  const conversationListTitle = selectedLabel?.type === "INBOX"
-    ? "Inbox"
-    : selectedLabel?.type === "SENT"
-      ? "Sent"
-    : selectedLabel?.name ?? "All conversations";
+  const conversationListTitle =
+    selectedLabel?.type === "INBOX"
+      ? "Inbox"
+      : selectedLabel?.type === "SENT"
+        ? "Sent"
+        : (selectedLabel?.name ?? "All conversations");
   const readingConversation = Boolean(selectedConv);
   const inboxGridStyle = readingConversation
-    ? railCollapsed ? inboxCollapsedReaderLayout : inboxReaderLayout
-    : railCollapsed ? inboxCollapsedEmptyLayout : inboxEmptyLayout;
+    ? railCollapsed
+      ? inboxCollapsedReaderLayout
+      : inboxReaderLayout
+    : railCollapsed
+      ? inboxCollapsedEmptyLayout
+      : inboxEmptyLayout;
   const conversationPageCacheKey = useCallback(
     (page: number, pageSize: number) =>
       [
@@ -367,30 +389,33 @@ const searchActive = debouncedQuery.trim().length > 0;
     router.replace(storeId ? `/mailboxes?storeId=${storeId}` : "/mailboxes");
   };
 
-  const loadMailboxes = useCallback(async (showLoading = true) => {
-    if (!selectedStoreId) {
-      setMailboxes([]);
-      setSelectedMailbox(null);
-      return;
-    }
-    if (showLoading) setLoadingMailboxes(true);
-    try {
-      const data = await apiFetch<{ mailboxes: Mailbox[] }>(
-        `/api/mailbox-proxy/mailboxes?storeId=${encodeURIComponent(selectedStoreId)}`,
-      );
-      const activeMailboxes = data.mailboxes.filter((mailbox) => mailbox.active);
-      setMailboxes(activeMailboxes);
-      setSelectedMailbox((current) => {
-        if (activeMailboxes.length === 0) return null;
-        if (!current) return activeMailboxes[0];
-        return activeMailboxes.find((mailbox) => mailbox.id === current.id) ?? activeMailboxes[0];
-      });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Khong the tai mailboxes");
-    } finally {
-      if (showLoading) setLoadingMailboxes(false);
-    }
-  }, [selectedStoreId]);
+  const loadMailboxes = useCallback(
+    async (showLoading = true) => {
+      if (!selectedStoreId) {
+        setMailboxes([]);
+        setSelectedMailbox(null);
+        return;
+      }
+      if (showLoading) setLoadingMailboxes(true);
+      try {
+        const data = await apiFetch<{ mailboxes: Mailbox[] }>(
+          `/api/mailbox-proxy/mailboxes?storeId=${encodeURIComponent(selectedStoreId)}`,
+        );
+        const activeMailboxes = data.mailboxes.filter((mailbox) => mailbox.active);
+        setMailboxes(activeMailboxes);
+        setSelectedMailbox((current) => {
+          if (activeMailboxes.length === 0) return null;
+          if (!current) return activeMailboxes[0];
+          return activeMailboxes.find((mailbox) => mailbox.id === current.id) ?? activeMailboxes[0];
+        });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Khong the tai mailboxes");
+      } finally {
+        if (showLoading) setLoadingMailboxes(false);
+      }
+    },
+    [selectedStoreId],
+  );
 
   useEffect(() => {
     void loadMailboxes();
@@ -431,102 +456,194 @@ const searchActive = debouncedQuery.trim().length > 0;
     [selectedMailbox, selectedStoreId],
   );
 
-  const syncConversationUnreadState = useCallback((convId: string, unread: boolean) => {
-    let delta = 0;
-    setConversations((items) =>
-      items.map((item) => {
-        if (item.id !== convId) return item;
-        const currentUnread = item.unread ?? false;
-        if (currentUnread === unread) return item;
-        delta = unread ? 1 : -1;
-        return { ...item, unread };
-      }),
-    );
-    setSelectedConv((current) =>
-      current?.id === convId ? { ...current, unread } : current,
-    );
-    if (delta === 0) return;
-    setSelectedMailbox((current) =>
-      current
-        ? {
-            ...current,
-            unreadCount:
-              typeof current.unreadCount === "number"
-                ? Math.max(0, current.unreadCount + delta)
-                : current.unreadCount,
-          }
-        : current,
-    );
-    setMailboxes((items) =>
-      items.map((item) =>
-        item.id === selectedMailbox?.id
+  const syncConversationUnreadState = useCallback(
+    (convId: string, unread: boolean) => {
+      let delta = 0;
+      setConversations((items) =>
+        items.map((item) => {
+          if (item.id !== convId) return item;
+          const currentUnread = item.unread ?? false;
+          if (currentUnread === unread) return item;
+          delta = unread ? 1 : -1;
+          return { ...item, unread };
+        }),
+      );
+      setSelectedConv((current) => (current?.id === convId ? { ...current, unread } : current));
+      if (delta === 0) return;
+      setSelectedMailbox((current) =>
+        current
           ? {
-              ...item,
+              ...current,
               unreadCount:
-                typeof item.unreadCount === "number"
-                  ? Math.max(0, item.unreadCount + delta)
-                  : item.unreadCount,
+                typeof current.unreadCount === "number"
+                  ? Math.max(0, current.unreadCount + delta)
+                  : current.unreadCount,
             }
-          : item,
-      ),
-    );
-  }, [selectedMailbox?.id]);
-
-  const markConversationRead = useCallback(async (conv: Conversation) => {
-    if (!selectedStoreId || !selectedMailbox || !conv.unread) return;
-    const actionId = `read:${conv.id}`;
-    if (pendingConversationActionId) return;
-    setPendingConversationActionId(actionId);
-    syncConversationUnreadState(conv.id, false);
-    try {
-      await apiFetch(
-        `/api/mailbox-proxy/conversations/${conv.id}/read?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        { method: "POST" },
+          : current,
       );
-      clearConversationPageCache();
-    } catch (e) {
-      syncConversationUnreadState(conv.id, true);
-      toast.error(e instanceof Error ? e.message : "Khong the mark email as read");
-    } finally {
-      setPendingConversationActionId(null);
-    }
-  }, [clearConversationPageCache, pendingConversationActionId, selectedMailbox, selectedStoreId, syncConversationUnreadState]);
-
-  const markConversationUnread = useCallback(async (conv: Conversation) => {
-    if (!selectedStoreId || !selectedMailbox || conv.unread) return;
-    const actionId = `unread:${conv.id}`;
-    if (pendingConversationActionId) return;
-    setPendingConversationActionId(actionId);
-    syncConversationUnreadState(conv.id, true);
-    try {
-      await apiFetch(
-        `/api/mailbox-proxy/conversations/${conv.id}/unread?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        { method: "POST" },
+      setMailboxes((items) =>
+        items.map((item) =>
+          item.id === selectedMailbox?.id
+            ? {
+                ...item,
+                unreadCount:
+                  typeof item.unreadCount === "number"
+                    ? Math.max(0, item.unreadCount + delta)
+                    : item.unreadCount,
+              }
+            : item,
+        ),
       );
-      clearConversationPageCache();
-      toast.success("Đã chuyển email sang unread");
-    } catch (e) {
+    },
+    [selectedMailbox?.id],
+  );
+
+  const markConversationRead = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox || !conv.unread) return;
+      const actionId = `read:${conv.id}`;
+      if (pendingConversationActionId) return;
+      setPendingConversationActionId(actionId);
       syncConversationUnreadState(conv.id, false);
-      toast.error(e instanceof Error ? e.message : "Khong the mark email as unread");
-    } finally {
-      setPendingConversationActionId(null);
-    }
-  }, [clearConversationPageCache, pendingConversationActionId, selectedMailbox, selectedStoreId, syncConversationUnreadState]);
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/read?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
+      } catch (e) {
+        syncConversationUnreadState(conv.id, true);
+        toast.error(e instanceof Error ? e.message : "Khong the mark email as read");
+      } finally {
+        setPendingConversationActionId(null);
+      }
+    },
+    [
+      clearConversationPageCache,
+      pendingConversationActionId,
+      selectedMailbox,
+      selectedStoreId,
+      syncConversationUnreadState,
+    ],
+  );
 
-  const archiveConversation = useCallback(async (conv: Conversation) => {
-    if (!selectedStoreId || !selectedMailbox) return;
-    const actionId = `archive:${conv.id}`;
-    if (pendingConversationActionId) return;
-    const conversationInInbox = (conv.labels ?? []).some((label) => label.type === "INBOX" && label.state === "ACTIVE");
-    setPendingConversationActionId(actionId);
-    const toastId = toast.loading("Queueing archive...");
-    try {
-      await apiFetch(
-        `/api/mailbox-proxy/conversations/${conv.id}/archive?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        { method: "POST" },
+  const markConversationUnread = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox || conv.unread) return;
+      const actionId = `unread:${conv.id}`;
+      if (pendingConversationActionId) return;
+      setPendingConversationActionId(actionId);
+      syncConversationUnreadState(conv.id, true);
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/unread?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
+        toast.success("Đã chuyển email sang unread");
+      } catch (e) {
+        syncConversationUnreadState(conv.id, false);
+        toast.error(e instanceof Error ? e.message : "Khong the mark email as unread");
+      } finally {
+        setPendingConversationActionId(null);
+      }
+    },
+    [
+      clearConversationPageCache,
+      pendingConversationActionId,
+      selectedMailbox,
+      selectedStoreId,
+      syncConversationUnreadState,
+    ],
+  );
+
+  const archiveConversation = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      const actionId = `archive:${conv.id}`;
+      if (pendingConversationActionId) return;
+      const conversationInInbox = (conv.labels ?? []).some(
+        (label) => label.type === "INBOX" && label.state === "ACTIVE",
       );
-      clearConversationPageCache();
-      if (isInboxView) {
+      setPendingConversationActionId(actionId);
+      const toastId = toast.loading("Queueing archive...");
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/archive?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
+        if (isInboxView) {
+          setConversations((items) => items.filter((item) => item.id !== conv.id));
+          setSelectedConv((current) => (current?.id === conv.id ? null : current));
+          if (selectedConv?.id === conv.id) {
+            setThreads([]);
+            setReplyContent(EMPTY_REPLY_CONTENT);
+            setComposerAttachments([]);
+          }
+          setPageInfo((current) =>
+            current
+              ? { ...current, totalElements: Math.max(0, current.totalElements - 1) }
+              : current,
+          );
+        }
+        if (conversationInInbox && conv.unread) {
+          setSelectedMailbox((current) =>
+            current
+              ? {
+                  ...current,
+                  unreadCount:
+                    typeof current.unreadCount === "number"
+                      ? Math.max(0, current.unreadCount - 1)
+                      : current.unreadCount,
+                }
+              : current,
+          );
+          setMailboxes((items) =>
+            items.map((item) =>
+              item.id === selectedMailbox.id
+                ? {
+                    ...item,
+                    unreadCount:
+                      typeof item.unreadCount === "number"
+                        ? Math.max(0, item.unreadCount - 1)
+                        : item.unreadCount,
+                  }
+                : item,
+            ),
+          );
+        }
+        toast.success("Archived", { id: toastId });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Khong the archive email", { id: toastId });
+      } finally {
+        setPendingConversationActionId(null);
+      }
+    },
+    [
+      clearConversationPageCache,
+      isInboxView,
+      pendingConversationActionId,
+      selectedMailbox,
+      selectedConv?.id,
+      selectedStoreId,
+    ],
+  );
+
+  const reportConversationSpam = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      if (!window.confirm("Report this email as spam?")) return;
+      const actionId = `spam:${conv.id}`;
+      if (pendingConversationActionId) return;
+      setPendingConversationActionId(actionId);
+      const toastId = toast.loading("Reporting spam...");
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/report-spam?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
         setConversations((items) => items.filter((item) => item.id !== conv.id));
         setSelectedConv((current) => (current?.id === conv.id ? null : current));
         if (selectedConv?.id === conv.id) {
@@ -534,19 +651,12 @@ const searchActive = debouncedQuery.trim().length > 0;
           setReplyContent(EMPTY_REPLY_CONTENT);
           setComposerAttachments([]);
         }
-        setPageInfo((current) =>
-          current
-            ? { ...current, totalElements: Math.max(0, current.totalElements - 1) }
-            : current,
-        );
-      }
-      if (conversationInInbox && conv.unread) {
         setSelectedMailbox((current) =>
           current
             ? {
                 ...current,
                 unreadCount:
-                  typeof current.unreadCount === "number"
+                  typeof current.unreadCount === "number" && conv.unread
                     ? Math.max(0, current.unreadCount - 1)
                     : current.unreadCount,
               }
@@ -558,193 +668,160 @@ const searchActive = debouncedQuery.trim().length > 0;
               ? {
                   ...item,
                   unreadCount:
-                    typeof item.unreadCount === "number"
+                    typeof item.unreadCount === "number" && conv.unread
                       ? Math.max(0, item.unreadCount - 1)
                       : item.unreadCount,
                 }
               : item,
           ),
         );
+        setPageInfo((current) =>
+          current ? { ...current, totalElements: Math.max(0, current.totalElements - 1) } : current,
+        );
+        toast.success("Đã report spam", { id: toastId });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Khong the report spam", { id: toastId });
+      } finally {
+        setPendingConversationActionId(null);
       }
-      toast.success("Archived", { id: toastId });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Khong the archive email", { id: toastId });
-    } finally {
-      setPendingConversationActionId(null);
-    }
-  }, [clearConversationPageCache, isInboxView, pendingConversationActionId, selectedMailbox, selectedConv?.id, selectedStoreId]);
+    },
+    [
+      clearConversationPageCache,
+      pendingConversationActionId,
+      selectedMailbox,
+      selectedConv?.id,
+      selectedStoreId,
+    ],
+  );
 
-  const reportConversationSpam = useCallback(async (conv: Conversation) => {
-    if (!selectedStoreId || !selectedMailbox) return;
-    if (!window.confirm("Report this email as spam?")) return;
-    const actionId = `spam:${conv.id}`;
-    if (pendingConversationActionId) return;
-    setPendingConversationActionId(actionId);
-    const toastId = toast.loading("Reporting spam...");
-    try {
-      await apiFetch(
-        `/api/mailbox-proxy/conversations/${conv.id}/report-spam?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        { method: "POST" },
-      );
-      clearConversationPageCache();
-      setConversations((items) => items.filter((item) => item.id !== conv.id));
-      setSelectedConv((current) => (current?.id === conv.id ? null : current));
-      if (selectedConv?.id === conv.id) {
-        setThreads([]);
-        setReplyContent(EMPTY_REPLY_CONTENT);
-        setComposerAttachments([]);
-      }
-      setSelectedMailbox((current) =>
-        current
-          ? {
-              ...current,
-              unreadCount:
-                typeof current.unreadCount === "number" && conv.unread
-                  ? Math.max(0, current.unreadCount - 1)
-                  : current.unreadCount,
-            }
-          : current,
-      );
-      setMailboxes((items) =>
-        items.map((item) =>
-          item.id === selectedMailbox.id
+  const deleteConversation = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      if (!window.confirm("Move this email to Trash?")) return;
+      const actionId = `delete:${conv.id}`;
+      if (pendingConversationActionId) return;
+      setPendingConversationActionId(actionId);
+      const toastId = toast.loading("Moving to Trash...");
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/delete?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
+        setConversations((items) => items.filter((item) => item.id !== conv.id));
+        setSelectedConv((current) => (current?.id === conv.id ? null : current));
+        if (selectedConv?.id === conv.id) {
+          setThreads([]);
+          setReplyContent(EMPTY_REPLY_CONTENT);
+          setComposerAttachments([]);
+        }
+        setSelectedMailbox((current) =>
+          current
             ? {
-                ...item,
+                ...current,
                 unreadCount:
-                  typeof item.unreadCount === "number" && conv.unread
-                    ? Math.max(0, item.unreadCount - 1)
-                    : item.unreadCount,
+                  typeof current.unreadCount === "number" && conv.unread
+                    ? Math.max(0, current.unreadCount - 1)
+                    : current.unreadCount,
               }
-            : item,
-        ),
-      );
-      setPageInfo((current) =>
-        current
-          ? { ...current, totalElements: Math.max(0, current.totalElements - 1) }
-          : current,
-      );
-      toast.success("Đã report spam", { id: toastId });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Khong the report spam", { id: toastId });
-    } finally {
-      setPendingConversationActionId(null);
-    }
-  }, [clearConversationPageCache, pendingConversationActionId, selectedMailbox, selectedConv?.id, selectedStoreId]);
+            : current,
+        );
+        setMailboxes((items) =>
+          items.map((item) =>
+            item.id === selectedMailbox.id
+              ? {
+                  ...item,
+                  unreadCount:
+                    typeof item.unreadCount === "number" && conv.unread
+                      ? Math.max(0, item.unreadCount - 1)
+                      : item.unreadCount,
+                }
+              : item,
+          ),
+        );
+        setPageInfo((current) =>
+          current ? { ...current, totalElements: Math.max(0, current.totalElements - 1) } : current,
+        );
+        toast.success("Moved to Trash", { id: toastId });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Khong the delete email", { id: toastId });
+      } finally {
+        setPendingConversationActionId(null);
+      }
+    },
+    [
+      clearConversationPageCache,
+      pendingConversationActionId,
+      selectedMailbox,
+      selectedConv?.id,
+      selectedStoreId,
+    ],
+  );
 
-  const deleteConversation = useCallback(async (conv: Conversation) => {
-    if (!selectedStoreId || !selectedMailbox) return;
-    if (!window.confirm("Move this email to Trash?")) return;
-    const actionId = `delete:${conv.id}`;
-    if (pendingConversationActionId) return;
-    setPendingConversationActionId(actionId);
-    const toastId = toast.loading("Moving to Trash...");
-    try {
-      await apiFetch(
-        `/api/mailbox-proxy/conversations/${conv.id}/delete?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        { method: "POST" },
-      );
-      clearConversationPageCache();
-      setConversations((items) => items.filter((item) => item.id !== conv.id));
-      setSelectedConv((current) => (current?.id === conv.id ? null : current));
-      if (selectedConv?.id === conv.id) {
-        setThreads([]);
-        setReplyContent(EMPTY_REPLY_CONTENT);
-        setComposerAttachments([]);
-      }
-      setSelectedMailbox((current) =>
-        current
-          ? {
-              ...current,
-              unreadCount:
-                typeof current.unreadCount === "number" && conv.unread
-                  ? Math.max(0, current.unreadCount - 1)
-                  : current.unreadCount,
-            }
-          : current,
-      );
-      setMailboxes((items) =>
-        items.map((item) =>
-          item.id === selectedMailbox.id
+  const skipConversationSender = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      const senderEmail = conv.fromEmail || displayMailboxIdentity(conv);
+      if (!window.confirm(`Future emails from ${senderEmail} will go to Spam.`)) return;
+      const actionId = `skip:${conv.id}`;
+      if (pendingConversationActionId) return;
+      setPendingConversationActionId(actionId);
+      const toastId = toast.loading("Skipping sender...");
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/skip-sender?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
+        setConversations((items) => items.filter((item) => item.id !== conv.id));
+        setSelectedConv((current) => (current?.id === conv.id ? null : current));
+        if (selectedConv?.id === conv.id) {
+          setThreads([]);
+          setReplyContent(EMPTY_REPLY_CONTENT);
+          setComposerAttachments([]);
+        }
+        setSelectedMailbox((current) =>
+          current
             ? {
-                ...item,
+                ...current,
                 unreadCount:
-                  typeof item.unreadCount === "number" && conv.unread
-                    ? Math.max(0, item.unreadCount - 1)
-                    : item.unreadCount,
+                  typeof current.unreadCount === "number" && conv.unread
+                    ? Math.max(0, current.unreadCount - 1)
+                    : current.unreadCount,
               }
-            : item,
-        ),
-      );
-      setPageInfo((current) =>
-        current
-          ? { ...current, totalElements: Math.max(0, current.totalElements - 1) }
-          : current,
-      );
-      toast.success("Moved to Trash", { id: toastId });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Khong the delete email", { id: toastId });
-    } finally {
-      setPendingConversationActionId(null);
-    }
-  }, [clearConversationPageCache, pendingConversationActionId, selectedMailbox, selectedConv?.id, selectedStoreId]);
-
-  const skipConversationSender = useCallback(async (conv: Conversation) => {
-    if (!selectedStoreId || !selectedMailbox) return;
-    const senderEmail = conv.fromEmail || displayMailboxIdentity(conv);
-    if (!window.confirm(`Future emails from ${senderEmail} will go to Spam.`)) return;
-    const actionId = `skip:${conv.id}`;
-    if (pendingConversationActionId) return;
-    setPendingConversationActionId(actionId);
-    const toastId = toast.loading("Skipping sender...");
-    try {
-      await apiFetch(
-        `/api/mailbox-proxy/conversations/${conv.id}/skip-sender?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        { method: "POST" },
-      );
-      clearConversationPageCache();
-      setConversations((items) => items.filter((item) => item.id !== conv.id));
-      setSelectedConv((current) => (current?.id === conv.id ? null : current));
-      if (selectedConv?.id === conv.id) {
-        setThreads([]);
-        setReplyContent(EMPTY_REPLY_CONTENT);
-        setComposerAttachments([]);
+            : current,
+        );
+        setMailboxes((items) =>
+          items.map((item) =>
+            item.id === selectedMailbox.id
+              ? {
+                  ...item,
+                  unreadCount:
+                    typeof item.unreadCount === "number" && conv.unread
+                      ? Math.max(0, item.unreadCount - 1)
+                      : item.unreadCount,
+                }
+              : item,
+          ),
+        );
+        setPageInfo((current) =>
+          current ? { ...current, totalElements: Math.max(0, current.totalElements - 1) } : current,
+        );
+        toast.success("Sender skipped", { id: toastId });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Khong the skip sender", { id: toastId });
+      } finally {
+        setPendingConversationActionId(null);
       }
-      setSelectedMailbox((current) =>
-        current
-          ? {
-              ...current,
-              unreadCount:
-                typeof current.unreadCount === "number" && conv.unread
-                  ? Math.max(0, current.unreadCount - 1)
-                  : current.unreadCount,
-            }
-          : current,
-      );
-      setMailboxes((items) =>
-        items.map((item) =>
-          item.id === selectedMailbox.id
-            ? {
-                ...item,
-                unreadCount:
-                  typeof item.unreadCount === "number" && conv.unread
-                    ? Math.max(0, item.unreadCount - 1)
-                    : item.unreadCount,
-              }
-            : item,
-        ),
-      );
-      setPageInfo((current) =>
-        current
-          ? { ...current, totalElements: Math.max(0, current.totalElements - 1) }
-          : current,
-      );
-      toast.success("Sender skipped", { id: toastId });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Khong the skip sender", { id: toastId });
-    } finally {
-      setPendingConversationActionId(null);
-    }
-  }, [clearConversationPageCache, pendingConversationActionId, selectedMailbox, selectedConv?.id, selectedStoreId]);
+    },
+    [
+      clearConversationPageCache,
+      pendingConversationActionId,
+      selectedMailbox,
+      selectedConv?.id,
+      selectedStoreId,
+    ],
+  );
 
   const loadConversations = useCallback(async () => {
     if (!selectedMailbox || !selectedStoreId) return;
@@ -776,9 +853,13 @@ const searchActive = debouncedQuery.trim().length > 0;
       conversationPageCacheRef.current.set(cacheKey, data);
       setConversations(data.conversations);
       setPageInfo(data.page);
-      const visibleConversationIds = new Set(data.conversations.map((conversation) => conversation.id));
+      const visibleConversationIds = new Set(
+        data.conversations.map((conversation) => conversation.id),
+      );
       const refreshedSelected = selectedConversationIdRef.current
-        ? data.conversations.find((conversation) => conversation.id === selectedConversationIdRef.current) ?? null
+        ? (data.conversations.find(
+            (conversation) => conversation.id === selectedConversationIdRef.current,
+          ) ?? null)
         : null;
       selectedConversationIdRef.current = refreshedSelected?.id ?? null;
       setSelectedConv((current) => {
@@ -812,7 +893,13 @@ const searchActive = debouncedQuery.trim().length > 0;
 
   useEffect(() => {
     clearConversationPageCache();
-  }, [selectedStoreId, selectedMailbox?.id, effectiveSelectedLabelId, debouncedQuery, clearConversationPageCache]);
+  }, [
+    selectedStoreId,
+    selectedMailbox?.id,
+    effectiveSelectedLabelId,
+    debouncedQuery,
+    clearConversationPageCache,
+  ]);
 
   useEffect(() => {
     if (!selectedStoreId || !selectedMailbox) {
@@ -827,7 +914,9 @@ const searchActive = debouncedQuery.trim().length > 0;
     apiFetch<{ labels: MailboxLabel[] }>(`/api/mailbox-proxy/labels?${qs}`)
       .then((data) => {
         setLabels(data.labels);
-        const defaultInboxLabel = data.labels.find((label) => label.type === "INBOX" && label.state === "ACTIVE");
+        const defaultInboxLabel = data.labels.find(
+          (label) => label.type === "INBOX" && label.state === "ACTIVE",
+        );
         setSelectedLabelId((current) => {
           if (current && data.labels.some((label) => label.id === current)) return current;
           return defaultInboxLabel?.id ?? null;
@@ -858,28 +947,31 @@ const searchActive = debouncedQuery.trim().length > 0;
     setCurrentPage(1);
   };
 
-  const loadResponseMetrics = useCallback(async (range?: { from: string; to: string }) => {
-    if (!selectedStoreId || !selectedMailbox) return;
-    setMetricsLoading(true);
-    try {
-      const fromValue = range?.from ?? metricsFrom;
-      const toValue = range?.to ?? metricsTo;
-      const qs = new URLSearchParams({
-        storeId: selectedStoreId,
-        mailboxId: selectedMailbox.id,
-        from: fromValue,
-        to: toValue,
-      });
-      const data = await apiFetch<{ summary: ResponseSummaryRow[] }>(
-        `/api/mailbox-proxy/response-metrics/summary?${qs}`,
-      );
-      setMetricsSummary(data.summary[0] ?? null);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Không thể tải response metrics");
-    } finally {
-      setMetricsLoading(false);
-    }
-  }, [metricsFrom, metricsTo, selectedMailbox, selectedStoreId]);
+  const loadResponseMetrics = useCallback(
+    async (range?: { from: string; to: string }) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      setMetricsLoading(true);
+      try {
+        const fromValue = range?.from ?? metricsFrom;
+        const toValue = range?.to ?? metricsTo;
+        const qs = new URLSearchParams({
+          storeId: selectedStoreId,
+          mailboxId: selectedMailbox.id,
+          from: fromValue,
+          to: toValue,
+        });
+        const data = await apiFetch<{ summary: ResponseSummaryRow[] }>(
+          `/api/mailbox-proxy/response-metrics/summary?${qs}`,
+        );
+        setMetricsSummary(data.summary[0] ?? null);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Không thể tải response metrics");
+      } finally {
+        setMetricsLoading(false);
+      }
+    },
+    [metricsFrom, metricsTo, selectedMailbox, selectedStoreId],
+  );
 
   useEffect(() => {
     if (metricsOpen) void loadResponseMetrics();
@@ -916,9 +1008,7 @@ const searchActive = debouncedQuery.trim().length > 0;
     if (!selectedStoreId || !selectedMailbox) return;
     const qs = new URLSearchParams({ storeId: selectedStoreId, mailboxId: selectedMailbox.id });
     if (selectedLabelId) qs.set("labelId", selectedLabelId);
-    const data = await apiFetch<{ labels: MailboxLabel[] }>(
-      `/api/mailbox-proxy/labels?${qs}`,
-    );
+    const data = await apiFetch<{ labels: MailboxLabel[] }>(`/api/mailbox-proxy/labels?${qs}`);
     setLabels(data.labels);
   }, [selectedLabelId, selectedMailbox, selectedStoreId]);
 
@@ -954,7 +1044,8 @@ const searchActive = debouncedQuery.trim().length > 0;
   const deleteLabel = async (label: MailboxLabel) => {
     if (!selectedStoreId || !selectedMailbox || !label.mutable) return;
     const affected = label.conversationCount ?? 0;
-    if (!window.confirm(`Delete "${label.name}"? Label này đang gắn với ${affected} conversation.`)) return;
+    if (!window.confirm(`Delete "${label.name}"? Label này đang gắn với ${affected} conversation.`))
+      return;
     setLabelSaving(true);
     try {
       const qs = new URLSearchParams({ storeId: selectedStoreId, mailboxId: selectedMailbox.id });
@@ -997,7 +1088,9 @@ const searchActive = debouncedQuery.trim().length > 0;
         },
       );
       clearConversationPageCache();
-      toast.success(data.state === "PENDING" ? "Đang sync labels sang Gmail" : "Labels đã được lưu");
+      toast.success(
+        data.state === "PENDING" ? "Đang sync labels sang Gmail" : "Labels đã được lưu",
+      );
       const nextLabels = labels.filter((label) => safeLabelIds.includes(label.id));
       setConversations((items) =>
         items.map((item) =>
@@ -1066,7 +1159,10 @@ const searchActive = debouncedQuery.trim().length > 0;
 
   const persistPendingReplySnapshot = useCallback((snapshot: PendingReplySnapshot<Thread>) => {
     try {
-      window.sessionStorage.setItem(PENDING_REPLY_STORAGE_KEY, serializePendingReplySnapshot(snapshot));
+      window.sessionStorage.setItem(
+        PENDING_REPLY_STORAGE_KEY,
+        serializePendingReplySnapshot(snapshot),
+      );
     } catch {
       // Pending UI state is best-effort; the server-side job remains authoritative.
     }
@@ -1112,112 +1208,26 @@ const searchActive = debouncedQuery.trim().length > 0;
     [persistPendingReplySnapshot],
   );
 
-  const pollReplyJob = useCallback(async (job: ActiveReplyJob) => {
-    const schedulePoll = (delayMs: number, nextJob: ActiveReplyJob = job) => {
-      const previousTimer = replyJobTimersRef.current.get(job.jobId);
-      if (previousTimer) clearTimeout(previousTimer);
-      const timer = setTimeout(() => {
-        if (replyJobTimersRef.current.get(job.jobId) === timer) {
-          replyJobTimersRef.current.delete(job.jobId);
-        }
-        void pollReplyJob(nextJob);
-      }, delayMs);
-      replyJobTimersRef.current.set(job.jobId, timer);
-    };
-    const removeActiveJob = () => {
-      setActiveReplyJobs((current) => current.filter((item) => item.jobId !== job.jobId));
-      const timer = replyJobTimersRef.current.get(job.jobId);
-      if (timer) clearTimeout(timer);
-      replyJobTimersRef.current.delete(job.jobId);
-    };
-    if (Date.now() - job.startedAt > 15 * 60_000) {
-      const trackingLoss = resolveReplyTrackingLoss(Boolean(job.smtpAccepted));
-      removeActiveJob();
-      setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
-      updateReplyCard(
-        job,
-        trackingLoss.status,
-        trackingLoss.error,
-        undefined,
-        trackingLoss.confirmationStatus,
-      );
-      clearPendingReplySnapshot(job.jobId);
-      if (trackingLoss.status === "SENT") toast.warning(trackingLoss.error);
-      else toast.error(trackingLoss.error);
-      return;
-    }
-    try {
-      const data = await apiFetch<{
-        status: MailboxReplyDeliveryStatus;
-        confirmationStatus?: OptimisticReplyConfirmationStatus;
-        errorCode?: string;
-        errorMessage?: string;
-        gmailMessageId?: string;
-      }>(
-        `/api/mailbox-proxy/conversations/${encodeURIComponent(job.conversationId)}/threads/${encodeURIComponent(job.jobId)}?storeId=${encodeURIComponent(job.storeId)}&mailboxId=${encodeURIComponent(job.mailboxId)}`,
-      );
-      if (data.status === "QUEUED" || data.status === "SENDING") {
-        updateReplyCard(job, data.status);
-        schedulePoll(1_500);
-        return;
-      }
-
-      if (data.status === "SENT") {
-        const acceptedJob: ActiveReplyJob = { ...job, smtpAccepted: true };
-        const confirmationStatus = data.confirmationStatus ?? "CONFIRMED";
-        const confirmationWarning = confirmationStatus === "UNKNOWN"
-          ? (data.errorMessage ?? GMAIL_CONFIRMATION_WARNING)
-          : undefined;
-        updateReplyCard(job, "SENT", confirmationWarning, data.gmailMessageId, confirmationStatus);
-        updatePendingReplySnapshot(
-          acceptedJob,
-          "SENT",
-          confirmationWarning,
-          confirmationStatus,
-          data.gmailMessageId,
-        );
-        setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
-        if (!replyDeliveryNotifiedRef.current.has(job.jobId)) {
-          replyDeliveryNotifiedRef.current.add(job.jobId);
-          toast.success("Email sent");
-          void loadConversations();
-        }
-        if (confirmationStatus === "PENDING") {
-          setActiveReplyJobs((current) =>
-            current.map((item) => (item.jobId === job.jobId ? acceptedJob : item)),
-          );
-          schedulePoll(1_500, acceptedJob);
-          return;
-        }
-        removeActiveJob();
-        clearPendingReplySnapshot(job.jobId);
-        if (confirmationStatus === "UNKNOWN") {
-          toast.warning(confirmationWarning ?? GMAIL_CONFIRMATION_WARNING);
-          return;
-        }
-        clearConversationPageCache();
-        if (selectedConv?.id === job.conversationId) {
-          void openConversation(selectedConv);
-        }
-        return;
-      }
-      if (data.status === "UNKNOWN") {
-        removeActiveJob();
-        setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
-        updateReplyCard(job, "UNKNOWN", data.errorMessage);
-        clearPendingReplySnapshot(job.jobId);
-        toast.error("Reply may have been accepted, but Gmail readback did not confirm it. Check Sent before retrying.");
-        return;
-      }
-      removeActiveJob();
-      setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
-      updateReplyCard(job, "FAILED", data.errorMessage);
-      clearPendingReplySnapshot(job.jobId);
-      toast.error(data.errorMessage || "Reply failed. Nothing was sent.");
-    } catch (error) {
-      // A transient status request failure should not turn a successful send
-      // into a duplicate retry from the composer.
-      if (error instanceof Error && error.message === "Reply job not found") {
+  const pollReplyJob = useCallback(
+    async (job: ActiveReplyJob) => {
+      const schedulePoll = (delayMs: number, nextJob: ActiveReplyJob = job) => {
+        const previousTimer = replyJobTimersRef.current.get(job.jobId);
+        if (previousTimer) clearTimeout(previousTimer);
+        const timer = setTimeout(() => {
+          if (replyJobTimersRef.current.get(job.jobId) === timer) {
+            replyJobTimersRef.current.delete(job.jobId);
+          }
+          void pollReplyJob(nextJob);
+        }, delayMs);
+        replyJobTimersRef.current.set(job.jobId, timer);
+      };
+      const removeActiveJob = () => {
+        setActiveReplyJobs((current) => current.filter((item) => item.jobId !== job.jobId));
+        const timer = replyJobTimersRef.current.get(job.jobId);
+        if (timer) clearTimeout(timer);
+        replyJobTimersRef.current.delete(job.jobId);
+      };
+      if (Date.now() - job.startedAt > 15 * 60_000) {
         const trackingLoss = resolveReplyTrackingLoss(Boolean(job.smtpAccepted));
         removeActiveJob();
         setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
@@ -1233,9 +1243,115 @@ const searchActive = debouncedQuery.trim().length > 0;
         else toast.error(trackingLoss.error);
         return;
       }
-      schedulePoll(2_000);
-    }
-  }, [clearConversationPageCache, clearPendingReplySnapshot, loadConversations, openConversation, selectedConv, updatePendingReplySnapshot, updateReplyCard]);
+      try {
+        const data = await apiFetch<{
+          status: MailboxReplyDeliveryStatus;
+          confirmationStatus?: OptimisticReplyConfirmationStatus;
+          errorCode?: string;
+          errorMessage?: string;
+          gmailMessageId?: string;
+        }>(
+          `/api/mailbox-proxy/conversations/${encodeURIComponent(job.conversationId)}/threads/${encodeURIComponent(job.jobId)}?storeId=${encodeURIComponent(job.storeId)}&mailboxId=${encodeURIComponent(job.mailboxId)}`,
+        );
+        if (data.status === "QUEUED" || data.status === "SENDING") {
+          updateReplyCard(job, data.status);
+          schedulePoll(1_500);
+          return;
+        }
+
+        if (data.status === "SENT") {
+          const acceptedJob: ActiveReplyJob = { ...job, smtpAccepted: true };
+          const confirmationStatus = data.confirmationStatus ?? "CONFIRMED";
+          const confirmationWarning =
+            confirmationStatus === "UNKNOWN"
+              ? (data.errorMessage ?? GMAIL_CONFIRMATION_WARNING)
+              : undefined;
+          updateReplyCard(
+            job,
+            "SENT",
+            confirmationWarning,
+            data.gmailMessageId,
+            confirmationStatus,
+          );
+          updatePendingReplySnapshot(
+            acceptedJob,
+            "SENT",
+            confirmationWarning,
+            confirmationStatus,
+            data.gmailMessageId,
+          );
+          setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+          if (!replyDeliveryNotifiedRef.current.has(job.jobId)) {
+            replyDeliveryNotifiedRef.current.add(job.jobId);
+            toast.success("Email sent");
+            void loadConversations();
+          }
+          if (confirmationStatus === "PENDING") {
+            setActiveReplyJobs((current) =>
+              current.map((item) => (item.jobId === job.jobId ? acceptedJob : item)),
+            );
+            schedulePoll(1_500, acceptedJob);
+            return;
+          }
+          removeActiveJob();
+          clearPendingReplySnapshot(job.jobId);
+          if (confirmationStatus === "UNKNOWN") {
+            toast.warning(confirmationWarning ?? GMAIL_CONFIRMATION_WARNING);
+            return;
+          }
+          clearConversationPageCache();
+          if (selectedConv?.id === job.conversationId) {
+            void openConversation(selectedConv);
+          }
+          return;
+        }
+        if (data.status === "UNKNOWN") {
+          removeActiveJob();
+          setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+          updateReplyCard(job, "UNKNOWN", data.errorMessage);
+          clearPendingReplySnapshot(job.jobId);
+          toast.error(
+            "Reply may have been accepted, but Gmail readback did not confirm it. Check Sent before retrying.",
+          );
+          return;
+        }
+        removeActiveJob();
+        setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+        updateReplyCard(job, "FAILED", data.errorMessage);
+        clearPendingReplySnapshot(job.jobId);
+        toast.error(data.errorMessage || "Reply failed. Nothing was sent.");
+      } catch (error) {
+        // A transient status request failure should not turn a successful send
+        // into a duplicate retry from the composer.
+        if (error instanceof Error && error.message === "Reply job not found") {
+          const trackingLoss = resolveReplyTrackingLoss(Boolean(job.smtpAccepted));
+          removeActiveJob();
+          setReplyDeliveryJobId((current) => (current === job.jobId ? null : current));
+          updateReplyCard(
+            job,
+            trackingLoss.status,
+            trackingLoss.error,
+            undefined,
+            trackingLoss.confirmationStatus,
+          );
+          clearPendingReplySnapshot(job.jobId);
+          if (trackingLoss.status === "SENT") toast.warning(trackingLoss.error);
+          else toast.error(trackingLoss.error);
+          return;
+        }
+        schedulePoll(2_000);
+      }
+    },
+    [
+      clearConversationPageCache,
+      clearPendingReplySnapshot,
+      loadConversations,
+      openConversation,
+      selectedConv,
+      updatePendingReplySnapshot,
+      updateReplyCard,
+    ],
+  );
 
   useEffect(() => {
     if (!selectedStoreId || restoredPendingReplyRef.current) return;
@@ -1263,13 +1379,14 @@ const searchActive = debouncedQuery.trim().length > 0;
 
   useEffect(() => {
     if (
-      !restoredReplyConversationId
-      || selectedConv
-      || !selectedStoreId
-      || !selectedMailbox
-      || !pageInfo
-      || convLoading
-    ) return;
+      !restoredReplyConversationId ||
+      selectedConv ||
+      !selectedStoreId ||
+      !selectedMailbox ||
+      !pageInfo ||
+      convLoading
+    )
+      return;
     const conversation = conversations.find((item) => item.id === restoredReplyConversationId);
     const optimisticReply = optimisticReplies.find(
       (reply) => reply.conversationId === restoredReplyConversationId,
@@ -1286,16 +1403,27 @@ const searchActive = debouncedQuery.trim().length > 0;
     };
     setRestoredReplyConversationId(null);
     void openConversation(conversation ?? fallbackConversation);
-  }, [convLoading, conversations, openConversation, optimisticReplies, pageInfo, restoredReplyConversationId, selectedConv, selectedMailbox, selectedStoreId]);
+  }, [
+    convLoading,
+    conversations,
+    openConversation,
+    optimisticReplies,
+    pageInfo,
+    restoredReplyConversationId,
+    selectedConv,
+    selectedMailbox,
+    selectedStoreId,
+  ]);
 
   const sendReply = async () => {
     if (
-      !selectedConv
-      || !replyContent.text.trim()
-      || !selectedStoreId
-      || !selectedMailbox
-      || replyDeliveryJobId
-    ) return;
+      !selectedConv ||
+      !replyContent.text.trim() ||
+      !selectedStoreId ||
+      !selectedMailbox ||
+      replyDeliveryJobId
+    )
+      return;
     setSending(true);
     const toastId = toast.loading("Queuing reply...");
     const queuedReplyContent = replyContent;
@@ -1429,10 +1557,11 @@ const searchActive = debouncedQuery.trim().length > 0;
   };
 
   const displayedThreads = useMemo(
-    () => mergeOptimisticReplies(
-      threads,
-      optimisticReplies.filter((reply) => reply.conversationId === selectedConv?.id),
-    ),
+    () =>
+      mergeOptimisticReplies(
+        threads,
+        optimisticReplies.filter((reply) => reply.conversationId === selectedConv?.id),
+      ),
     [optimisticReplies, selectedConv?.id, threads],
   );
 
@@ -1440,10 +1569,12 @@ const searchActive = debouncedQuery.trim().length > 0;
     <main className="mailbox-page-shell" style={pageShell}>
       <header style={topHeader}>
         <div style={headerTopRow}>
-          <div style={headerBrand}>
-            <h1 style={pageTitle}>Mailboxes</h1>
-            <p style={pageSubtitle}>Manage support mailboxes and customer conversations</p>
-          </div>
+          {!readingConversation ? (
+            <div style={headerBrand}>
+              <h1 style={pageTitle}>Mailboxes</h1>
+              <p style={pageSubtitle}>Manage support mailboxes and customer conversations</p>
+            </div>
+          ) : null}
           {selectedMailbox ? (
             <div style={searchBarRow}>
               <Search size={20} strokeWidth={2.2} style={searchBarIcon} />
@@ -1476,7 +1607,11 @@ const searchActive = debouncedQuery.trim().length > 0;
                 <BarChart3 size={16} /> Response metrics
               </button>
             ) : null}
-            <button type="button" style={manageButtonPrimary} onClick={() => router.push("/stores")}>
+            <button
+              type="button"
+              style={manageButtonPrimary}
+              onClick={() => router.push("/stores")}
+            >
               <Settings size={16} /> Manage stores
             </button>
           </div>
@@ -1488,6 +1623,7 @@ const searchActive = debouncedQuery.trim().length > 0;
             selectedStore={selectedStore}
             selectedMailbox={selectedMailbox}
             unread={mailboxUnreadCount}
+            compact={readingConversation}
             onChoose={chooseStore}
             onChooseMailbox={chooseMailbox}
           />
@@ -1572,8 +1708,12 @@ const searchActive = debouncedQuery.trim().length > 0;
               <ConversationList
                 conversations={conversations}
                 selectedId={null}
-                title={searchActive ? `Search results for "${debouncedQuery.trim()}"` : conversationListTitle}
-                total={searchActive ? totalConversations : (isInboxView ? null : totalConversations)}
+                title={
+                  searchActive
+                    ? `Search results for "${debouncedQuery.trim()}"`
+                    : conversationListTitle
+                }
+                total={searchActive ? totalConversations : isInboxView ? null : totalConversations}
                 loading={convLoading}
                 currentPage={currentPage}
                 pageInfo={pageInfo}
@@ -1588,7 +1728,9 @@ const searchActive = debouncedQuery.trim().length > 0;
                     if (conversation.unread) await markConversationRead(conversation);
                   })();
                 }}
-                onSaveLabels={(conversation, labelIds) => void saveConversationLabels(conversation, labelIds)}
+                onSaveLabels={(conversation, labelIds) =>
+                  void saveConversationLabels(conversation, labelIds)
+                }
                 onMarkRead={(conversation) => void markConversationRead(conversation)}
                 onMarkUnread={(conversation) => void markConversationUnread(conversation)}
                 onArchive={(conversation) => void archiveConversation(conversation)}
@@ -1604,14 +1746,22 @@ const searchActive = debouncedQuery.trim().length > 0;
               <ConversationDetail
                 conversation={selectedConv}
                 threads={displayedThreads}
+                mailboxEmail={selectedMailbox.email}
                 loading={detailLoading}
                 labels={labels}
                 replyContent={replyContent}
                 sending={sending}
                 replyPending={Boolean(replyDeliveryJobId)}
-                replyStatus={replyDeliveryJobId
-                  ? optimisticReplies.find((reply) => String(reply.id) === activeReplyJobs.find((job) => job.jobId === replyDeliveryJobId)?.optimisticThreadId)?.optimisticStatus
-                  : undefined}
+                replyStatus={
+                  replyDeliveryJobId
+                    ? optimisticReplies.find(
+                        (reply) =>
+                          String(reply.id) ===
+                          activeReplyJobs.find((job) => job.jobId === replyDeliveryJobId)
+                            ?.optimisticThreadId,
+                      )?.optimisticStatus
+                    : undefined
+                }
                 composerAttachments={composerAttachments}
                 uploadingAttachment={uploadingAttachment}
                 selectedLabelIds={conversationLabelIds}
@@ -1621,10 +1771,14 @@ const searchActive = debouncedQuery.trim().length > 0;
                 onSaveInternalNote={(text) => void saveInternalNote(text)}
                 onUploadAttachment={(file) => void uploadComposerAttachment(file)}
                 onRemoveAttachment={(attachmentId) => {
-                  setComposerAttachments((items) => items.filter((attachment) => attachment.id !== attachmentId));
+                  setComposerAttachments((items) =>
+                    items.filter((attachment) => attachment.id !== attachmentId),
+                  );
                 }}
                 onOpenSent={() => {
-                  const sentLabel = labels.find((label) => label.type === "SENT" && label.state === "ACTIVE");
+                  const sentLabel = labels.find(
+                    (label) => label.type === "SENT" && label.state === "ACTIVE",
+                  );
                   if (!sentLabel) {
                     toast.error("Sent label is unavailable");
                     return;
@@ -1695,6 +1849,7 @@ function StoreMenu({
   selectedStore,
   selectedMailbox,
   unread,
+  compact,
   onChoose,
   onChooseMailbox,
 }: {
@@ -1703,11 +1858,12 @@ function StoreMenu({
   selectedStore: StoreOption | null;
   selectedMailbox: Mailbox | null;
   unread: number | null;
+  compact: boolean;
   onChoose: (storeId: string | null) => void;
   onChooseMailbox: (mailboxId: string) => void;
 }) {
   return (
-    <div style={storeMenu}>
+    <div style={{ ...storeMenu, ...(compact ? compactStoreMenu : {}) }}>
       <div style={storeAvatar}>{initials(selectedStore?.name ?? "TU")}</div>
       <select
         aria-label="Choose store"
@@ -1786,7 +1942,12 @@ function ResponseMetricsModal({
             <h2 style={metricsModalTitle}>Response metrics</h2>
             <p style={metricsModalSubtitle}>{mailboxEmail}</p>
           </div>
-          <button type="button" style={modalCloseButton} onClick={onClose} aria-label="Close response metrics">
+          <button
+            type="button"
+            style={modalCloseButton}
+            onClick={onClose}
+            aria-label="Close response metrics"
+          >
             <X size={18} />
           </button>
         </div>
@@ -1794,16 +1955,32 @@ function ResponseMetricsModal({
         <div style={rangeSection}>
           <span style={rangeLabel}>Select time range</span>
           <div style={rangeButtons}>
-            <button type="button" style={preset === "24h" ? rangeButtonActive : rangeButton} onClick={() => applyPreset("24h")}>
+            <button
+              type="button"
+              style={preset === "24h" ? rangeButtonActive : rangeButton}
+              onClick={() => applyPreset("24h")}
+            >
               Last 24 hours
             </button>
-            <button type="button" style={preset === "7d" ? rangeButtonActive : rangeButton} onClick={() => applyPreset("7d")}>
+            <button
+              type="button"
+              style={preset === "7d" ? rangeButtonActive : rangeButton}
+              onClick={() => applyPreset("7d")}
+            >
               Last 7 days
             </button>
-            <button type="button" style={preset === "30d" ? rangeButtonActive : rangeButton} onClick={() => applyPreset("30d")}>
+            <button
+              type="button"
+              style={preset === "30d" ? rangeButtonActive : rangeButton}
+              onClick={() => applyPreset("30d")}
+            >
               Last 30 days
             </button>
-            <button type="button" style={preset === "custom" ? rangeButtonActive : rangeButton} onClick={() => setPreset("custom")}>
+            <button
+              type="button"
+              style={preset === "custom" ? rangeButtonActive : rangeButton}
+              onClick={() => setPreset("custom")}
+            >
               Custom <CalendarDays size={14} />
             </button>
           </div>
@@ -1826,23 +2003,42 @@ function ResponseMetricsModal({
         ) : null}
 
         <div style={metricsGrid}>
-          <MetricCard label="Over 24h" value={summary?.overdueConversations ?? 0} caption="conversations breaching SLA" />
-          <MetricCard label="Avg response time" value={formatDuration(summary?.averageResponseDurationMs)} caption="only conversations with replies" tone="green" />
-          <MetricCard label="Oldest pending" value={formatDuration(summary?.oldestPendingAgeMs)} caption="customer waiting longest" />
+          <MetricCard
+            label="Over 24h"
+            value={summary?.overdueCycles ?? summary?.overdueConversations ?? 0}
+            caption="response cycles breaching SLA"
+          />
+          <MetricCard
+            label="Avg response time"
+            value={formatDuration(summary?.averageResponseDurationMs)}
+            caption="completed response cycles"
+            tone="green"
+          />
+          <MetricCard
+            label="Oldest pending"
+            value={formatDuration(summary?.oldestPendingAgeMs)}
+            caption="customer waiting longest"
+          />
         </div>
 
         <div style={metricsBreakdown}>
-          <MetricLine label="Total conversations" value={summary?.totalConversations ?? 0} />
-          <MetricLine label="Replied conversations" value={summary?.repliedConversations ?? 0} />
-          <MetricLine label="Pending conversations" value={summary?.unrepliedConversations ?? 0} />
-          <MetricLine label="SLA breached" value={summary?.overdueConversations ?? 0} />
+          <MetricLine label="Total response cycles" value={summary?.totalCycles ?? summary?.totalConversations ?? 0} />
+          <MetricLine label="Completed response cycles" value={summary?.completedCycles ?? summary?.repliedConversations ?? 0} />
+          <MetricLine label="Pending conversations" value={summary?.pendingConversations ?? summary?.unrepliedConversations ?? 0} />
+          <MetricLine label="SLA-breached cycles" value={summary?.overdueCycles ?? summary?.overdueConversations ?? 0} />
         </div>
       </section>
     </div>
   );
 }
 
-function DatePickerField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+function DatePickerField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [monthDate, setMonthDate] = useState(() => parseDateValue(value));
   const days = buildCalendarDays(monthDate);
@@ -1866,13 +2062,21 @@ function DatePickerField({ value, onChange }: { value: string; onChange: (value:
       {open ? (
         <div style={datePickerPopover}>
           <div style={datePickerHeader}>
-            <button type="button" style={datePickerNavButton} onClick={() => moveMonth(-1)}>Prev</button>
-            <strong>{monthDate.toLocaleString(undefined, { month: "long", year: "numeric" })}</strong>
-            <button type="button" style={datePickerNavButton} onClick={() => moveMonth(1)}>Next</button>
+            <button type="button" style={datePickerNavButton} onClick={() => moveMonth(-1)}>
+              Prev
+            </button>
+            <strong>
+              {monthDate.toLocaleString(undefined, { month: "long", year: "numeric" })}
+            </strong>
+            <button type="button" style={datePickerNavButton} onClick={() => moveMonth(1)}>
+              Next
+            </button>
           </div>
           <div style={datePickerGrid}>
             {["S", "M", "T", "W", "T", "F", "S"].map((day, index) => (
-              <span key={`${day}-${index}`} style={datePickerWeekday}>{day}</span>
+              <span key={`${day}-${index}`} style={datePickerWeekday}>
+                {day}
+              </span>
             ))}
             {days.map((day) => {
               const dayValue = dateToValue(day);
@@ -1965,8 +2169,10 @@ function FilterRail({
   onRenameLabel: (label: MailboxLabel) => void;
   onDeleteLabel: (label: MailboxLabel) => void;
 }) {
-  const inboxLabel = labels.find((label) => label.type === "INBOX" && label.state === "ACTIVE") ?? null;
-  const sentLabel = labels.find((label) => label.type === "SENT" && label.state === "ACTIVE") ?? null;
+  const inboxLabel =
+    labels.find((label) => label.type === "INBOX" && label.state === "ACTIVE") ?? null;
+  const sentLabel =
+    labels.find((label) => label.type === "SENT" && label.state === "ACTIVE") ?? null;
   const userLabels = labels.filter((label) => label.type === "USER" && label.name !== "[Gmail]");
 
   if (collapsed) {
@@ -2043,7 +2249,12 @@ function FilterRail({
       />
       <button
         type="button"
-        style={{ ...smallButton, width: "calc(100% - 16px)", margin: "0 8px 14px", justifyContent: "flex-start" }}
+        style={{
+          ...smallButton,
+          width: "calc(100% - 16px)",
+          margin: "0 8px 14px",
+          justifyContent: "flex-start",
+        }}
       >
         <Mail size={14} /> {selectedMailbox.email}
       </button>
@@ -2093,15 +2304,32 @@ function FilterRail({
             >
               {labelSaving ? "Creating..." : "Create"}
             </button>
-            <button type="button" disabled={labelSaving} onClick={onCloseLabelComposer} style={smallButton}>
+            <button
+              type="button"
+              disabled={labelSaving}
+              onClick={onCloseLabelComposer}
+              style={smallButton}
+            >
               Cancel
             </button>
           </div>
         </div>
       ) : (
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 10 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginTop: 10,
+          }}
+        >
           <span style={{ color: "#98a2b3", fontSize: 15 }}>New label</span>
-          <button type="button" onClick={onOpenLabelComposer} style={iconButton} aria-label="Create label">
+          <button
+            type="button"
+            onClick={onOpenLabelComposer}
+            style={iconButton}
+            aria-label="Create label"
+          >
             <Plus size={15} />
           </button>
         </div>
@@ -2127,64 +2355,65 @@ function LabelListRow({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const active = selectedLabelId === label.id;
-  const text = label.state === "ACTIVE" ? label.name : `${label.name} (${label.state.toLowerCase()})`;
+  const text =
+    label.state === "ACTIVE" ? label.name : `${label.name} (${label.state.toLowerCase()})`;
   const count = label.conversationCount;
 
   return (
-      <div style={labelTreeRow}>
-        <button
-          type="button"
-          disabled={label.state !== "ACTIVE"}
-          onClick={label.state === "ACTIVE" ? () => onLabel(label.id) : undefined}
-          style={{ ...labelTreeButton, ...(active ? activeLabelTreeButton : {}) }}
-        >
-          <span style={labelTreeDot} />
-          <span style={labelTreeText}>{text}</span>
-          {typeof count === "number" ? <span style={labelTreeCount}>{count}</span> : null}
-        </button>
-        {label?.mutable && (
-          <div style={labelTreeActions}>
-            <button
-              type="button"
-              disabled={labelSaving}
-              onClick={(event) => {
-                event.stopPropagation();
-                setMenuOpen((value) => !value);
-              }}
-              style={labelTreeActionButton}
-              aria-label={`Open actions for ${label.name}`}
-            >
-              <MoreHorizontal size={14} />
-            </button>
-            {menuOpen ? (
-              <div style={labelTreeActionMenu}>
-                <button
-                  type="button"
-                  disabled={labelSaving}
-                  style={labelTreeMenuButton}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onRenameLabel(label);
-                  }}
-                >
-                  Rename
-                </button>
-                <button
-                  type="button"
-                  disabled={labelSaving}
-                  style={{ ...labelTreeMenuButton, color: "#b42318" }}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onDeleteLabel(label);
-                  }}
-                >
-                  Delete
-                </button>
-              </div>
-            ) : null}
-          </div>
-        )}
-      </div>
+    <div style={labelTreeRow}>
+      <button
+        type="button"
+        disabled={label.state !== "ACTIVE"}
+        onClick={label.state === "ACTIVE" ? () => onLabel(label.id) : undefined}
+        style={{ ...labelTreeButton, ...(active ? activeLabelTreeButton : {}) }}
+      >
+        <span style={labelTreeDot} />
+        <span style={labelTreeText}>{text}</span>
+        {typeof count === "number" ? <span style={labelTreeCount}>{count}</span> : null}
+      </button>
+      {label?.mutable && (
+        <div style={labelTreeActions}>
+          <button
+            type="button"
+            disabled={labelSaving}
+            onClick={(event) => {
+              event.stopPropagation();
+              setMenuOpen((value) => !value);
+            }}
+            style={labelTreeActionButton}
+            aria-label={`Open actions for ${label.name}`}
+          >
+            <MoreHorizontal size={14} />
+          </button>
+          {menuOpen ? (
+            <div style={labelTreeActionMenu}>
+              <button
+                type="button"
+                disabled={labelSaving}
+                style={labelTreeMenuButton}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onRenameLabel(label);
+                }}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                disabled={labelSaving}
+                style={{ ...labelTreeMenuButton, color: "#b42318" }}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onDeleteLabel(label);
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -2231,15 +2460,25 @@ function ConversationList({
   onRefresh: () => void;
   onPage: (page: number) => void;
 }) {
-  const [openLabelMenuConversationId, setOpenLabelMenuConversationId] = useState<string | null>(null);
+  const [openLabelMenuConversationId, setOpenLabelMenuConversationId] = useState<string | null>(
+    null,
+  );
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
   const [bulkLabelMenuOpen, setBulkLabelMenuOpen] = useState(false);
   const [bulkLabelIds, setBulkLabelIds] = useState<string[]>([]);
   const [relativeTimeNow, setRelativeTimeNow] = useState(() => Date.now());
-  const selectedConversations = conversations.filter((conversation) => bulkSelectedIds.includes(conversation.id));
-  const allVisibleSelected = conversations.length > 0 && conversations.every((conversation) => bulkSelectedIds.includes(conversation.id));
+  const selectedConversations = conversations.filter((conversation) =>
+    bulkSelectedIds.includes(conversation.id),
+  );
+  const allVisibleSelected =
+    conversations.length > 0 &&
+    conversations.every((conversation) => bulkSelectedIds.includes(conversation.id));
   const bulkUserLabels = labels.filter(
-    (label) => label.type === "USER" && label.mutable && label.state === "ACTIVE" && !label.name.startsWith("[Gmail]"),
+    (label) =>
+      label.type === "USER" &&
+      label.mutable &&
+      label.state === "ACTIVE" &&
+      !label.name.startsWith("[Gmail]"),
   );
 
   useEffect(() => {
@@ -2272,7 +2511,9 @@ function ConversationList({
   };
 
   const toggleAllVisible = () => {
-    setBulkSelectedIds(allVisibleSelected ? [] : conversations.map((conversation) => conversation.id));
+    setBulkSelectedIds(
+      allVisibleSelected ? [] : conversations.map((conversation) => conversation.id),
+    );
   };
 
   return (
@@ -2302,13 +2543,25 @@ function ConversationList({
       {bulkSelectedIds.length > 0 ? (
         <div style={bulkToolbar}>
           <strong>{bulkSelectedIds.length} selected</strong>
-          <button type="button" style={bulkActionButton} onClick={() => selectedConversations.forEach(onMarkRead)}>
+          <button
+            type="button"
+            style={bulkActionButton}
+            onClick={() => selectedConversations.forEach(onMarkRead)}
+          >
             Mark read
           </button>
-          <button type="button" style={bulkActionButton} onClick={() => selectedConversations.forEach(onMarkUnread)}>
+          <button
+            type="button"
+            style={bulkActionButton}
+            onClick={() => selectedConversations.forEach(onMarkUnread)}
+          >
             Mark unread
           </button>
-          <button type="button" style={bulkActionButton} onClick={() => selectedConversations.forEach(onArchive)}>
+          <button
+            type="button"
+            style={bulkActionButton}
+            onClick={() => selectedConversations.forEach(onArchive)}
+          >
             Archive
           </button>
           <button
@@ -2404,7 +2657,9 @@ function ConversationList({
       {pageInfo && pageInfo.totalPages > 1 && (
         <div style={pager}>
           <span style={pagerSummary}>
-            Showing {((currentPage - 1) * pageInfo.size) + 1} to {Math.min(currentPage * pageInfo.size, pageInfo.totalElements)} of {pageInfo.totalElements} conversations
+            Showing {(currentPage - 1) * pageInfo.size + 1} to{" "}
+            {Math.min(currentPage * pageInfo.size, pageInfo.totalElements)} of{" "}
+            {pageInfo.totalElements} conversations
           </span>
           <button
             type="button"
@@ -2414,9 +2669,7 @@ function ConversationList({
           >
             <ArrowLeft size={16} />
           </button>
-          <span style={pagerCurrent}>
-            {currentPage}
-          </span>
+          <span style={pagerCurrent}>{currentPage}</span>
           <button
             type="button"
             style={pagerButton}
@@ -2475,13 +2728,18 @@ function ConversationRow({
   const [labelQuery, setLabelQuery] = useState("");
   const [draftLabelIds, setDraftLabelIds] = useState<string[]>([]);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
-  const [menuSize, setMenuSize] = useState<{ width: number; height: number }>({ width: 300, height: 520 });
+  const [menuSize, setMenuSize] = useState<{ width: number; height: number }>({
+    width: 300,
+    height: 520,
+  });
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
   const contactName = displayMailboxIdentity(conversation);
   const rowLabels = conversation.labels ?? [];
   const rowInternalNotes = conversation.internalNotes ?? [];
-  const displayLabels = rowLabels.filter((label) => label.type === "USER" && label.state === "ACTIVE");
+  const displayLabels = rowLabels.filter(
+    (label) => label.type === "USER" && label.state === "ACTIVE",
+  );
   const visibleLabels = displayLabels.slice(0, 2);
   const hiddenLabelCount = Math.max(0, displayLabels.length - visibleLabels.length);
   const unread = conversation.unread ?? false;
@@ -2492,7 +2750,8 @@ function ConversationRow({
   const participantLabel = formatThreadParticipants({
     contactName,
     messageCount,
-    latestAdminReplyAt: conversation.responseMetric?.latestAdminReplyAt ?? conversation.replyState?.repliedAt,
+    latestAdminReplyAt:
+      conversation.responseMetric?.latestAdminReplyAt ?? conversation.replyState?.repliedAt,
     updatedAt: conversation.updatedAt,
   });
   const assignableLabelIds = new Set(
@@ -2502,24 +2761,50 @@ function ConversationRow({
   );
   const filteredUserLabels = labels.filter((label) => {
     const query = labelQuery.trim().toLocaleLowerCase("en-US");
-    return label.type === "USER"
-      && label.mutable
-      && label.state === "ACTIVE"
-      && !label.name.startsWith("[Gmail]")
-      && (!query || label.name.toLocaleLowerCase("en-US").includes(query));
+    return (
+      label.type === "USER" &&
+      label.mutable &&
+      label.state === "ACTIVE" &&
+      !label.name.startsWith("[Gmail]") &&
+      (!query || label.name.toLocaleLowerCase("en-US").includes(query))
+    );
   });
   const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 0;
   const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 0;
   const menuMaxHeight = Math.max(280, viewportHeight - 16);
-  const menuLeft = menuPosition ? Math.max(8, Math.min(menuPosition.x, viewportWidth - menuSize.width - 8)) : 8;
+  const menuLeft = menuPosition
+    ? Math.max(8, Math.min(menuPosition.x, viewportWidth - menuSize.width - 8))
+    : 8;
   const menuTop = menuPosition
-    ? Math.max(8, Math.min(menuPosition.y, viewportHeight - Math.min(menuSize.height, menuMaxHeight) - 8))
+    ? Math.max(
+        8,
+        Math.min(menuPosition.y, viewportHeight - Math.min(menuSize.height, menuMaxHeight) - 8),
+      )
     : 8;
   const actionPending = pendingActionId?.endsWith(`:${conversation.id}`) ?? false;
-  const responseAge = conversation.responseMetric?.latestAdminReplyAt
-    ? conversation.responseMetric.responseDurationMs
+  const responseMetric = conversation.responseMetric;
+  const responseState = responseMetric?.state
+    ?? (responseMetric?.latestAdminReplyAt ? "COMPLETED" : "PENDING");
+  const responsePending = Boolean(responseMetric && responseState === "PENDING");
+  const responseDeferred = Boolean(responsePending && responseMetric?.startDeferred);
+  const responseAge = responseMetric
+    ? responsePending
+      ? ageSince(responseMetric.responseStartedAt, relativeTimeNow)
+      : responseMetric.responseDurationMs
     : null;
   const responseOverdue = responseAge != null && Number(responseAge) > 24 * 60 * 60 * 1000;
+  const responseBadgeLabel = responseDeferred
+    ? formatDeferredResponseStart(responseMetric?.responseStartedAt ?? "")
+    : formatDuration(responseAge);
+  const responseBadgeTitle = responseDeferred && responseMetric
+    ? `Response timer starts at ${new Date(responseMetric.responseStartedAt).toLocaleString("en-US", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        dateStyle: "medium",
+        timeStyle: "short",
+      })} Vietnam time`
+    : responsePending
+      ? "Current response cycle is pending"
+      : "Completed response cycle duration";
   const statusLabel = conversation.status === "closed" ? "Closed" : null;
   const relativeReplyTime = conversation.replyState
     ? formatRelativeTime(conversation.replyState.repliedAt, new Date(relativeTimeNow))
@@ -2601,7 +2886,13 @@ function ConversationRow({
         <div style={rowTop}>
           <div style={rowIdentity}>
             {unread ? <span style={unreadDot} /> : null}
-            <strong style={{ ...truncate, fontWeight: unread ? 900 : 600, color: unread ? "#101828" : "#344054" }}>
+            <strong
+              style={{
+                ...truncate,
+                fontWeight: unread ? 900 : 600,
+                color: unread ? "#101828" : "#344054",
+              }}
+            >
               {participantLabel}
             </strong>
             {messageCount > 1 ? (
@@ -2612,7 +2903,14 @@ function ConversationRow({
           </div>
         </div>
         <div style={rowSubjectLine}>
-          <span style={{ ...rowSubject, marginTop: 0, fontWeight: unread ? 800 : 500, color: unread ? "#101828" : "#667085" }}>
+          <span
+            style={{
+              ...rowSubject,
+              marginTop: 0,
+              fontWeight: unread ? 800 : 500,
+              color: unread ? "#101828" : "#667085",
+            }}
+          >
             {conversation.subject || "(no subject)"}
           </span>
           {previewText ? (
@@ -2623,7 +2921,9 @@ function ConversationRow({
         </div>
         <div style={rowMeta}>
           {visibleLabels.map((label) => (
-            <span key={label.id} style={neutralBadge}>{label.name}</span>
+            <span key={label.id} style={neutralBadge}>
+              {label.name}
+            </span>
           ))}
           {hiddenLabelCount > 0 ? <span style={neutralBadge}>+{hiddenLabelCount}</span> : null}
           {rowInternalNotes.length > 0 ? (
@@ -2656,163 +2956,179 @@ function ConversationRow({
         </div>
       </div>
       <div style={rowSide}>
-        {responseAge != null ? (
-          <span style={responseOverdue ? responseTimeBadgeDanger : responseTimeBadge}>
+        {responseMetric ? (
+          <span
+            style={responseOverdue
+              ? responseTimeBadgeDanger
+              : responseDeferred
+                ? responseTimeBadgeDeferred
+                : responsePending
+                  ? responseTimeBadgePending
+                  : responseTimeBadge}
+            title={responseBadgeTitle}
+            aria-label={responseBadgeLabel}
+          >
             <Clock3 size={13} />
-            {formatDuration(responseAge)}
+            {responseBadgeLabel}
           </span>
         ) : null}
-        {conversation.replyState && !unread ? (
-          <span
-            style={repliedBadge}
-            role="img"
-            title={replyLabel}
-            aria-label={replyLabel}
-          >
+        {conversation.replyState && !unread && !responsePending ? (
+          <span style={repliedBadge} role="img" title={replyLabel} aria-label={replyLabel}>
             <Reply size={15} strokeWidth={2.5} aria-hidden="true" />
           </span>
         ) : null}
-        <span style={{ ...timeText, color: unread ? "#101828" : "#667085", fontWeight: unread ? 800 : 600 }}>
+        <span
+          style={{
+            ...timeText,
+            color: unread ? "#101828" : "#667085",
+            fontWeight: unread ? 800 : 600,
+          }}
+        >
           {formatTime(conversation.updatedAt)}
         </span>
       </div>
-      {menuOpen && typeof document !== "undefined" ? createPortal((
-        <div
-          ref={menuRef}
-          style={{ ...rowLabelMenu, left: menuLeft, top: menuTop, maxHeight: menuMaxHeight }}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <div style={gmailMenuHeader}>
-            <span>Actions</span>
-            <button
-              type="button"
-              style={menuCloseButton}
-              aria-label="Close label menu"
-              onClick={onCloseMenu}
+      {menuOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={menuRef}
+              style={{ ...rowLabelMenu, left: menuLeft, top: menuTop, maxHeight: menuMaxHeight }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
             >
-              ×
-            </button>
-          </div>
-          <div style={labelMenuActions}>
-            {unread ? (
-              <button
-                type="button"
-                style={actionMenuButton}
-                disabled={actionPending}
-                onClick={() => {
-                  onMarkRead();
-                  onCloseMenu();
-                }}
-              >
-                {pendingActionId === `read:${conversation.id}` ? "Marking..." : "Mark as read"}
-              </button>
-            ) : (
-              <button
-                type="button"
-                style={actionMenuButton}
-                disabled={actionPending}
-                onClick={() => {
-                  onMarkUnread();
-                  onCloseMenu();
-                }}
-              >
-                {pendingActionId === `unread:${conversation.id}` ? "Marking..." : "Mark as unread"}
-              </button>
-            )}
-            <button
-              type="button"
-              style={actionMenuButton}
-              disabled={actionPending}
-              onClick={() => {
-                onArchive();
-                onCloseMenu();
-              }}
-            >
-              {pendingActionId === `archive:${conversation.id}` ? "Archiving..." : "Archive"}
-            </button>
-            <button
-              type="button"
-              style={{ ...actionMenuButton, color: "#b42318" }}
-              disabled={actionPending}
-              onClick={() => {
-                onReportSpam();
-                onCloseMenu();
-              }}
-            >
-              {pendingActionId === `spam:${conversation.id}` ? "Reporting..." : "Report spam"}
-            </button>
-            <button
-              type="button"
-              style={actionMenuButton}
-              disabled={actionPending}
-              onClick={() => {
-                onSkipSender();
-                onCloseMenu();
-              }}
-            >
-              {pendingActionId === `skip:${conversation.id}` ? "Skipping..." : "Skip sender"}
-            </button>
-            <button
-              type="button"
-              style={{ ...actionMenuButton, color: "#b42318" }}
-              disabled={actionPending}
-              onClick={() => {
-                onDelete();
-                onCloseMenu();
-              }}
-            >
-              {pendingActionId === `delete:${conversation.id}` ? "Deleting..." : "Delete"}
-            </button>
-          </div>
-          <div style={labelMenuDivider} />
-          <div style={labelSearchRow}>
-            <input
-              autoFocus
-              value={labelQuery}
-              onChange={(event) => setLabelQuery(event.target.value)}
-              placeholder="Search labels"
-              style={labelSearchInput}
-            />
-          </div>
-          <div style={labelMenuList}>
-            {filteredUserLabels.map((label) => (
-              <label key={label.id} style={labelMenuOption}>
-                <input
-                  type="checkbox"
-                  checked={draftLabelIds.includes(label.id)}
-                  disabled={labelsSaving}
-                  onChange={() => {
-                    setDraftLabelIds((ids) =>
-                      ids.includes(label.id)
-                        ? ids.filter((id) => id !== label.id)
-                        : [...ids, label.id],
-                    );
+              <div style={gmailMenuHeader}>
+                <span>Actions</span>
+                <button
+                  type="button"
+                  style={menuCloseButton}
+                  aria-label="Close label menu"
+                  onClick={onCloseMenu}
+                >
+                  ×
+                </button>
+              </div>
+              <div style={labelMenuActions}>
+                {unread ? (
+                  <button
+                    type="button"
+                    style={actionMenuButton}
+                    disabled={actionPending}
+                    onClick={() => {
+                      onMarkRead();
+                      onCloseMenu();
+                    }}
+                  >
+                    {pendingActionId === `read:${conversation.id}` ? "Marking..." : "Mark as read"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    style={actionMenuButton}
+                    disabled={actionPending}
+                    onClick={() => {
+                      onMarkUnread();
+                      onCloseMenu();
+                    }}
+                  >
+                    {pendingActionId === `unread:${conversation.id}`
+                      ? "Marking..."
+                      : "Mark as unread"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  style={actionMenuButton}
+                  disabled={actionPending}
+                  onClick={() => {
+                    onArchive();
+                    onCloseMenu();
                   }}
+                >
+                  {pendingActionId === `archive:${conversation.id}` ? "Archiving..." : "Archive"}
+                </button>
+                <button
+                  type="button"
+                  style={{ ...actionMenuButton, color: "#b42318" }}
+                  disabled={actionPending}
+                  onClick={() => {
+                    onReportSpam();
+                    onCloseMenu();
+                  }}
+                >
+                  {pendingActionId === `spam:${conversation.id}` ? "Reporting..." : "Report spam"}
+                </button>
+                <button
+                  type="button"
+                  style={actionMenuButton}
+                  disabled={actionPending}
+                  onClick={() => {
+                    onSkipSender();
+                    onCloseMenu();
+                  }}
+                >
+                  {pendingActionId === `skip:${conversation.id}` ? "Skipping..." : "Skip sender"}
+                </button>
+                <button
+                  type="button"
+                  style={{ ...actionMenuButton, color: "#b42318" }}
+                  disabled={actionPending}
+                  onClick={() => {
+                    onDelete();
+                    onCloseMenu();
+                  }}
+                >
+                  {pendingActionId === `delete:${conversation.id}` ? "Deleting..." : "Delete"}
+                </button>
+              </div>
+              <div style={labelMenuDivider} />
+              <div style={labelSearchRow}>
+                <input
+                  autoFocus
+                  value={labelQuery}
+                  onChange={(event) => setLabelQuery(event.target.value)}
+                  placeholder="Search labels"
+                  style={labelSearchInput}
                 />
-                <span>{label.name}</span>
-              </label>
-            ))}
-            {filteredUserLabels.length === 0 ? (
-              <div style={labelMenuEmpty}>No matching labels</div>
-            ) : null}
-          </div>
-          <div style={labelMenuFooter}>
-            <button
-              type="button"
-              style={smallButton}
-              disabled={labelsSaving}
-              onClick={() => {
-                onSaveLabels(draftLabelIds.filter((id) => assignableLabelIds.has(id)));
-                onCloseMenu();
-              }}
-            >
-              {labelsSaving ? "Saving..." : "Apply"}
-            </button>
-          </div>
-        </div>
-      ), document.body) : null}
+              </div>
+              <div style={labelMenuList}>
+                {filteredUserLabels.map((label) => (
+                  <label key={label.id} style={labelMenuOption}>
+                    <input
+                      type="checkbox"
+                      checked={draftLabelIds.includes(label.id)}
+                      disabled={labelsSaving}
+                      onChange={() => {
+                        setDraftLabelIds((ids) =>
+                          ids.includes(label.id)
+                            ? ids.filter((id) => id !== label.id)
+                            : [...ids, label.id],
+                        );
+                      }}
+                    />
+                    <span>{label.name}</span>
+                  </label>
+                ))}
+                {filteredUserLabels.length === 0 ? (
+                  <div style={labelMenuEmpty}>No matching labels</div>
+                ) : null}
+              </div>
+              <div style={labelMenuFooter}>
+                <button
+                  type="button"
+                  style={smallButton}
+                  disabled={labelsSaving}
+                  onClick={() => {
+                    onSaveLabels(draftLabelIds.filter((id) => assignableLabelIds.has(id)));
+                    onCloseMenu();
+                  }}
+                >
+                  {labelsSaving ? "Saving..." : "Apply"}
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
@@ -2820,6 +3136,7 @@ function ConversationRow({
 function ConversationDetail({
   conversation,
   threads,
+  mailboxEmail,
   loading,
   labels,
   replyContent,
@@ -2844,6 +3161,7 @@ function ConversationDetail({
 }: {
   conversation: Conversation;
   threads: Thread[];
+  mailboxEmail: string;
   loading: boolean;
   labels: MailboxLabel[];
   replyContent: ReplyComposerValue;
@@ -2873,6 +3191,7 @@ function ConversationDetail({
   const [internalNoteText, setInternalNoteText] = useState("");
   const [notesOpen, setNotesOpen] = useState(false);
   const [expandedThreadIds, setExpandedThreadIds] = useState<string[]>([]);
+  const [middleThreadsExpanded, setMiddleThreadsExpanded] = useState(false);
   useEffect(() => {
     setLabelMenuOpen(false);
     setLabelQuery("");
@@ -2881,9 +3200,12 @@ function ConversationDetail({
     setInternalNoteText("");
     setNotesOpen(false);
     setExpandedThreadIds([]);
+    setMiddleThreadsExpanded(false);
   }, [conversation?.id]);
   useEffect(() => {
-    const latestThread = [...threads].reverse().find((thread) => !thread.hidden && thread.displayType !== "internal");
+    const latestThread = [...threads]
+      .reverse()
+      .find((thread) => !thread.hidden && thread.displayType !== "internal");
     if (latestThread) setExpandedThreadIds([String(latestThread.id)]);
   }, [conversation?.id, threads]);
 
@@ -2899,43 +3221,80 @@ function ConversationDetail({
     );
   }
 
-  const internalNotes = threads.filter((thread) => !thread.hidden && thread.displayType === "internal");
+  const internalNotes = threads.filter(
+    (thread) => !thread.hidden && thread.displayType === "internal",
+  );
   const internalNoteCount = internalNotes.length;
-  const visibleThreads = threads.filter((thread) => !thread.hidden && thread.displayType !== "internal");
-  const firstThread = visibleThreads.find((thread) => thread.displayType !== "internal" && (thread.from || thread.sender))
-    ?? visibleThreads.find((thread) => thread.from || thread.sender)
-    ?? visibleThreads[0]
-    ?? threads[0];
+  const visibleThreads = threads.filter(
+    (thread) => !thread.hidden && thread.displayType !== "internal",
+  );
+  const firstThread =
+    visibleThreads.find(
+      (thread) => thread.displayType !== "internal" && (thread.from || thread.sender),
+    ) ??
+    visibleThreads.find((thread) => thread.from || thread.sender) ??
+    visibleThreads[0] ??
+    threads[0];
   const hasLoadedBody = visibleThreads.length > 0;
-  const sender = parseEmailIdentity(firstThread?.from || firstThread?.sender);
-  const detailContactName = sender.name || displayMailboxIdentity(conversation);
-  const detailDate = firstThread?.createdAt ?? conversation.updatedAt;
   const detailSubject = firstThread?.subject || conversation.subject || "(no subject)";
+  const quotedCustomerIdentity = visibleThreads
+    .map((thread) => extractQuotedEmailIdentity(thread.body, thread.contentType))
+    .find(
+      (identity) =>
+        identity.email && identity.email.toLocaleLowerCase("en-US") !== mailboxEmail.toLocaleLowerCase("en-US"),
+    );
+  const conversationEmail = conversation.fromEmail?.trim() || "";
+  const conversationEmailIsMailbox =
+    conversationEmail.toLocaleLowerCase("en-US") === mailboxEmail.toLocaleLowerCase("en-US");
+  const customerFallbackName =
+    quotedCustomerIdentity?.name ||
+    (!conversationEmailIsMailbox ? conversation.fromName?.trim() : "") ||
+    (!conversationEmailIsMailbox ? conversationEmail : "") ||
+    displayMailboxIdentity(conversation);
+  const customerFallbackEmail =
+    quotedCustomerIdentity?.email || (!conversationEmailIsMailbox ? conversationEmail : "");
+  const shouldCollapseMiddleThreads = visibleThreads.length > 4;
+  const hiddenMiddleThreads = shouldCollapseMiddleThreads
+    ? visibleThreads.slice(1, -2)
+    : [];
+  const displayedThreads =
+    shouldCollapseMiddleThreads && !middleThreadsExpanded
+      ? [visibleThreads[0], ...visibleThreads.slice(-2)]
+      : visibleThreads;
   const conversationLabels = conversation.labels ?? [];
-  const displayLabelChips = conversationLabels.filter((label) => label.type === "USER" && label.state === "ACTIVE");
+  const displayLabelChips = conversationLabels.filter(
+    (label) => label.type === "USER" && label.state === "ACTIVE",
+  );
   const visibleLabelChips = displayLabelChips.slice(0, 2);
   const hiddenLabelCount = Math.max(0, displayLabelChips.length - visibleLabelChips.length);
-  const filteredUserLabels = labels.filter((label) =>
-    label.type === "USER"
-    && label.state === "ACTIVE"
-    && label.name.toLocaleLowerCase("en-US").includes(labelQuery.trim().toLocaleLowerCase("en-US")),
+  const filteredUserLabels = labels.filter(
+    (label) =>
+      label.type === "USER" &&
+      label.state === "ACTIVE" &&
+      label.name.toLocaleLowerCase("en-US").includes(labelQuery.trim().toLocaleLowerCase("en-US")),
   );
   return (
     <section style={detailPanel}>
       <header style={detailHeader}>
-        <button type="button" style={readerBackButton} onClick={onBack} aria-label="Back to mailbox">
+        <button
+          type="button"
+          style={readerBackButton}
+          onClick={onBack}
+          aria-label="Back to mailbox"
+        >
           <ArrowLeft size={18} />
         </button>
-        <Avatar label={detailContactName} index={0} large />
-        <div style={{ minWidth: 0 }}>
-          <h2 style={detailName}>{detailContactName}</h2>
-          <div style={detailSubjectLine}>{detailSubject}</div>
-          <div style={detailDateLine}>{formatTime(detailDate)}</div>
+        <div style={detailHeadingBlock}>
+          <h2 style={detailSubjectLine}>{detailSubject}</h2>
           <div style={detailTags}>
             {visibleLabelChips.map((label) => (
-              <span key={label.id} style={neutralBadge}>{label.name}</span>
+              <span key={label.id} style={subjectLabelBadge}>
+                {label.name}
+              </span>
             ))}
-            {hiddenLabelCount > 0 ? <span style={neutralBadge}>+{hiddenLabelCount} more</span> : null}
+            {hiddenLabelCount > 0 ? (
+              <span style={subjectLabelBadge}>+{hiddenLabelCount} more</span>
+            ) : null}
             {internalNoteCount > 0 ? (
               <button
                 type="button"
@@ -3040,22 +3399,32 @@ function ConversationDetail({
       <div style={detailBody}>
         <div style={threadAreaReader}>
           {hasLoadedBody ? (
-            visibleThreads.map((thread, index) => (
-              <ThreadCard
-                key={thread.id}
-                thread={thread}
-                fallbackSubject={index === 0 ? conversation.subject : undefined}
-                expanded={expandedThreadIds.includes(String(thread.id))}
-                onOpenSent={onOpenSent}
-                onToggle={() => {
-                  const threadId = String(thread.id);
-                  setExpandedThreadIds((ids) =>
-                    ids.includes(threadId)
-                      ? ids.filter((id) => id !== threadId)
-                      : [...ids, threadId],
-                  );
-                }}
-              />
+            displayedThreads.map((thread, index) => (
+              <div key={thread.id}>
+                {shouldCollapseMiddleThreads &&
+                !middleThreadsExpanded &&
+                index === 1 ? (
+                  <CollapsedThreadGroup
+                    count={hiddenMiddleThreads.length}
+                    onExpand={() => setMiddleThreadsExpanded(true)}
+                  />
+                ) : null}
+                <ThreadCard
+                  thread={thread}
+                  expanded={expandedThreadIds.includes(String(thread.id))}
+                  customerName={customerFallbackName}
+                  customerEmail={customerFallbackEmail}
+                  onOpenSent={onOpenSent}
+                  onToggle={() => {
+                    const threadId = String(thread.id);
+                    setExpandedThreadIds((ids) =>
+                      ids.includes(threadId)
+                        ? ids.filter((id) => id !== threadId)
+                        : [...ids, threadId],
+                    );
+                  }}
+                />
+              </div>
             ))
           ) : (
             <DetailState
@@ -3064,62 +3433,61 @@ function ConversationDetail({
             />
           )}
         </div>
+        {hasLoadedBody ? (
+          <div style={threadComposerArea}>
+            {!composerOpen ? (
+              <div style={composerLauncher}>
+                <button
+                  type="button"
+                  style={composerLaunchButton}
+                  aria-expanded={composerOpen}
+                  onClick={() => {
+                    setComposerMode("reply");
+                    setComposerOpen(true);
+                  }}
+                >
+                  <Reply size={15} aria-hidden="true" />
+                  Reply
+                </button>
+                <button
+                  type="button"
+                  style={composerLaunchButton}
+                  aria-expanded={composerOpen && composerMode === "note"}
+                  onClick={() => {
+                    setComposerMode("note");
+                    setComposerOpen(true);
+                  }}
+                >
+                  <StickyNote size={15} aria-hidden="true" />
+                  Internal note
+                </button>
+              </div>
+            ) : null}
+            {composerOpen ? (
+              <ReplyComposerInline
+                mode={composerMode}
+                replyContent={replyContent}
+                internalNoteText={internalNoteText}
+                sending={sending}
+                replyPending={replyPending}
+                replyStatus={replyStatus}
+                composerAttachments={composerAttachments}
+                uploadingAttachment={uploadingAttachment}
+                onReplyContent={onReplyContent}
+                onInternalNoteText={setInternalNoteText}
+                onSend={onSend}
+                onSaveInternalNote={(text) => {
+                  onSaveInternalNote(text);
+                  setInternalNoteText("");
+                }}
+                onUploadAttachment={onUploadAttachment}
+                onRemoveAttachment={onRemoveAttachment}
+                onClose={() => setComposerOpen(false)}
+              />
+            ) : null}
+          </div>
+        ) : null}
       </div>
-
-      {hasLoadedBody ? (
-        <>
-          {!composerOpen ? (
-            <div style={composerLauncher}>
-              <button
-                type="button"
-                style={composerLaunchButton}
-                aria-expanded={composerOpen}
-                onClick={() => {
-                  setComposerMode("reply");
-                  setComposerOpen(true);
-                }}
-              >
-                <Reply size={15} aria-hidden="true" />
-                Reply
-              </button>
-              <button
-                type="button"
-                style={composerLaunchButton}
-                aria-expanded={composerOpen && composerMode === "note"}
-                onClick={() => {
-                  setComposerMode("note");
-                  setComposerOpen(true);
-                }}
-              >
-                <StickyNote size={15} aria-hidden="true" />
-                Internal note
-              </button>
-            </div>
-          ) : null}
-          {composerOpen ? (
-            <ReplyComposerInline
-              mode={composerMode}
-              replyContent={replyContent}
-              internalNoteText={internalNoteText}
-              sending={sending}
-              replyPending={replyPending}
-              replyStatus={replyStatus}
-              composerAttachments={composerAttachments}
-              uploadingAttachment={uploadingAttachment}
-              onReplyContent={onReplyContent}
-              onInternalNoteText={setInternalNoteText}
-              onSend={onSend}
-              onSaveInternalNote={(text) => {
-                onSaveInternalNote(text);
-                setInternalNoteText("");
-              }}
-              onUploadAttachment={onUploadAttachment}
-              onRemoveAttachment={onRemoveAttachment}
-              onClose={() => setComposerOpen(false)}
-            />
-          ) : null}
-        </>
-      ) : null}
     </section>
   );
 }
@@ -3184,7 +3552,9 @@ function ReplyComposerInline({
           <Reply size={16} aria-hidden="true" />
           <div style={composerInlineIdentityText}>
             <strong>{mode === "reply" ? "Reply" : "Internal note"}</strong>
-            <span>{mode === "reply" ? "Replying to this conversation" : "Visible to your team only"}</span>
+            <span>
+              {mode === "reply" ? "Replying to this conversation" : "Visible to your team only"}
+            </span>
           </div>
         </div>
         <button
@@ -3270,7 +3640,11 @@ function ReplyComposerInline({
                 aria-busy={sending || replyPending}
                 onClick={onSend}
               >
-                {sending || replyPending ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
+                {sending || replyPending ? (
+                  <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send size={15} aria-hidden="true" />
+                )}
                 {replyButtonLabel}
               </button>
             ) : (
@@ -3290,34 +3664,66 @@ function ReplyComposerInline({
   );
 }
 
+function CollapsedThreadGroup({
+  count,
+  onExpand,
+}: {
+  count: number;
+  onExpand: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      style={collapsedThreadGroup}
+      onClick={onExpand}
+      aria-label={`Show ${count} older messages`}
+    >
+      <span style={collapsedThreadCount}>{count}</span>
+      <span style={collapsedThreadLine} aria-hidden="true" />
+    </button>
+  );
+}
+
 function ThreadCard({
   thread,
-  fallbackSubject,
   expanded,
+  customerName,
+  customerEmail,
   onOpenSent,
   onToggle,
 }: {
   thread: Thread;
-  fallbackSubject?: string;
   expanded: boolean;
+  customerName: string;
+  customerEmail: string;
   onOpenSent: () => void;
   onToggle: () => void;
 }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const isAdminReply = thread.displayType === "app_reply";
   const isInternalNote = thread.displayType === "internal";
-  const isCustomerEmail = !isAdminReply && !isInternalNote;
   const optimisticStatusLabel = replyStatusLabel(thread.optimisticStatus);
   const sender = parseEmailIdentity(thread.from || thread.sender);
-  const senderLabel = sender.name && sender.name !== sender.email
-    ? sender.name
-    : isAdminReply
-      ? "Admin"
-      : "Customer";
-  const messageTitle = isAdminReply
-    ? "Admin reply"
-    : isInternalNote
-      ? "Internal note"
-      : "Customer email";
+  const rawSender = (sender.name || sender.email).trim();
+  const isGenericCustomerIdentity = /^(customer|unknown|unknown sender|requester|requestor)$/i.test(
+    rawSender,
+  );
+  const useConversationIdentity = !isAdminReply && (!rawSender || isGenericCustomerIdentity);
+  const senderAddress = isAdminReply
+    ? sender.email || sender.name || "Support"
+    : useConversationIdentity
+      ? customerEmail || customerName
+      : sender.email || sender.name;
+  const senderDisplayName = isAdminReply
+    ? sender.name && sender.name !== sender.email
+      ? sender.name
+      : "Support"
+    : useConversationIdentity
+      ? customerName || customerEmail
+      : sender.name && sender.name !== sender.email
+        ? sender.name
+        : senderAddress;
+  const recipient = thread.to || (isAdminReply ? "customer" : "support");
   const isHtmlThread = isHtmlEmail(thread.contentType, thread.body);
   const realAttachments = thread.attachments.filter((attachment) => {
     const filename = attachment.filename.toLowerCase();
@@ -3327,7 +3733,10 @@ function ThreadCard({
 
   return (
     <div style={threadBubbleRow}>
-      {isCustomerEmail ? <Avatar label={senderLabel} variant="customer" /> : null}
+      <Avatar
+        label={senderDisplayName}
+        variant={isAdminReply ? "admin" : "customer"}
+      />
       <article
         style={{
           ...gmailThreadCard,
@@ -3336,103 +3745,184 @@ function ThreadCard({
           ...(isInternalNote ? internalThreadCard : {}),
         }}
       >
-      <div
-        style={{
-          ...emailHeader,
-          ...(isAdminReply ? adminEmailHeader : {}),
-          ...(isInternalNote ? internalEmailHeader : {}),
-          cursor: "pointer",
-        }}
-        onClick={onToggle}
-      >
-        <div style={emailHeaderTop}>
-          <div style={threadMetaBlock}>
-            <div style={threadTitleLine}>
-              <span style={{
-                ...threadTypeBadge,
-                ...(isAdminReply ? adminThreadTypeBadge : {}),
-                ...(isInternalNote ? internalThreadTypeBadge : {}),
-              }}>
-                {messageTitle}
-              </span>
-              <span style={threadTimeText}>{formatTime(thread.createdAt)}</span>
-              {optimisticStatusLabel ? (
-                <span
-                  style={{
-                    ...replyDeliveryBadge,
-                    ...(thread.optimisticStatus === "VERIFYING" ? replyDeliveryVerifyingBadge : {}),
-                    ...(thread.optimisticStatus === "FAILED" ? replyDeliveryFailedBadge : {}),
-                    ...(thread.optimisticStatus === "UNKNOWN" || thread.confirmationStatus === "UNKNOWN"
-                      ? replyDeliveryUnknownBadge
-                      : {}),
-                  }}
-                  role="status"
-                  aria-live="polite"
-                >
-                  {thread.optimisticStatus === "QUEUED" || thread.optimisticStatus === "SENDING" || thread.optimisticStatus === "VERIFYING" ? (
-                    <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
-                  ) : null}
-                  {optimisticStatusLabel}
-                </span>
-              ) : null}
-            </div>
-            {isInternalNote ? (
-              <div style={threadMetaLine}>
-                <span style={internalOnlyBadge}>Internal only</span>
-              </div>
-            ) : null}
-            {thread.optimisticError ? (
-              <div style={replyDeliveryError} role="alert">
-                <span>{thread.optimisticError}</span>
-                {thread.optimisticStatus === "UNKNOWN" || thread.confirmationStatus === "UNKNOWN" ? (
-                  <button
-                    type="button"
-                    style={replyRecoveryButton}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onOpenSent();
+        <div
+          style={{
+            ...emailHeader,
+            ...(isAdminReply ? adminEmailHeader : {}),
+            ...(isInternalNote ? internalEmailHeader : {}),
+            cursor: "pointer",
+          }}
+          onClick={onToggle}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onToggle();
+            }
+          }}
+          role="button"
+          tabIndex={0}
+          aria-expanded={expanded}
+        >
+          <div style={emailHeaderTop}>
+            <div style={threadMetaBlock}>
+              <div style={threadTitleLine}>
+                <span style={threadSenderText}>{senderDisplayName}</span>
+                {senderAddress && senderDisplayName !== senderAddress ? (
+                  <span style={threadSenderAddress}>&lt;{senderAddress}&gt;</span>
+                ) : null}
+                {isAdminReply || isInternalNote ? (
+                  <span
+                    style={{
+                      ...threadTypeBadge,
+                      ...(isAdminReply ? adminThreadTypeBadge : {}),
+                      ...(isInternalNote ? internalThreadTypeBadge : {}),
                     }}
                   >
-                    Open Sent
-                  </button>
+                    {isAdminReply ? "Admin reply" : "Internal note"}
+                  </span>
                 ) : null}
+                {optimisticStatusLabel ? (
+                  <span
+                    style={{
+                      ...replyDeliveryBadge,
+                      ...(thread.optimisticStatus === "VERIFYING"
+                        ? replyDeliveryVerifyingBadge
+                        : {}),
+                      ...(thread.optimisticStatus === "FAILED" ? replyDeliveryFailedBadge : {}),
+                      ...(thread.optimisticStatus === "UNKNOWN" ||
+                      thread.confirmationStatus === "UNKNOWN"
+                        ? replyDeliveryUnknownBadge
+                        : {}),
+                    }}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {thread.optimisticStatus === "QUEUED" ||
+                    thread.optimisticStatus === "SENDING" ||
+                    thread.optimisticStatus === "VERIFYING" ? (
+                      <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
+                    ) : null}
+                    {optimisticStatusLabel}
+                  </span>
+                ) : null}
+                {!expanded ? <span style={threadInlineSummary}>{summary}</span> : null}
               </div>
-            ) : null}
-            {!isInternalNote && (thread.subject || fallbackSubject) ? (
-              <div style={threadSubjectMeta}>{thread.subject || fallbackSubject}</div>
-            ) : null}
+              {expanded ? (
+                <button
+                  type="button"
+                  style={messageDetailsToggle}
+                  aria-label={detailsOpen ? "Hide details" : "Show details"}
+                  aria-expanded={detailsOpen}
+                  aria-controls={`message-details-${thread.id}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDetailsOpen((value) => !value);
+                  }}
+                >
+                  to {recipient}
+                  <ChevronDown
+                    size={13}
+                    aria-hidden="true"
+                    style={{ transform: detailsOpen ? "rotate(180deg)" : undefined }}
+                  />
+                </button>
+              ) : null}
+              {thread.optimisticError ? (
+                <div style={replyDeliveryError} role="alert">
+                  <span>{thread.optimisticError}</span>
+                  {thread.optimisticStatus === "UNKNOWN" ||
+                  thread.confirmationStatus === "UNKNOWN" ? (
+                    <button
+                      type="button"
+                      style={replyRecoveryButton}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenSent();
+                      }}
+                    >
+                      Open Sent
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+            <span style={threadTimeText}>{formatThreadDate(thread.createdAt)}</span>
           </div>
         </div>
-      </div>
-      {expanded ? (
-        <EmailBodyRenderer
-          body={thread.body}
-          contentType={thread.contentType}
-          compact
-        />
-      ) : (
-        <button type="button" style={threadSummaryButton} onClick={onToggle}>
-          {summary}
-        </button>
-      )}
-      {expanded && realAttachments.length > 0 ? (
-        <div style={attachmentList}>
-          {realAttachments.map((attachment) => (
-            <span key={attachment.id} style={attachmentChip}>
-              <Paperclip size={13} /> {attachment.filename}
-            </span>
-          ))}
-        </div>
-      ) : null}
+        {expanded ? (
+          <>
+            {detailsOpen ? (
+              <MessageDetails id={`message-details-${thread.id}`} thread={thread} />
+            ) : null}
+            <EmailBodyRenderer body={thread.body} contentType={thread.contentType} compact />
+          </>
+        ) : null}
+        {expanded && realAttachments.length > 0 ? (
+          <div style={attachmentList}>
+            {realAttachments.map((attachment) => (
+              <span key={attachment.id} style={attachmentChip}>
+                <Paperclip size={13} /> {attachment.filename}
+              </span>
+            ))}
+          </div>
+        ) : null}
       </article>
-      {isAdminReply ? <Avatar label={senderLabel} variant="admin" /> : null}
+    </div>
+  );
+}
+
+function MessageDetails({ id, thread }: { id: string; thread: Thread }) {
+  const sender = thread.from || thread.sender || "—";
+  const rows = [
+    ["From", sender],
+    ["To", thread.to || "—"],
+    ...(thread.cc ? [["Cc", thread.cc]] : []),
+    ["Date", formatMessageDate(thread.createdAt)],
+    ["Subject", thread.subject || "—"],
+  ];
+
+  return (
+    <div id={id} style={messageDetailsPanel} role="region" aria-label="Message details">
+      {rows.map(([label, value]) => (
+        <div key={label} style={messageDetailsRow}>
+          <span style={messageDetailsLabel}>{label}</span>
+          <span style={messageDetailsValue}>{value}</span>
+        </div>
+      ))}
     </div>
   );
 }
 
 function summarizeEmailBody(body: string, contentType: string): string {
-  const text = (isHtmlEmail(contentType, body) ? htmlToReadableText(body) : body).replace(/\s+/g, " ").trim();
+  const text = (isHtmlEmail(contentType, body) ? htmlToReadableText(body) : body)
+    .replace(/\s+/g, " ")
+    .trim();
   return text.length > 180 ? `${text.slice(0, 180)}...` : text || "(no preview)";
+}
+
+function extractQuotedEmailIdentity(body: string, contentType: string) {
+  const identitySource = isHtmlEmail(contentType, body)
+    ? decodeHtmlEntities(
+        body
+          .replace(
+            /<a\b[^>]*href=["']mailto:([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi,
+            "$1",
+          )
+          .replace(/<[^>]+>/g, " "),
+      )
+    : body;
+  const text = identitySource
+    .replace(/\s+/g, " ")
+    .trim();
+  const match = text.match(
+    /([^<>]{1,180})\s*<([^<>@\s]+@[^<>@\s]+)>\s*wrote:/i,
+  );
+  if (!match) return { name: "", email: "" };
+  const name = match[1]
+    .replace(/^.*?\bat\s+\d{1,2}:\d{2}\s*(?:AM|PM)\s*/i, "")
+    .replace(/^On\s+.+?,\s*/i, "")
+    .trim();
+  return { name: name || match[2], email: match[2].trim() };
 }
 
 function RailHeader({ title, action }: { title: string; action?: React.ReactNode }) {
@@ -3539,11 +4029,12 @@ function Avatar({
   variant?: "customer" | "admin" | "mailbox";
 }) {
   const colors = ["#f7d7c4", "#d7f3dc", "#dbeafe", "#fde68a"];
-  const background = variant === "admin"
-    ? "#dbeafe"
-    : variant === "customer"
-      ? "#d7f3dc"
-      : colors[index % colors.length];
+  const background =
+    variant === "admin"
+      ? "#dbeafe"
+      : variant === "customer"
+        ? "#d7f3dc"
+        : colors[index % colors.length];
   return (
     <span
       style={{
@@ -3573,9 +4064,9 @@ function formatTime(value: string): string {
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
   const sameDay =
-    date.getFullYear() === now.getFullYear()
-    && date.getMonth() === now.getMonth()
-    && date.getDate() === now.getDate();
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
 
   if (sameDay) {
     return date.toLocaleTimeString("en-US", {
@@ -3585,16 +4076,47 @@ function formatTime(value: string): string {
   }
 
   const sameYear = date.getFullYear() === now.getFullYear();
-  return date.toLocaleDateString("en-US", sameYear
-    ? {
-        month: "short",
-        day: "numeric",
-      }
-    : {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      });
+  return date.toLocaleDateString(
+    "en-US",
+    sameYear
+      ? {
+          month: "short",
+          day: "numeric",
+        }
+      : {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        },
+  );
+}
+
+function formatMessageDate(value: string): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function formatThreadDate(value: string): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 function formatDuration(valueMs: number | string | null | undefined) {
@@ -3614,9 +4136,25 @@ function formatDuration(valueMs: number | string | null | undefined) {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-function ageSince(value: string) {
+function ageSince(value: string, now = Date.now()) {
   const started = new Date(value).getTime();
-  return Number.isFinite(started) ? Math.max(0, Date.now() - started) : null;
+  return Number.isFinite(started) ? Math.max(0, now - started) : null;
+}
+
+function formatDeferredResponseStart(value: string) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "Starts Mon 08:00";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const weekday = parts.find((part) => part.type === "weekday")?.value ?? "Mon";
+  const hour = parts.find((part) => part.type === "hour")?.value ?? "08";
+  const minute = parts.find((part) => part.type === "minute")?.value ?? "00";
+  return `Starts ${weekday} ${hour}:${minute}`;
 }
 
 const pageShell: React.CSSProperties = {
@@ -3626,15 +4164,15 @@ const pageShell: React.CSSProperties = {
   minWidth: 0,
   display: "flex",
   flexDirection: "column",
-  gap: 18,
+  gap: 12,
   overflow: "hidden",
   background: "#f7f8fa",
-  padding: "28px 32px 32px",
+  padding: "18px 24px 22px",
 };
 
 const topHeader: React.CSSProperties = {
   display: "grid",
-  gap: 20,
+  gap: 10,
   minWidth: 0,
 };
 
@@ -3642,7 +4180,7 @@ const headerTopRow: React.CSSProperties = {
   display: "flex",
   justifyContent: "space-between",
   alignItems: "center",
-  gap: 20,
+  gap: 12,
   flexWrap: "wrap",
   minWidth: 0,
 };
@@ -3662,10 +4200,10 @@ const searchBarRow: React.CSSProperties = {
   position: "relative",
   display: "flex",
   alignItems: "center",
-  width: "min(100%, 720px)",
+  width: "min(100%, 620px)",
   flex: "1 1 420px",
   minWidth: 0,
-  height: 56,
+  height: 48,
   borderRadius: 999,
   background: "#fff",
   border: "1px solid #d8dee8",
@@ -3688,7 +4226,7 @@ const searchBarInput: React.CSSProperties = {
   background: "transparent",
   padding: "0 54px 0 56px",
   outline: "none",
-  fontSize: 16,
+  fontSize: 14,
   color: "#202124",
 };
 
@@ -3710,16 +4248,16 @@ const searchBarClearButton: React.CSSProperties = {
 const pageTitle: React.CSSProperties = {
   margin: 0,
   color: "#111827",
-  fontSize: 34,
+  fontSize: 28,
   lineHeight: 1.12,
   fontWeight: 900,
   letterSpacing: 0,
 };
 
 const pageSubtitle: React.CSSProperties = {
-  margin: "8px 0 0",
+  margin: "5px 0 0",
   color: "#475467",
-  fontSize: 15,
+  fontSize: 13,
   fontWeight: 700,
 };
 
@@ -3745,6 +4283,14 @@ const storeMenu: React.CSSProperties = {
   border: "1px solid #dadce0",
   borderRadius: 16,
   boxShadow: "0 2px 8px rgba(60, 64, 67, 0.08)",
+};
+
+const compactStoreMenu: React.CSSProperties = {
+  height: 48,
+  gap: 9,
+  padding: "0 11px",
+  borderRadius: 12,
+  boxShadow: "0 1px 4px rgba(60, 64, 67, 0.06)",
 };
 
 const storeAvatar: React.CSSProperties = {
@@ -3840,7 +4386,7 @@ const inboxEmptyLayout: React.CSSProperties = {
 
 const inboxReaderLayout: React.CSSProperties = {
   ...inboxLayout,
-  gridTemplateColumns: "260px minmax(0, 1fr)",
+  gridTemplateColumns: "208px minmax(0, 1fr)",
 };
 
 const inboxCollapsedEmptyLayout: React.CSSProperties = {
@@ -3948,8 +4494,7 @@ const composerLauncher: React.CSSProperties = {
   alignItems: "center",
   gap: 10,
   flex: "0 0 auto",
-  padding: "14px 16px 16px",
-  borderTop: "1px solid #edf0f2",
+  padding: "18px 0 6px",
   background: "#fff",
 };
 
@@ -4774,6 +5319,20 @@ const responseTimeBadgeDanger: React.CSSProperties = {
   color: "#dc2626",
 };
 
+const responseTimeBadgePending: React.CSSProperties = {
+  ...responseTimeBadge,
+  borderColor: "#bfdbfe",
+  background: "#eff6ff",
+  color: "#1d4ed8",
+};
+
+const responseTimeBadgeDeferred: React.CSSProperties = {
+  ...responseTimeBadge,
+  borderColor: "#fedf89",
+  background: "#fffaeb",
+  color: "#b54708",
+};
+
 const rowNoteWrap: React.CSSProperties = {
   position: "relative",
   display: "inline-flex",
@@ -4855,13 +5414,15 @@ const detailPanel: React.CSSProperties = {
   flexDirection: "column",
   minHeight: 0,
   overflow: "hidden",
+  borderRadius: 10,
+  boxShadow: "none",
 };
 
 const detailHeader: React.CSSProperties = {
   display: "flex",
-  alignItems: "flex-start",
-  gap: 14,
-  padding: "20px 22px 16px",
+  alignItems: "center",
+  gap: 12,
+  padding: "16px 20px",
   borderBottom: "1px solid #edf0f2",
   flex: "0 0 auto",
   background: "#fff",
@@ -4869,8 +5430,8 @@ const detailHeader: React.CSSProperties = {
 };
 
 const readerBackButton: React.CSSProperties = {
-  width: 36,
-  height: 36,
+  width: 34,
+  height: 34,
   border: "1px solid #d8dee8",
   borderRadius: 999,
   background: "#fff",
@@ -4881,34 +5442,39 @@ const readerBackButton: React.CSSProperties = {
   flex: "0 0 auto",
 };
 
-const detailName: React.CSSProperties = {
-  margin: 0,
-  color: "#101828",
-  fontSize: 18,
-  fontWeight: 900,
+const detailHeadingBlock: React.CSSProperties = {
+  minWidth: 0,
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  flexWrap: "wrap",
 };
 
 const detailSubjectLine: React.CSSProperties = {
-  marginTop: 8,
+  margin: 0,
   color: "#101828",
-  fontSize: 14,
-  fontWeight: 800,
-  lineHeight: 1.4,
-};
-
-const detailDateLine: React.CSSProperties = {
-  marginTop: 2,
-  color: "#667085",
-  fontSize: 12,
-  fontWeight: 500,
+  fontSize: 20,
+  fontWeight: 700,
+  lineHeight: 1.3,
 };
 
 const detailTags: React.CSSProperties = {
   display: "flex",
-  gap: 8,
+  gap: 6,
   alignItems: "center",
-  marginTop: 8,
   flexWrap: "wrap",
+};
+
+const subjectLabelBadge: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  minHeight: 24,
+  padding: "0 8px",
+  borderRadius: 5,
+  background: "#f2f4f7",
+  color: "#475467",
+  fontSize: 11,
+  fontWeight: 600,
 };
 
 const detailBody: React.CSSProperties = {
@@ -4917,7 +5483,7 @@ const detailBody: React.CSSProperties = {
   overflow: "auto",
   display: "flex",
   flexDirection: "column",
-  background: "#f4f7f9",
+  background: "#fff",
   minWidth: 0,
 };
 
@@ -4932,59 +5498,98 @@ const threadArea: React.CSSProperties = {
 
 const threadAreaReader: React.CSSProperties = {
   ...threadArea,
-  maxWidth: 1240,
+  maxWidth: "none",
   width: "100%",
-  margin: "0 auto",
-  padding: "28px 32px 34px",
+  margin: 0,
+  gap: 0,
+  padding: "0 24px",
+};
+
+const collapsedThreadGroup: React.CSSProperties = {
+  width: "100%",
+  display: "grid",
+  gridTemplateColumns: "38px minmax(0, 1fr)",
+  alignItems: "center",
+  gap: 12,
+  padding: "4px 0",
+  border: 0,
+  background: "transparent",
+  color: "#475467",
+  cursor: "pointer",
+};
+
+const collapsedThreadCount: React.CSSProperties = {
+  width: 38,
+  height: 38,
+  display: "grid",
+  placeItems: "center",
+  border: "1px solid #d8dee8",
+  borderRadius: "50%",
+  background: "#fff",
+  fontSize: 13,
+  fontWeight: 600,
+};
+
+const collapsedThreadLine: React.CSSProperties = {
+  width: "100%",
+  height: 1,
+  background: "#e5e7eb",
+};
+
+const threadComposerArea: React.CSSProperties = {
+  width: "100%",
+  padding: "0 24px 24px 74px",
 };
 
 const threadBubbleRow: React.CSSProperties = {
   width: "100%",
   display: "flex",
   alignItems: "flex-start",
-  gap: 10,
+  gap: 12,
+  padding: "14px 0",
+  borderBottom: "1px solid #e5e7eb",
   minWidth: 0,
 };
 
 const gmailThreadCard: React.CSSProperties = {
   width: "100%",
-  maxWidth: "min(100%, 1180px)",
-  border: "1px solid #d8dee8",
-  borderRadius: 12,
+  maxWidth: "none",
+  border: 0,
+  borderRadius: 0,
   padding: 0,
   background: "#fff",
-  overflow: "hidden",
-  boxShadow: "0 2px 8px rgba(16, 24, 40, 0.10)",
+  overflow: "visible",
+  boxShadow: "none",
   minWidth: 0,
 };
 
 const htmlThreadCard: React.CSSProperties = {
   width: "100%",
-  maxWidth: "min(100%, 1180px)",
+  maxWidth: "none",
 };
 
 const adminThreadCard: React.CSSProperties = {
-  background: "#e8f2ff",
-  borderColor: "#bfd7ff",
+  background: "#fff",
 };
 
 const internalThreadCard: React.CSSProperties = {
-  maxWidth: "min(100%, 1180px)",
+  maxWidth: "none",
   background: "#fff7d6",
-  borderColor: "#f2d36b",
 };
 
 const emailHeader: React.CSSProperties = {
   display: "grid",
-  gap: 8,
-  padding: "10px 12px 8px",
+  gap: 4,
+  padding: "1px 0 0",
   background: "#fff",
-  borderBottom: "1px solid #edf0f2",
+  borderBottom: 0,
+  cursor: "pointer",
+  outline: "none",
+  textAlign: "left",
 };
 
 const adminEmailHeader: React.CSSProperties = {
-  background: "#e8f2ff",
-  borderBottomColor: "#d5e6ff",
+  background: "#fff",
 };
 
 const internalEmailHeader: React.CSSProperties = {
@@ -4994,26 +5599,16 @@ const internalEmailHeader: React.CSSProperties = {
 
 const emailHeaderTop: React.CSSProperties = {
   display: "flex",
-  alignItems: "flex-start",
+  alignItems: "center",
   justifyContent: "space-between",
   gap: 12,
 };
 
-const threadMetaLine: React.CSSProperties = {
-  color: "#475467",
-  fontSize: 12,
-  fontWeight: 700,
-  minWidth: 0,
-  display: "flex",
-  gap: 8,
-  alignItems: "center",
-  flexWrap: "wrap",
-};
-
 const threadMetaBlock: React.CSSProperties = {
   display: "grid",
-  gap: 4,
+  gap: 2,
   minWidth: 0,
+  flex: 1,
 };
 
 const threadTitleLine: React.CSSProperties = {
@@ -5023,16 +5618,49 @@ const threadTitleLine: React.CSSProperties = {
   minWidth: 0,
 };
 
+const threadSenderText: React.CSSProperties = {
+  minWidth: 0,
+  maxWidth: "min(30vw, 320px)",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "#344054",
+  fontSize: 14,
+  fontWeight: 700,
+};
+
+const threadSenderAddress: React.CSSProperties = {
+  minWidth: 0,
+  maxWidth: "min(28vw, 300px)",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "#667085",
+  fontSize: 12,
+  fontWeight: 500,
+};
+
+const threadInlineSummary: React.CSSProperties = {
+  minWidth: 0,
+  flex: 1,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "#475467",
+  fontSize: 13,
+  fontWeight: 400,
+};
+
 const threadTypeBadge: React.CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   minHeight: 22,
-  borderRadius: 999,
+  borderRadius: 5,
   padding: "0 8px",
   background: "#f2f4f7",
   color: "#344054",
   fontSize: 12,
-  fontWeight: 900,
+  fontWeight: 700,
 };
 
 const adminThreadTypeBadge: React.CSSProperties = {
@@ -5045,22 +5673,10 @@ const internalThreadTypeBadge: React.CSSProperties = {
   color: "#92400e",
 };
 
-const internalOnlyBadge: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: 20,
-  borderRadius: 999,
-  padding: "0 7px",
-  background: "#fef3c7",
-  color: "#92400e",
-  fontSize: 11,
-  fontWeight: 900,
-};
-
 const threadTimeText: React.CSSProperties = {
   color: "#667085",
   fontSize: 12,
-  fontWeight: 700,
+  fontWeight: 500,
   whiteSpace: "nowrap",
 };
 
@@ -5115,29 +5731,49 @@ const replyRecoveryButton: React.CSSProperties = {
   cursor: "pointer",
 };
 
-const threadSubjectMeta: React.CSSProperties = {
-  color: "#101828",
-  fontSize: 12,
-  fontWeight: 800,
+const messageDetailsToggle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 5,
+  minHeight: 20,
+  maxWidth: "min(62vw, 620px)",
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
+  border: 0,
+  padding: 0,
+  background: "transparent",
+  color: "#667085",
+  fontSize: 11,
+  fontWeight: 500,
+  cursor: "pointer",
 };
 
-const threadSummaryButton: React.CSSProperties = {
-  width: "100%",
-  border: 0,
-  borderTop: "1px solid #edf0f2",
-  background: "transparent",
-  padding: "10px 12px 12px",
+const messageDetailsPanel: React.CSSProperties = {
+  display: "grid",
+  gap: 6,
+  padding: "9px 0 7px",
+  borderBottom: 0,
+  background: "#fbfcfe",
+};
+
+const messageDetailsRow: React.CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "58px minmax(0, 1fr)",
+  gap: 10,
+  fontSize: 12,
+  lineHeight: 1.4,
+};
+
+const messageDetailsLabel: React.CSSProperties = {
   color: "#667085",
-  fontSize: 13,
-  lineHeight: 1.45,
-  textAlign: "left",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-  cursor: "pointer",
+  fontWeight: 800,
+};
+
+const messageDetailsValue: React.CSSProperties = {
+  color: "#344054",
+  minWidth: 0,
+  overflowWrap: "anywhere",
 };
 
 const emailHeaderGrid: React.CSSProperties = {

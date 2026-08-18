@@ -16,25 +16,25 @@ describe("mailbox label UI source contract", () => {
     expect(source).toContain("conversationCount");
     expect(source).toContain('label.state.startsWith("PENDING")');
     expect(source).toContain('qs.set("labelId", selectedLabelId)');
-    expect(source).toContain("labelIds: targetLabelIds");
+    expect(source).toContain("labelIds: safeLabelIds");
     expect(source).toContain('"Save labels"');
   });
 
   it("styles unread conversations distinctly from read rows", () => {
     expect(source).toContain("const unread = conversation.unread ?? false");
-    expect(source).toContain("borderLeft: unread ? \"3px solid #84cc16\" : \"3px solid transparent\"");
+    expect(source).toContain('unread ? <span style={unreadDot} /> : null');
     expect(source).toContain("fontWeight: unread ? 900 : 600");
   });
 
   it("uses a popup action and label menu and lets the detail panel consume remaining width", () => {
-    expect(source).toContain('gridTemplateColumns: "220px minmax(300px, 0.92fr) minmax(0, 1.18fr)"');
+    expect(source).toContain('gridTemplateColumns: "208px minmax(0, 1fr)"');
     expect(source).toContain("const [labelMenuOpen, setLabelMenuOpen] = useState(false)");
-    expect(source).toContain("const visibleLabelChips = conversationLabels.slice(0, 2)");
+    expect(source).toContain("const visibleLabelChips = displayLabelChips.slice(0, 2)");
     expect(source).toContain("Mark as unread");
     expect(source).toContain("Report spam");
     expect(source).toContain("labelMenuTitle");
     expect(source).toContain("Search labels");
-    expect(source).toContain('zIndex: 30');
+    expect(source).toContain("zIndex: 30");
   });
 
   it("supports Gmail-like row label assignment from the conversation list", () => {
@@ -44,7 +44,30 @@ describe("mailbox label UI source contract", () => {
     expect(source).toContain("rowLabelMenu");
     expect(source).toContain("Label as");
     expect(source).toContain("draftLabelIds");
-    expect(source).toContain("onSaveLabels(draftLabelIds)");
-    expect(source).toContain("paddingRight: 36");
+    expect(source).toContain("onSaveLabels(draftLabelIds.filter((id) => assignableLabelIds.has(id)))");
+    expect(source).toContain("menuPosition");
+  });
+
+  it("shows Gmail-like per-message details when an email is expanded", () => {
+    expect(source).toContain('aria-label="Message details"');
+    expect(source).toContain('detailsOpen ? "Hide details" : "Show details"');
+    expect(source).toContain('["From", sender]');
+    expect(source).toContain('["To", thread.to || "—"]');
+    expect(source).toContain("formatThreadDate(thread.createdAt)");
+    expect(source).toContain("!expanded ? <span style={threadInlineSummary}>{summary}</span> : null");
+    expect(source).toContain('borderBottom: "1px solid #e5e7eb"');
+    expect(source).toContain('boxShadow: "none"');
+  });
+
+  it("uses the real customer identity and collapses long thread history like Gmail", () => {
+    expect(source).toContain(
+      "const [middleThreadsExpanded, setMiddleThreadsExpanded] = useState(false)",
+    );
+    expect(source).toContain("extractQuotedEmailIdentity(thread.body, thread.contentType)");
+    expect(source).toContain("conversationEmailIsMailbox");
+    expect(source).toContain("customerName={customerFallbackName}");
+    expect(source).toContain("visibleThreads.slice(1, -2)");
+    expect(source).toContain("aria-label={`Show ${count} older messages`}");
+    expect(source).toContain("isGenericCustomerIdentity");
   });
 });

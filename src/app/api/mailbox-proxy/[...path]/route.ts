@@ -9,7 +9,7 @@ import { getDecryptedAppPassword } from "@/lib/mailboxes/credentials";
 import { normalizeMailboxConversationListRow } from "@/lib/mailboxes/conversation-list-snapshot";
 import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";
 import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply-state";
-import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
+import { hasUnresolvedInlineImageReference, htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
 import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
 import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
 import { isAutomatedInboundMessage } from "@/lib/mailboxes/customer-identity";
@@ -187,7 +187,14 @@ async function cachedGmailThreadMessages(mailboxId: string, conversationId: stri
       direction: true,
     },
   });
-  return links.length > 0 && (!expectedCount || links.length >= expectedCount) ? links : null;
+  // Older cache rows can contain cid: URLs without the MIME parts needed to resolve them.
+  // Force a live Gmail fetch so the parser can rebuild those bodies with data URLs.
+  const hasUnresolvedInlineImages = links.some((link) => hasUnresolvedInlineImageReference(link.body));
+  return links.length > 0
+    && (!expectedCount || links.length >= expectedCount)
+    && !hasUnresolvedInlineImages
+    ? links
+    : null;
 }
 
 async function repairResponseMetricFromGmailThread(input: {

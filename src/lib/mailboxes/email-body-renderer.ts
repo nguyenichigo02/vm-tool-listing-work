@@ -25,6 +25,12 @@ export function isHtmlEmail(contentType: string | null | undefined, body: string
   return normalized === "text/html" || /<\/?[a-z][\s\S]*>/i.test(body);
 }
 
+export function hasUnresolvedInlineImageReference(body: string | null | undefined): boolean {
+  const value = body ?? "";
+  // The second form covers legacy parser output that surfaced attachment names as text.
+  return /\bsrc\s*=\s*["']?\s*cid:/i.test(value) || /<image\d+\.[a-z0-9]+>/i.test(value);
+}
+
 export function decodeHtmlEntities(value: string): string {
   const decoded = value.replace(
     HTML_ENTITY_PATTERN,
@@ -146,7 +152,23 @@ export function sanitizeEmailHtml(html: string, showImages = true): string {
   });
 }
 
-export function buildEmailFrameDocument(html: string): string {
+interface EmailFrameDocumentOptions {
+  collapseQuotes?: boolean;
+}
+
+function wrapGmailQuotedHistory(html: string): string {
+  const quoteStart = html.search(
+    /<(?:div|blockquote)\b[^>]*class=["'][^"']*\bgmail_quote\b[^"']*["'][^>]*>/i,
+  );
+  if (quoteStart < 0) return html;
+  return `${html.slice(0, quoteStart)}<details class="mail-quoted-history"><summary aria-label="Show quoted text">...</summary>${html.slice(quoteStart)}</details>`;
+}
+
+export function buildEmailFrameDocument(
+  html: string,
+  { collapseQuotes = false }: EmailFrameDocumentOptions = {},
+): string {
+  const renderedHtml = collapseQuotes ? wrapGmailQuotedHistory(html) : html;
   return `<!doctype html>
 <html>
 <head>
@@ -173,8 +195,27 @@ export function buildEmailFrameDocument(html: string): string {
     pre { white-space: pre-wrap !important; }
     body * { box-sizing: border-box; }
     a { color: #0b57d0; }
+    .mail-quoted-history { margin-top: 8px; }
+    .mail-quoted-history > summary {
+      display: inline-grid;
+      place-items: center;
+      min-width: 24px;
+      height: 14px;
+      padding: 0 5px 5px;
+      border: 0;
+      border-radius: 999px;
+      background: #d8dce2;
+      color: #5f6368;
+      font: 700 13px/1 Arial, Helvetica, sans-serif;
+      letter-spacing: 1px;
+      cursor: pointer;
+      list-style: none;
+      user-select: none;
+    }
+    .mail-quoted-history > summary::-webkit-details-marker { display: none; }
+    .mail-quoted-history > summary::marker { content: ""; }
   </style>
 </head>
-<body><div class="mail-root">${html}</div></body>
+<body><div class="mail-root">${renderedHtml}</div></body>
 </html>`;
 }

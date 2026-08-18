@@ -396,6 +396,56 @@ describe("Gmail IMAP adapter", () => {
     expect(result.messages[0].body).not.toContain("Content-Transfer-Encoding");
   });
 
+  it("resolves inline CID images to data URLs in HTML message bodies", async () => {
+    const imageBase64 = Buffer.from("fake-jpeg-bytes", "utf8").toString("base64");
+    const contentId = "mf_63629ED1-0DCC-4CC1-9C50-701B21F6C4C7/L0/001";
+    const source = [
+      "From: Diane Diane <customer@example.test>",
+      "Message-ID: <cid-image@example.test>",
+      "Content-Type: multipart/related; boundary=\"related-boundary\"",
+      "",
+      "--related-boundary",
+      "Content-Type: text/html; charset=\"UTF-8\"",
+      "Content-Transfer-Encoding: quoted-printable",
+      "",
+      `<html><body><p>Photos:</p><img alt="image0.jpeg" src=3D"cid:${contentId}"></body></html>`,
+      "--related-boundary",
+      "Content-Type: image/jpeg; name=\"image0.jpeg\"",
+      "Content-Transfer-Encoding: base64",
+      `Content-ID: <${contentId}>`,
+      "Content-Disposition: inline; filename=\"image0.jpeg\"",
+      "",
+      imageBase64,
+      "--related-boundary--",
+      "",
+    ].join("\r\n");
+    const client = mockClient({
+      fetchAll: vi.fn().mockResolvedValue([{
+        uid: 1,
+        emailId: "msg-cid-image",
+        threadId: "thread-1",
+        internalDate: new Date("2026-08-17T08:09:00.000Z"),
+        envelope: {
+          subject: "Photos",
+          from: [{ name: "Diane Diane", address: "customer@example.test" }],
+          to: [{ name: "Support", address: "support@example.test" }],
+        },
+        flags: new Set<string>(["\\Seen"]),
+        labels: new Set(["\\Inbox"]),
+        source: Buffer.from(source),
+      }]),
+    });
+    const adapter = createGmailAdapter({ email: "support@example.test", appPassword: "secret" }, () => client as never);
+
+    const result = await adapter.fetchThreadMessages("thread-1");
+
+    expect(result.messages[0]).toMatchObject({
+      contentType: "text/html",
+      body: `<html><body><p>Photos:</p><img alt="image0.jpeg" src="data:image/jpeg;base64,${imageBase64}"></body></html>`,
+    });
+    expect(result.messages[0].body).not.toContain(`cid:${contentId}`);
+  });
+
   it("descends into nested multipart Gmail delivery status messages", async () => {
     const source = [
       "From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
