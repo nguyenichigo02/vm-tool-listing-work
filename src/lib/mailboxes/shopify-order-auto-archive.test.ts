@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  enqueueShopifyOrderArchiveOperations,
   matchShopifyOrderSubject,
   shopifyOrderAutoArchiveEnabled,
   shopifyOrderThreadIds,
@@ -57,5 +58,41 @@ describe("Shopify order auto-archive matching", () => {
         MAILBOX_SHOPIFY_ORDER_AUTO_ARCHIVE_DISABLED: "true",
       }),
     ).toBe(false);
+  });
+});
+
+describe("Shopify order Archive operation creation", () => {
+  it("deduplicates threads, queues found conversations, and counts missing conversations", async () => {
+    const findConversations = vi.fn().mockResolvedValue([
+      {
+        id: "conversation-1",
+        gmailThreadId: "thread-1",
+        lastActivityAt: new Date("2026-08-18T08:00:00.000Z"),
+      },
+    ]);
+    const createArchive = vi.fn().mockResolvedValue(undefined);
+
+    await expect(enqueueShopifyOrderArchiveOperations({
+      mailboxId: "mailbox-1",
+      gmailThreadIds: ["thread-1", "thread-1", "thread-missing"],
+      trigger: "SHOPIFY_ORDER_BACKFILL",
+    }, { findConversations, createArchive })).resolves.toEqual({
+      requested: 2,
+      queued: 1,
+      missing: 1,
+    });
+
+    expect(findConversations).toHaveBeenCalledWith({
+      mailboxId: "mailbox-1",
+      gmailThreadIds: ["thread-1", "thread-missing"],
+    });
+    expect(createArchive).toHaveBeenCalledWith({
+      mailboxId: "mailbox-1",
+      conversationId: "conversation-1",
+      actorUserId: null,
+      gmailThreadId: "thread-1",
+      lastActivityAt: new Date("2026-08-18T08:00:00.000Z"),
+      trigger: "SHOPIFY_ORDER_BACKFILL",
+    });
   });
 });

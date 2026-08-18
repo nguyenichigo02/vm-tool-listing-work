@@ -9,6 +9,11 @@ import { enqueueGmailLabelOperation } from "./queue";
 
 type OperationType = "CREATE" | "RENAME" | "DELETE" | "ASSIGN" | "UNASSIGN" | "ARCHIVE";
 
+export type ArchiveTrigger =
+  | "MANUAL"
+  | "SHOPIFY_ORDER_SUBJECT"
+  | "SHOPIFY_ORDER_BACKFILL";
+
 export function archiveOperationIdempotencyKey(input: {
   mailboxId: string;
   conversationId: string;
@@ -77,9 +82,10 @@ export async function createLabelOperation(input: {
 export async function createArchiveOperation(input: {
   mailboxId: string;
   conversationId: string;
-  actorUserId: string;
+  actorUserId?: string | null;
   gmailThreadId: string;
   lastActivityAt: Date | null;
+  trigger?: ArchiveTrigger;
 }) {
   const idempotencyKey = archiveOperationIdempotencyKey(input);
   const operation = await prisma.$transaction(async (tx) => {
@@ -91,12 +97,13 @@ export async function createArchiveOperation(input: {
       where: { idempotencyKey },
       create: {
         mailboxId: input.mailboxId,
-        actorUserId: input.actorUserId,
+        actorUserId: input.actorUserId ?? null,
         conversationId: input.conversationId,
         type: "ARCHIVE",
         desiredPayload: {
           gmailThreadId: input.gmailThreadId,
           archiveVersion: input.lastActivityAt?.toISOString() ?? "none",
+          trigger: input.trigger ?? "MANUAL",
         },
         idempotencyKey,
         state: "PENDING",

@@ -108,11 +108,36 @@ describe("Gmail Archive operation identity", () => {
         desiredPayload: {
           gmailThreadId: "thread-1",
           archiveVersion: "2026-08-14T08:00:00.000Z",
+          trigger: "MANUAL",
         },
       }),
       update: {},
     });
     expect(enqueueMock).toHaveBeenCalledWith("operation-1");
+  });
+
+  it("records system Shopify subject provenance for an automatic Archive", async () => {
+    await createArchiveOperation({
+      mailboxId: "mailbox-1",
+      conversationId: "conversation-1",
+      actorUserId: null,
+      gmailThreadId: "thread-1",
+      lastActivityAt: new Date("2026-08-18T08:00:00.000Z"),
+      trigger: "SHOPIFY_ORDER_SUBJECT",
+    });
+
+    expect(transactionMock.gmailLabelOperation.upsert).toHaveBeenCalledWith({
+      where: { idempotencyKey: expect.any(String) },
+      create: expect.objectContaining({
+        actorUserId: null,
+        desiredPayload: {
+          gmailThreadId: "thread-1",
+          archiveVersion: "2026-08-18T08:00:00.000Z",
+          trigger: "SHOPIFY_ORDER_SUBJECT",
+        },
+      }),
+      update: {},
+    });
   });
 
   it("restores Inbox when the operation cannot be enqueued", async () => {
