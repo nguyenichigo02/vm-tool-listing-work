@@ -17,6 +17,9 @@
 /.next/
 /out/
 
+# generated outputs
+/output/
+
 # production
 /build
 
