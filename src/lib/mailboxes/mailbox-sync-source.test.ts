@@ -81,8 +81,11 @@ test("mailbox sync wires Shopify order auto-archive through persisted conversati
   assert.match(source, /shopifyOrderThreadIds/);
   assert.match(source, /enqueueShopifyOrderArchiveOperations/);
   assert.match(source, /shopifyStoreName: string \| null/);
-  assert.match(source, /store:\s*\{\s*select:\s*\{\s*shopifyStoreName:\s*true\s*\}\s*\}/);
-  assert.match(source, /return \{\s*\.\.\.mailbox,\s*shopifyStoreName: store\.shopifyStoreName\s*\}/);
+  assert.match(source, /shopifyConnected\?: boolean/);
+  assert.match(source, /shopifyShopId: true/);
+  assert.match(source, /reason:\s*"shopify_store_name_missing"/);
+  assert.match(source, /store:\s*\{\s*select:\s*\{\s*shopifyShopId:\s*true,\s*shopifyStoreName:\s*true\s*\}\s*\}/);
+  assert.match(source, /return \{[\s\S]*shopifyConnected: Boolean\(store\.shopifyShopId\),[\s\S]*shopifyStoreName: store\.shopifyStoreName,[\s\S]*\}/);
   assert.match(source, /autoArchiveEnabled\?\(\): boolean/);
   assert.match(source, /enqueueShopifyOrderArchives\?\(input:/);
   assert.match(source, /trigger:\s*"SHOPIFY_ORDER_SUBJECT"/);

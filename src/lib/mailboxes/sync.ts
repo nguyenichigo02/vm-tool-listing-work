@@ -140,6 +140,7 @@ export interface SyncMailboxRecord {
   rtQueueId: number | null;
   isActive: boolean;
   shopifyStoreName: string | null;
+  shopifyConnected?: boolean;
   syncCursor: { lastCommittedUid: bigint; uidValidity: bigint | null } | null;
 }
 
@@ -201,7 +202,18 @@ function shopifyOrderAutoArchiveThreadIds(
   mailbox: SyncMailboxRecord,
   messages: GmailMessageMetadata[],
 ): Set<string> {
-  return (deps.autoArchiveEnabled?.() ?? true) && mailbox.shopifyStoreName
+  if (!(deps.autoArchiveEnabled?.() ?? true)) return new Set<string>();
+  if (mailbox.shopifyConnected && !mailbox.shopifyStoreName) {
+    console.error(JSON.stringify({
+      component: "MailboxSync",
+      event: "shopify_order_auto_archive_skipped",
+      mailboxId: mailbox.id,
+      storeId: mailbox.storeId,
+      reason: "shopify_store_name_missing",
+    }));
+    return new Set<string>();
+  }
+  return mailbox.shopifyStoreName
     ? shopifyOrderThreadIds(messages, mailbox.shopifyStoreName)
     : new Set<string>();
 }
@@ -826,14 +838,18 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
         initialSyncAfter: true,
         rtQueueId: true,
         isActive: true,
-        store: { select: { shopifyStoreName: true } },
+        store: { select: { shopifyShopId: true, shopifyStoreName: true } },
         syncCursor: { select: { lastCommittedUid: true, uidValidity: true } },
       },
     });
     if (!row) return null;
     mailboxIdByEmail.set(row.email.trim().toLowerCase(), row.id);
     const { store, ...mailbox } = row;
-    return { ...mailbox, shopifyStoreName: store.shopifyStoreName };
+    return {
+      ...mailbox,
+      shopifyConnected: Boolean(store.shopifyShopId),
+      shopifyStoreName: store.shopifyStoreName,
+    };
   },
 
   getAppPassword: getDecryptedAppPassword,

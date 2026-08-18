@@ -121,10 +121,11 @@ describe("mailbox sync state machine", () => {
     {
       name: "null canonical name",
       shopifyStoreName: null,
+      shopifyConnected: true,
       autoArchiveEnabled: true,
       subject: "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
     },
-  ])("does not queue Shopify archive for $name", async ({ shopifyStoreName, autoArchiveEnabled, subject }) => {
+  ])("does not queue Shopify archive for $name", async ({ shopifyStoreName, shopifyConnected, autoArchiveEnabled, subject }) => {
     const mailbox = {
       id: "mailbox-1",
       tenantId: "tenant-1",
@@ -134,9 +135,11 @@ describe("mailbox sync state machine", () => {
       rtQueueId: 7,
       isActive: true,
       shopifyStoreName,
+      shopifyConnected,
       syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
     };
     const enqueueShopifyOrderArchives = vi.fn().mockResolvedValue({ requested: 0, queued: 0, missing: 0 });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const deps = {
       findMailbox: vi.fn().mockResolvedValue(mailbox),
       getAppPassword: vi.fn().mockResolvedValue("app-pass"),
@@ -172,6 +175,10 @@ describe("mailbox sync state machine", () => {
     await syncMailbox("mailbox-1", deps);
 
     expect(enqueueShopifyOrderArchives).not.toHaveBeenCalled();
+    if (shopifyConnected) {
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('"reason":"shopify_store_name_missing"'));
+    }
+    errorSpy.mockRestore();
   });
 
   it("defaults auto-archive to enabled when the emergency disable dependency is omitted", async () => {
