@@ -25,14 +25,13 @@ describe("mailbox response metric UI", () => {
     expect(source).not.toContain("distribution");
   });
 
-  it("renders the current cycle state, including deferred Monday starts", () => {
-    expect(source).toContain('responseState === "PENDING"');
-    expect(source).toContain("startDeferred");
-    expect(source).toContain("formatDeferredResponseStart");
-    expect(source).toContain(`Starts \${weekday} \${hour}:\${minute}`);
-    expect(source).toContain("Asia/Ho_Chi_Minh");
-    expect(source).toContain("responseTimeBadgeDeferred");
-    expect(source).toContain("responseTimeBadgePending");
-    expect(source).toContain("!responsePending");
+  it("shows response duration only after an admin reply completes the cycle", () => {
+    expect(source).toContain("const responseAge = conversation.responseMetric?.latestAdminReplyAt");
+    expect(source).toContain("? conversation.responseMetric.responseDurationMs");
+    expect(source).toContain("{responseAge != null ? (");
+    expect(source).not.toContain("ageSince(responseMetric.responseStartedAt, relativeTimeNow)");
+    expect(source).not.toContain("responseTimeBadgePending");
+    expect(source).not.toContain("responseTimeBadgeDeferred");
+    expect(source).not.toContain("Current response cycle is pending");
   });
 });

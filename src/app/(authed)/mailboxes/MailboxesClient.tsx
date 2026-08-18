@@ -2782,29 +2782,10 @@ function ConversationRow({
       )
     : 8;
   const actionPending = pendingActionId?.endsWith(`:${conversation.id}`) ?? false;
-  const responseMetric = conversation.responseMetric;
-  const responseState = responseMetric?.state
-    ?? (responseMetric?.latestAdminReplyAt ? "COMPLETED" : "PENDING");
-  const responsePending = Boolean(responseMetric && responseState === "PENDING");
-  const responseDeferred = Boolean(responsePending && responseMetric?.startDeferred);
-  const responseAge = responseMetric
-    ? responsePending
-      ? ageSince(responseMetric.responseStartedAt, relativeTimeNow)
-      : responseMetric.responseDurationMs
+  const responseAge = conversation.responseMetric?.latestAdminReplyAt
+    ? conversation.responseMetric.responseDurationMs
     : null;
   const responseOverdue = responseAge != null && Number(responseAge) > 24 * 60 * 60 * 1000;
-  const responseBadgeLabel = responseDeferred
-    ? formatDeferredResponseStart(responseMetric?.responseStartedAt ?? "")
-    : formatDuration(responseAge);
-  const responseBadgeTitle = responseDeferred && responseMetric
-    ? `Response timer starts at ${new Date(responseMetric.responseStartedAt).toLocaleString("en-US", {
-        timeZone: "Asia/Ho_Chi_Minh",
-        dateStyle: "medium",
-        timeStyle: "short",
-      })} Vietnam time`
-    : responsePending
-      ? "Current response cycle is pending"
-      : "Completed response cycle duration";
   const statusLabel = conversation.status === "closed" ? "Closed" : null;
   const relativeReplyTime = conversation.replyState
     ? formatRelativeTime(conversation.replyState.repliedAt, new Date(relativeTimeNow))
@@ -2956,23 +2937,13 @@ function ConversationRow({
         </div>
       </div>
       <div style={rowSide}>
-        {responseMetric ? (
-          <span
-            style={responseOverdue
-              ? responseTimeBadgeDanger
-              : responseDeferred
-                ? responseTimeBadgeDeferred
-                : responsePending
-                  ? responseTimeBadgePending
-                  : responseTimeBadge}
-            title={responseBadgeTitle}
-            aria-label={responseBadgeLabel}
-          >
+        {responseAge != null ? (
+          <span style={responseOverdue ? responseTimeBadgeDanger : responseTimeBadge}>
             <Clock3 size={13} />
-            {responseBadgeLabel}
+            {formatDuration(responseAge)}
           </span>
         ) : null}
-        {conversation.replyState && !unread && !responsePending ? (
+        {conversation.replyState && !unread ? (
           <span style={repliedBadge} role="img" title={replyLabel} aria-label={replyLabel}>
             <Reply size={15} strokeWidth={2.5} aria-hidden="true" />
           </span>
@@ -4136,27 +4107,6 @@ function formatDuration(valueMs: number | string | null | undefined) {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-function ageSince(value: string, now = Date.now()) {
-  const started = new Date(value).getTime();
-  return Number.isFinite(started) ? Math.max(0, now - started) : null;
-}
-
-function formatDeferredResponseStart(value: string) {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "Starts Mon 08:00";
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
-  const weekday = parts.find((part) => part.type === "weekday")?.value ?? "Mon";
-  const hour = parts.find((part) => part.type === "hour")?.value ?? "08";
-  const minute = parts.find((part) => part.type === "minute")?.value ?? "00";
-  return `Starts ${weekday} ${hour}:${minute}`;
-}
-
 const pageShell: React.CSSProperties = {
   height: "100%",
   width: "100%",
@@ -5317,20 +5267,6 @@ const responseTimeBadgeDanger: React.CSSProperties = {
   borderColor: "#fee2e2",
   background: "#fff1f2",
   color: "#dc2626",
-};
-
-const responseTimeBadgePending: React.CSSProperties = {
-  ...responseTimeBadge,
-  borderColor: "#bfdbfe",
-  background: "#eff6ff",
-  color: "#1d4ed8",
-};
-
-const responseTimeBadgeDeferred: React.CSSProperties = {
-  ...responseTimeBadge,
-  borderColor: "#fedf89",
-  background: "#fffaeb",
-  color: "#b54708",
 };
 
 const rowNoteWrap: React.CSSProperties = {
