@@ -18,6 +18,11 @@ import { parseEmailIdentity } from "./identity";
 import { mailboxResponseMetrics } from "./response-metrics";
 import { enqueueGmailLabelOperation, enqueueMailboxBackfill } from "./queue";
 import { writeRuntimeMailboxConfig } from "./runtime-config";
+import {
+  enqueueShopifyOrderArchiveOperations,
+  shopifyOrderAutoArchiveEnabled,
+  shopifyOrderThreadIds,
+} from "./shopify-order-auto-archive";
 import type { GmailLabelDescriptor, GmailMessageMetadata } from "./types";
 
 const execFileAsync = promisify(execFile);
@@ -65,11 +70,13 @@ export interface MailboxSyncDeps {
   reconcileInboxState(input: {
     mailbox: SyncMailboxRecord;
     messages: GmailMessageMetadata[];
+    suppressInboxThreadIds?: ReadonlySet<string>;
   }): Promise<void>;
   persist(input: {
     mailbox: SyncMailboxRecord;
     uidValidity: bigint;
     messages: GmailMessageMetadata[];
+    suppressInboxThreadIds?: ReadonlySet<string>;
   }): Promise<{
     imported: number;
     inherited: number;
@@ -116,6 +123,12 @@ export interface MailboxSyncDeps {
   releaseLease(mailboxId: string, owner: string): Promise<void>;
   acquireImapLock?(mailboxId: string): Promise<MailboxImapLease | null>;
   markError(mailboxId: string, code: string, degraded: boolean): Promise<void>;
+  autoArchiveEnabled?(): boolean;
+  enqueueShopifyOrderArchives?(input: {
+    mailboxId: string;
+    gmailThreadIds: Iterable<string>;
+    trigger: "SHOPIFY_ORDER_SUBJECT";
+  }): Promise<{ requested: number; queued: number; missing: number }>;
 }
 
 export interface SyncMailboxRecord {
@@ -126,6 +139,7 @@ export interface SyncMailboxRecord {
   initialSyncAfter: Date;
   rtQueueId: number | null;
   isActive: boolean;
+  shopifyStoreName: string | null;
   syncCursor: { lastCommittedUid: bigint; uidValidity: bigint | null } | null;
 }
 
@@ -147,9 +161,13 @@ function normalizeObservedLabel(name: string): string {
     .toLocaleLowerCase("en-US");
 }
 
-export function observedGmailLabelNames(message: GmailMessageMetadata): string[] {
+export function observedGmailLabelNames(
+  message: GmailMessageMetadata,
+  options: { suppressInbox?: boolean } = {},
+): string[] {
   const sourceLabels = message.sourceFolder === "INBOX" ? ["inbox"] : [];
-  return [...new Set([...sourceLabels, ...message.labels.map(normalizeObservedLabel)])];
+  const observed = [...new Set([...sourceLabels, ...message.labels.map(normalizeObservedLabel)])];
+  return options.suppressInbox ? observed.filter((name) => name !== "inbox") : observed;
 }
 
 function isUnreadInboxMessage(message: GmailMessageMetadata): boolean {
@@ -176,6 +194,37 @@ function normalizedSenderEmail(message: GmailMessageMetadata): string {
 
 function maxMessageUid(messages: GmailMessageMetadata[]): bigint {
   return messages.reduce((max, message) => message.uid > max ? message.uid : max, BigInt(0));
+}
+
+function shopifyOrderAutoArchiveThreadIds(
+  deps: MailboxSyncDeps,
+  mailbox: SyncMailboxRecord,
+  messages: GmailMessageMetadata[],
+): Set<string> {
+  return (deps.autoArchiveEnabled?.() ?? true) && mailbox.shopifyStoreName
+    ? shopifyOrderThreadIds(messages, mailbox.shopifyStoreName)
+    : new Set<string>();
+}
+
+async function enqueueShopifyOrderArchives(
+  deps: MailboxSyncDeps,
+  input: {
+    mailboxId: string;
+    gmailThreadIds: ReadonlySet<string>;
+  },
+) {
+  if (input.gmailThreadIds.size === 0) return;
+  if (!deps.enqueueShopifyOrderArchives) {
+    throw new Error("shopify_order_auto_archive_unavailable");
+  }
+  const result = await deps.enqueueShopifyOrderArchives({
+    mailboxId: input.mailboxId,
+    gmailThreadIds: input.gmailThreadIds,
+    trigger: "SHOPIFY_ORDER_SUBJECT",
+  });
+  console.log(
+    `[MailboxSync] shopify_order_auto_archive mailboxId=${input.mailboxId} matchedThreads=${result.requested} queued=${result.queued} missing=${result.missing}`,
+  );
 }
 
 async function recordResponseMetrics(
@@ -503,6 +552,7 @@ export async function syncMailbox(
         }
       }
     }
+    const suppressInboxThreadIds = shopifyOrderAutoArchiveThreadIds(deps, mailbox, scan.messages);
     const mailboxAtEffectiveCursor: SyncMailboxRecord = {
       ...mailbox,
       syncCursor: mailbox.syncCursor || effectiveLastCommittedUid > BigInt(0)
@@ -514,6 +564,7 @@ export async function syncMailbox(
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
       messages: [...scan.messages, ...sentScan.messages],
+      suppressInboxThreadIds,
     });
     console.log(
       `[MailboxSync] persisted mailboxId=${mailbox.id} imported=${indexed.imported} inherited=${indexed.inherited} lastCommittedUid=${indexed.lastCommittedUid}`,
@@ -523,6 +574,11 @@ export async function syncMailbox(
     await deps.reconcileInboxState({
       mailbox: mailboxAtEffectiveCursor,
       messages: scan.messages,
+      suppressInboxThreadIds,
+    });
+    await enqueueShopifyOrderArchives(deps, {
+      mailboxId: mailbox.id,
+      gmailThreadIds: suppressInboxThreadIds,
     });
     const hasNewMessages = scan.messages.some((message) => message.uid > effectiveLastCommittedUid);
     if (!hasNewMessages) {
@@ -542,12 +598,14 @@ export async function syncMailbox(
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
       messages: [...scan.messages, ...sentScan.messages],
+      suppressInboxThreadIds,
     });
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...reconciled });
     await assertImapOwnership();
     await deps.reconcileInboxState({
       mailbox: mailboxAtEffectiveCursor,
       messages: scan.messages,
+      suppressInboxThreadIds,
     });
     console.log(
       `[MailboxSync] done mailboxId=${mailbox.id} reason=getmail_completed imported=${indexed.imported} inherited=${indexed.inherited} lastCommittedUid=${reconciled.lastCommittedUid} elapsedMs=${Date.now() - startedAt}`,
@@ -662,6 +720,9 @@ export async function backfillMailbox(
       `[MailboxBackfill] scanned mailboxId=${mailbox.id} folder=${folder} cursor=${cursor} messages=${scan.messages.length}`,
     );
     const nextCursor = scan.messages.length > 0 ? maxMessageUid(scan.messages) : cursor;
+    const suppressInboxThreadIds = folder === "INBOX"
+      ? shopifyOrderAutoArchiveThreadIds(deps, mailbox, scan.messages)
+      : new Set<string>();
     const mailboxAtEffectiveCursor: SyncMailboxRecord = {
       ...mailbox,
       syncCursor: mailbox.syncCursor || cursor > BigInt(0)
@@ -673,11 +734,22 @@ export async function backfillMailbox(
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
       messages: scan.messages,
+      suppressInboxThreadIds,
     });
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...persisted });
+    if (folder === "INBOX") {
+      await enqueueShopifyOrderArchives(deps, {
+        mailboxId: mailbox.id,
+        gmailThreadIds: suppressInboxThreadIds,
+      });
+    }
     await assertImapOwnership();
     if (folder === "INBOX") {
-      await deps.reconcileInboxState({ mailbox: mailboxAtEffectiveCursor, messages: scan.messages });
+      await deps.reconcileInboxState({
+        mailbox: mailboxAtEffectiveCursor,
+        messages: scan.messages,
+        suppressInboxThreadIds,
+      });
     }
     const hasMore = scan.messages.length >= MAILBOX_BACKFILL_CHUNK_SIZE;
     const backfillNext = hasMore
@@ -744,7 +816,7 @@ async function withRegisteredGmailAdapter<T>(
 
 export const prismaMailboxSyncDeps: MailboxSyncDeps = {
   findMailbox: async (mailboxId) => {
-    const mailbox = await prisma.mailbox.findUnique({
+    const row = await prisma.mailbox.findUnique({
       where: { id: mailboxId },
       select: {
         id: true,
@@ -754,16 +826,21 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
         initialSyncAfter: true,
         rtQueueId: true,
         isActive: true,
+        store: { select: { shopifyStoreName: true } },
         syncCursor: { select: { lastCommittedUid: true, uidValidity: true } },
       },
     });
-    if (mailbox) mailboxIdByEmail.set(mailbox.email.trim().toLowerCase(), mailbox.id);
-    return mailbox;
+    if (!row) return null;
+    mailboxIdByEmail.set(row.email.trim().toLowerCase(), row.id);
+    const { store, ...mailbox } = row;
+    return { ...mailbox, shopifyStoreName: store.shopifyStoreName };
   },
 
   getAppPassword: getDecryptedAppPassword,
   provisionMailbox: (mailboxId) => provisionMailbox(mailboxId),
   enqueueBackfill: (mailboxId) => enqueueMailboxBackfill(mailboxId),
+  autoArchiveEnabled: () => shopifyOrderAutoArchiveEnabled(),
+  enqueueShopifyOrderArchives: (input) => enqueueShopifyOrderArchiveOperations(input),
   recordCustomerMessage: mailboxResponseMetrics.recordCustomerMessage,
   recordAdminReply: mailboxResponseMetrics.recordAdminReply,
 
@@ -866,7 +943,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
     );
   },
 
-  reconcileInboxState: async ({ mailbox, messages }) => {
+  reconcileInboxState: async ({ mailbox, messages, suppressInboxThreadIds }) => {
     const inboxLabel = await prisma.gmailLabel.findFirst({
       where: {
         mailboxId: mailbox.id,
@@ -894,6 +971,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
     const inboxConversationIds = new Set<string>();
     const unreadConversationIds = new Set<string>();
     for (const message of messages) {
+      if (suppressInboxThreadIds?.has(message.gmailThreadId)) continue;
       const conversationId = conversationIdByThreadId.get(message.gmailThreadId);
       if (!conversationId) continue;
       inboxConversationIds.add(conversationId);
@@ -1007,7 +1085,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
       data: { leaseOwner: null, leaseExpiresAt: null },
     }).then(() => undefined),
 
-  persist: async ({ mailbox, uidValidity, messages }) => {
+  persist: async ({ mailbox, uidValidity, messages, suppressInboxThreadIds }) => {
     if (messages.length === 0) {
       await prisma.mailbox.update({
         where: { id: mailbox.id },
@@ -1242,7 +1320,9 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
                 ...(latestMessagePreview && isLatestMessage ? { latestMessagePreview } : {}),
               },
             });
-            const observedNames = observedGmailLabelNames(message);
+            const observedNames = observedGmailLabelNames(message, {
+              suppressInbox: suppressInboxThreadIds?.has(message.gmailThreadId) ?? false,
+            });
             const observedLabels = await tx.gmailLabel.findMany({
               where: {
                 mailboxId: mailbox.id,

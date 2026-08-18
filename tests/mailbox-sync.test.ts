@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { observedGmailLabelNames, syncMailbox, type MailboxSyncDeps } from "../src/lib/mailboxes/sync";
+import { backfillMailbox, observedGmailLabelNames, syncMailbox, type MailboxSyncDeps } from "../src/lib/mailboxes/sync";
 import type { GmailMessageMetadata } from "../src/lib/mailboxes/types";
 
 function gmailMessage(overrides: Partial<GmailMessageMetadata>): GmailMessageMetadata {
@@ -26,6 +26,248 @@ describe("mailbox sync state machine", () => {
     expect(observedGmailLabelNames(gmailMessage({ labels: [], sourceFolder: "INBOX" }))).toEqual(["inbox"]);
   });
 
+  it("suppresses observed Inbox labels for auto-archived Shopify order messages", () => {
+    expect(observedGmailLabelNames(
+      gmailMessage({ labels: ["\\Inbox"], sourceFolder: "INBOX" }),
+      { suppressInbox: true },
+    )).toEqual([]);
+  });
+
+  it("suppresses Inbox persistence and queues Shopify order archive before getmail", async () => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName: "ThreadsMuse",
+      syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
+    };
+    const matchingMessage = gmailMessage({
+      uid: BigInt(42),
+      uidValidity: BigInt(9),
+      gmailMessageId: "gmail-order-1",
+      gmailThreadId: "thread-order-1",
+      rfcMessageId: "<order-1@example.com>",
+      subject: "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
+      sourceFolder: "INBOX",
+      labels: ["\\Inbox"],
+    });
+    const enqueueShopifyOrderArchives = vi.fn().mockResolvedValue({
+      requested: 1,
+      queued: 1,
+      missing: 0,
+    });
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      getAppPassword: vi.fn().mockResolvedValue("app-pass"),
+      provisionMailbox: vi.fn(),
+      scanInbox: vi.fn().mockResolvedValue({ uidValidity: BigInt(9), messages: [matchingMessage] }),
+      scanSent: vi.fn().mockResolvedValue({ uidValidity: BigInt(9), messages: [] }),
+      loadSkippedSenders: vi.fn().mockResolvedValue(new Set<string>()),
+      discoverLabels: vi.fn().mockResolvedValue([]),
+      persistLabelCatalog: vi.fn().mockResolvedValue(undefined),
+      reconcileInboxState: vi.fn().mockResolvedValue(undefined),
+      persist: vi.fn()
+        .mockResolvedValueOnce({ imported: 1, inherited: 0, lastCommittedUid: BigInt(41), responseMetricInputs: [], adminReplyMetricInputs: [] })
+        .mockResolvedValueOnce({ imported: 0, inherited: 0, lastCommittedUid: BigInt(42), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
+      recordAdminReply: vi.fn().mockResolvedValue(undefined),
+      materializeConfig: vi.fn().mockResolvedValue("/runtime/configs/mailbox-1.getmailrc"),
+      runGetmail: vi.fn().mockResolvedValue(undefined),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+      autoArchiveEnabled: vi.fn().mockReturnValue(true),
+      enqueueShopifyOrderArchives,
+    };
+
+    await syncMailbox("mailbox-1", deps);
+
+    const suppression = new Set(["thread-order-1"]);
+    expect(deps.persist).toHaveBeenNthCalledWith(1, expect.objectContaining({ suppressInboxThreadIds: suppression }));
+    expect(deps.persist).toHaveBeenNthCalledWith(2, expect.objectContaining({ suppressInboxThreadIds: suppression }));
+    expect(deps.reconcileInboxState).toHaveBeenNthCalledWith(1, expect.objectContaining({ suppressInboxThreadIds: suppression }));
+    expect(deps.reconcileInboxState).toHaveBeenNthCalledWith(2, expect.objectContaining({ suppressInboxThreadIds: suppression }));
+    expect(enqueueShopifyOrderArchives).toHaveBeenCalledTimes(1);
+    expect(enqueueShopifyOrderArchives).toHaveBeenCalledWith({
+      mailboxId: "mailbox-1",
+      gmailThreadIds: suppression,
+      trigger: "SHOPIFY_ORDER_SUBJECT",
+    });
+    expect(deps.persist.mock.invocationCallOrder[0]).toBeLessThan(
+      enqueueShopifyOrderArchives.mock.invocationCallOrder[0],
+    );
+    expect(enqueueShopifyOrderArchives.mock.invocationCallOrder[0]).toBeLessThan(
+      deps.runGetmail.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each([
+    {
+      name: "nonmatching subject",
+      shopifyStoreName: "ThreadsMuse",
+      autoArchiveEnabled: true,
+      subject: "Re: [ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
+    },
+    {
+      name: "disabled switch",
+      shopifyStoreName: "ThreadsMuse",
+      autoArchiveEnabled: false,
+      subject: "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
+    },
+    {
+      name: "null canonical name",
+      shopifyStoreName: null,
+      autoArchiveEnabled: true,
+      subject: "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
+    },
+  ])("does not queue Shopify archive for $name", async ({ shopifyStoreName, autoArchiveEnabled, subject }) => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName,
+      syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
+    };
+    const enqueueShopifyOrderArchives = vi.fn().mockResolvedValue({ requested: 0, queued: 0, missing: 0 });
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      getAppPassword: vi.fn().mockResolvedValue("app-pass"),
+      provisionMailbox: vi.fn(),
+      scanInbox: vi.fn().mockResolvedValue({
+        uidValidity: BigInt(9),
+        messages: [gmailMessage({
+          uid: BigInt(42),
+          uidValidity: BigInt(9),
+          gmailThreadId: "thread-order-1",
+          subject,
+          sourceFolder: "INBOX",
+          labels: ["\\Inbox"],
+        })],
+      }),
+      discoverLabels: vi.fn().mockResolvedValue([]),
+      persistLabelCatalog: vi.fn().mockResolvedValue(undefined),
+      reconcileInboxState: vi.fn().mockResolvedValue(undefined),
+      persist: vi.fn()
+        .mockResolvedValueOnce({ imported: 1, inherited: 0, lastCommittedUid: BigInt(41), responseMetricInputs: [], adminReplyMetricInputs: [] })
+        .mockResolvedValueOnce({ imported: 0, inherited: 0, lastCommittedUid: BigInt(42), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
+      recordAdminReply: vi.fn().mockResolvedValue(undefined),
+      materializeConfig: vi.fn().mockResolvedValue("/runtime/configs/mailbox-1.getmailrc"),
+      runGetmail: vi.fn().mockResolvedValue(undefined),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+      autoArchiveEnabled: vi.fn().mockReturnValue(autoArchiveEnabled),
+      enqueueShopifyOrderArchives,
+    };
+
+    await syncMailbox("mailbox-1", deps);
+
+    expect(enqueueShopifyOrderArchives).not.toHaveBeenCalled();
+  });
+
+  it("defaults auto-archive to enabled when the emergency disable dependency is omitted", async () => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName: "ThreadsMuse",
+      syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
+    };
+    const enqueueShopifyOrderArchives = vi.fn().mockResolvedValue({ requested: 1, queued: 1, missing: 0 });
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      getAppPassword: vi.fn().mockResolvedValue("app-pass"),
+      provisionMailbox: vi.fn(),
+      scanInbox: vi.fn().mockResolvedValue({
+        uidValidity: BigInt(9),
+        messages: [gmailMessage({
+          uid: BigInt(42),
+          uidValidity: BigInt(9),
+          gmailThreadId: "thread-order-1",
+          subject: "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
+          sourceFolder: "INBOX",
+          labels: ["\\Inbox"],
+        })],
+      }),
+      discoverLabels: vi.fn().mockResolvedValue([]),
+      persistLabelCatalog: vi.fn().mockResolvedValue(undefined),
+      reconcileInboxState: vi.fn().mockResolvedValue(undefined),
+      persist: vi.fn().mockResolvedValue({ imported: 1, inherited: 0, lastCommittedUid: BigInt(42), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
+      recordAdminReply: vi.fn().mockResolvedValue(undefined),
+      materializeConfig: vi.fn().mockResolvedValue("/runtime/configs/mailbox-1.getmailrc"),
+      runGetmail: vi.fn().mockResolvedValue(undefined),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+      enqueueShopifyOrderArchives,
+    };
+
+    await syncMailbox("mailbox-1", deps);
+
+    expect(enqueueShopifyOrderArchives).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks sync failed and does not run getmail when Shopify archive queueing fails", async () => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName: "ThreadsMuse",
+      syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
+    };
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      getAppPassword: vi.fn().mockResolvedValue("app-pass"),
+      provisionMailbox: vi.fn(),
+      scanInbox: vi.fn().mockResolvedValue({
+        uidValidity: BigInt(9),
+        messages: [gmailMessage({
+          uid: BigInt(42),
+          uidValidity: BigInt(9),
+          gmailThreadId: "thread-order-1",
+          subject: "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
+          sourceFolder: "INBOX",
+          labels: ["\\Inbox"],
+        })],
+      }),
+      discoverLabels: vi.fn().mockResolvedValue([]),
+      persistLabelCatalog: vi.fn().mockResolvedValue(undefined),
+      reconcileInboxState: vi.fn().mockResolvedValue(undefined),
+      persist: vi.fn().mockResolvedValue({ imported: 1, inherited: 0, lastCommittedUid: BigInt(42), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
+      recordAdminReply: vi.fn().mockResolvedValue(undefined),
+      materializeConfig: vi.fn(),
+      runGetmail: vi.fn(),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+      autoArchiveEnabled: vi.fn().mockReturnValue(true),
+      enqueueShopifyOrderArchives: vi.fn().mockRejectedValue(new Error("shopify_order_archive_queue_failed")),
+    };
+
+    await expect(syncMailbox("mailbox-1", deps)).rejects.toThrow("shopify_order_archive_queue_failed");
+    expect(deps.runGetmail).not.toHaveBeenCalled();
+    expect(deps.markError).toHaveBeenCalledWith("mailbox-1", "shopify_order_archive_queue_failed", false);
+  });
+
   it("scans Inbox from the last committed UID and persists the next cursor", async () => {
     const mailbox = {
       id: "mailbox-1",
@@ -35,6 +277,7 @@ describe("mailbox sync state machine", () => {
       initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
       rtQueueId: null,
       isActive: true,
+      shopifyStoreName: null,
       syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
     };
     const imapLease = {
@@ -118,6 +361,7 @@ describe("mailbox sync state machine", () => {
         initialSyncAfter: new Date(),
         rtQueueId: 7,
         isActive: true,
+        shopifyStoreName: null,
         syncCursor: null,
       }),
       getAppPassword: vi.fn().mockRejectedValue(new Error("gmail_auth_failed")),
@@ -149,6 +393,7 @@ describe("mailbox sync state machine", () => {
       initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
       rtQueueId: 7,
       isActive: true,
+      shopifyStoreName: null,
       syncCursor: { lastCommittedUid: BigInt(1), uidValidity: BigInt(9) },
     };
     const inboxMessage = gmailMessage({ uid: BigInt(1), uidValidity: BigInt(9) });
@@ -199,6 +444,7 @@ describe("mailbox sync state machine", () => {
       initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
       rtQueueId: 7,
       isActive: true,
+      shopifyStoreName: null,
       syncCursor: null,
     };
     const deps: MailboxSyncDeps = {
@@ -252,6 +498,7 @@ describe("mailbox sync state machine", () => {
         initialSyncAfter: new Date(),
         rtQueueId: 7,
         isActive: true,
+        shopifyStoreName: null,
         syncCursor: null,
       }),
       getAppPassword: vi.fn().mockResolvedValue("app-pass"),
@@ -288,6 +535,7 @@ describe("mailbox sync state machine", () => {
       initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
       rtQueueId: 7,
       isActive: true,
+      shopifyStoreName: null,
       syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
     };
     const scanInbox = vi.fn()
@@ -334,6 +582,7 @@ describe("mailbox sync state machine", () => {
         initialSyncAfter: new Date(),
         rtQueueId: 7,
         isActive: true,
+        shopifyStoreName: null,
         syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
       }),
       getAppPassword: vi.fn(),
@@ -373,6 +622,7 @@ describe("mailbox sync state machine", () => {
         initialSyncAfter: new Date(),
         rtQueueId: 7,
         isActive: true,
+        shopifyStoreName: null,
         syncCursor: null,
       }),
       getAppPassword: vi.fn().mockResolvedValue("app-pass"),
@@ -417,6 +667,7 @@ describe("mailbox sync state machine", () => {
       initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
       rtQueueId: 7,
       isActive: true,
+      shopifyStoreName: null,
       syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
     };
     const recordCustomerMessage = vi.fn().mockResolvedValue(undefined);
@@ -491,6 +742,113 @@ describe("mailbox sync state machine", () => {
     expect(recordCustomerMessage.mock.invocationCallOrder[0]).toBeLessThan(
       recordAdminReply.mock.invocationCallOrder[0],
     );
+  });
+
+  it("backfills Inbox Shopify orders with Inbox suppression and queues Archive while advancing the cursor", async () => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName: "ThreadsMuse",
+      syncCursor: null,
+    };
+    const messages = Array.from({ length: 20 }, (_, index) => gmailMessage({
+      uid: BigInt(index + 1),
+      uidValidity: BigInt(9),
+      gmailMessageId: `gmail-${index + 1}`,
+      gmailThreadId: index === 0 ? "thread-order-1" : `thread-${index + 1}`,
+      subject: index === 0
+        ? "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen"
+        : "Customer support request",
+      sourceFolder: "INBOX",
+      labels: ["\\Inbox"],
+    }));
+    const enqueueShopifyOrderArchives = vi.fn().mockResolvedValue({ requested: 1, queued: 1, missing: 0 });
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      getAppPassword: vi.fn().mockResolvedValue("app-pass"),
+      provisionMailbox: vi.fn(),
+      scanInbox: vi.fn().mockResolvedValue({ uidValidity: BigInt(9), messages }),
+      discoverLabels: vi.fn().mockResolvedValue([]),
+      persistLabelCatalog: vi.fn().mockResolvedValue(undefined),
+      reconcileInboxState: vi.fn().mockResolvedValue(undefined),
+      persist: vi.fn().mockResolvedValue({ imported: 20, inherited: 0, lastCommittedUid: BigInt(20), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
+      recordAdminReply: vi.fn().mockResolvedValue(undefined),
+      materializeConfig: vi.fn(),
+      runGetmail: vi.fn(),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+      autoArchiveEnabled: vi.fn().mockReturnValue(true),
+      enqueueShopifyOrderArchives,
+    };
+
+    const result = await backfillMailbox({ mailboxId: "mailbox-1", folder: "INBOX", lastCommittedUid: "0" }, deps);
+
+    const suppression = new Set(["thread-order-1"]);
+    expect(deps.persist).toHaveBeenCalledWith(expect.objectContaining({ suppressInboxThreadIds: suppression }));
+    expect(deps.reconcileInboxState).toHaveBeenCalledWith(expect.objectContaining({ suppressInboxThreadIds: suppression }));
+    expect(enqueueShopifyOrderArchives).toHaveBeenCalledWith({
+      mailboxId: "mailbox-1",
+      gmailThreadIds: suppression,
+      trigger: "SHOPIFY_ORDER_SUBJECT",
+    });
+    expect(result.backfillNext).toEqual({ mailboxId: "mailbox-1", folder: "INBOX", lastCommittedUid: "20" });
+  });
+
+  it("does not queue Shopify Archive operations for Sent backfill chunks", async () => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date("2026-01-01T00:00:00Z"),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName: "ThreadsMuse",
+      syncCursor: null,
+    };
+    const enqueueShopifyOrderArchives = vi.fn().mockResolvedValue({ requested: 1, queued: 1, missing: 0 });
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      getAppPassword: vi.fn().mockResolvedValue("app-pass"),
+      provisionMailbox: vi.fn(),
+      scanInbox: vi.fn(),
+      scanSent: vi.fn().mockResolvedValue({
+        uidValidity: BigInt(9),
+        messages: [gmailMessage({
+          uid: BigInt(1),
+          uidValidity: BigInt(9),
+          gmailThreadId: "thread-order-1",
+          subject: "[ThreadsMuse] Order #TM30583 placed by Amanda Christensen",
+          sourceFolder: "SENT",
+          labels: ["sent"],
+        })],
+      }),
+      discoverLabels: vi.fn(),
+      persistLabelCatalog: vi.fn(),
+      reconcileInboxState: vi.fn(),
+      persist: vi.fn().mockResolvedValue({ imported: 1, inherited: 0, lastCommittedUid: BigInt(1), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
+      recordAdminReply: vi.fn().mockResolvedValue(undefined),
+      materializeConfig: vi.fn(),
+      runGetmail: vi.fn(),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+      autoArchiveEnabled: vi.fn().mockReturnValue(true),
+      enqueueShopifyOrderArchives,
+    };
+
+    await backfillMailbox({ mailboxId: "mailbox-1", folder: "SENT", lastCommittedUid: "0" }, deps);
+
+    expect(enqueueShopifyOrderArchives).not.toHaveBeenCalled();
+    expect(deps.reconcileInboxState).not.toHaveBeenCalled();
   });
 
 });

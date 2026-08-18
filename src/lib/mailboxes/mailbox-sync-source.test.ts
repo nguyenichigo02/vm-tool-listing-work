@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import { test } from "vitest";
 
 test("mailbox sync reconnects orphan Gmail links to RT conversations", () => {
   const source = readFileSync("src/lib/mailboxes/sync.ts", "utf8");
@@ -19,8 +19,11 @@ test("mailbox sync reconnects orphan Gmail links to RT conversations", () => {
   assert.match(source, /type:\s*"INBOX"/);
   assert.match(source, /Number\(right\.uid - left\.uid\)/);
   assert.match(source, /committedUid && committedUid > lastCommittedUid/);
-  assert.match(source, /function observedGmailLabelNames\(message: GmailMessageMetadata\)/);
-  assert.match(source, /const observedNames = observedGmailLabelNames\(message\)/);
+  assert.match(source, /function observedGmailLabelNames\(\n\s*message: GmailMessageMetadata,\n\s*options: \{ suppressInbox\?: boolean \} = \{\},/);
+  assert.match(source, /const observedNames = observedGmailLabelNames\(message,/);
+  assert.match(source, /suppressInboxThreadIds\?: ReadonlySet<string>/);
+  assert.match(source, /observedGmailLabelNames\(message,\s*\{\s*suppressInbox:/);
+  assert.match(source, /suppressInboxThreadIds\?\.has\(message\.gmailThreadId\)/);
   assert.match(source, /scanSent/);
   assert.match(source, /\.\.\.scan\.messages, \.\.\.sentScan\.messages/);
   assert.match(source, /function isOutboundGmailMessage/);
@@ -69,4 +72,23 @@ test("mailbox sync excludes automated inbound messages from response metrics", (
 
   assert.match(source, /isAutomatedInboundMessage/);
   assert.match(source, /messageSubject:\s*message\.subject/);
+});
+
+test("mailbox sync wires Shopify order auto-archive through persisted conversations", () => {
+  const source = readFileSync("src/lib/mailboxes/sync.ts", "utf8");
+
+  assert.match(source, /shopifyOrderAutoArchiveEnabled/);
+  assert.match(source, /shopifyOrderThreadIds/);
+  assert.match(source, /enqueueShopifyOrderArchiveOperations/);
+  assert.match(source, /shopifyStoreName: string \| null/);
+  assert.match(source, /store:\s*\{\s*select:\s*\{\s*shopifyStoreName:\s*true\s*\}\s*\}/);
+  assert.match(source, /return \{\s*\.\.\.mailbox,\s*shopifyStoreName: store\.shopifyStoreName\s*\}/);
+  assert.match(source, /autoArchiveEnabled\?\(\): boolean/);
+  assert.match(source, /enqueueShopifyOrderArchives\?\(input:/);
+  assert.match(source, /trigger:\s*"SHOPIFY_ORDER_SUBJECT"/);
+  assert.match(source, /SHOPIFY_ORDER_SUBJECT/);
+  assert.match(source, /shopify_order_auto_archive_unavailable/);
+  assert.match(source, /shopify_order_auto_archive mailboxId=/);
+  assert.match(source, /folder === "INBOX"/);
+  assert.doesNotMatch(source, /store:\s*\{\s*select:\s*\{[^}]*name:\s*true/);
 });
