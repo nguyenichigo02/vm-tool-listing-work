@@ -25,6 +25,10 @@ describe("Shopify order auto-archive matching", () => {
     expect(matchShopifyOrderSubject(subject, "ThreadsMuse")).toBeNull();
   });
 
+  it("rejects a subject with leading whitespace", () => {
+    expect(matchShopifyOrderSubject(" [ThreadsMuse] Order #TM30583", "ThreadsMuse")).toBeNull();
+  });
+
   it("deduplicates matching Gmail thread IDs", () => {
     expect(
       shopifyOrderThreadIds(

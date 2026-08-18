@@ -7,7 +7,7 @@ export function matchShopifyOrderSubject(
   shopifyStoreName: string | null | undefined,
 ): ShopifyOrderSubjectMatch | null {
   const canonicalName = shopifyStoreName?.normalize("NFKC").trim();
-  const normalizedSubject = subject?.normalize("NFKC").trimStart();
+  const normalizedSubject = subject?.normalize("NFKC");
   if (!canonicalName || !normalizedSubject) return null;
 
   const prefix = `[${canonicalName}] Order #`;
