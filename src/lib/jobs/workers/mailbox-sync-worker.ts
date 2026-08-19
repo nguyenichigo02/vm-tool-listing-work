@@ -1,10 +1,12 @@
 import { type Job, Worker } from "bullmq";
+import { repairGmailThread } from "@/lib/mailboxes/gmail-thread-repair";
 import { processGmailLabelOperation } from "@/lib/mailboxes/labels";
 import {
   dispatchActiveMailboxSyncs,
   enqueueMailboxBackfill,
   enqueueMailboxResponseMetricsRebuild,
   type GmailLabelOperationJobPayload,
+  type GmailThreadRepairJobPayload,
   type MailboxBackfillJobPayload,
   type MailboxReplyConfirmationJobPayload,
   type MailboxReplyJobPayload,
@@ -22,6 +24,7 @@ import {
   GMAIL_LABEL_OPERATIONS_QUEUE_NAME,
   getMailboxBackfillQueue,
   MAILBOX_BACKFILL_QUEUE_NAME,
+  MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME,
   MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME,
   MAILBOX_REPLY_QUEUE_NAME,
   MAILBOX_RESPONSE_METRICS_QUEUE_NAME,
@@ -31,6 +34,7 @@ import {
 
 const globalForMailboxWorkers = globalThis as unknown as {
   mailboxSyncWorker?: Worker<MailboxSyncJobPayload>;
+  mailboxGmailThreadRepairWorker?: Worker<GmailThreadRepairJobPayload>;
   mailboxBackfillWorker?: Worker<MailboxBackfillJobPayload>;
   mailboxResponseMetricsWorker?: Worker<MailboxResponseMetricsJobPayload>;
   gmailLabelOperationsWorker?: Worker<GmailLabelOperationJobPayload>;
@@ -55,6 +59,9 @@ export const MAILBOX_SYNC_WORKER_LOCK_DURATION_MS = Number(
 );
 export const MAILBOX_BACKFILL_WORKER_CONCURRENCY = Number(
   process.env.MAILBOX_BACKFILL_WORKER_CONCURRENCY ?? 1,
+);
+export const MAILBOX_GMAIL_THREAD_REPAIR_WORKER_CONCURRENCY = Number(
+  process.env.MAILBOX_GMAIL_THREAD_REPAIR_WORKER_CONCURRENCY ?? 2,
 );
 export const MAILBOX_RESPONSE_METRICS_WORKER_CONCURRENCY = Number(
   process.env.MAILBOX_RESPONSE_METRICS_WORKER_CONCURRENCY ?? 1,
@@ -102,6 +109,23 @@ export async function startMailboxSyncWorker() {
   }
   await scheduleMailboxSyncDispatcher();
   return globalForMailboxWorkers.mailboxSyncWorker;
+}
+
+export function startGmailThreadRepairWorker() {
+  if (!globalForMailboxWorkers.mailboxGmailThreadRepairWorker) {
+    globalForMailboxWorkers.mailboxGmailThreadRepairWorker =
+      new Worker<GmailThreadRepairJobPayload>(
+        MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME,
+        (job: Job<GmailThreadRepairJobPayload>) => repairGmailThread(job.data),
+        {
+          connection: redisConnection,
+          concurrency: MAILBOX_GMAIL_THREAD_REPAIR_WORKER_CONCURRENCY,
+          lockDuration: MAILBOX_SYNC_WORKER_LOCK_DURATION_MS,
+          maxStalledCount: 1,
+        },
+      );
+  }
+  return globalForMailboxWorkers.mailboxGmailThreadRepairWorker;
 }
 
 export function startMailboxBackfillWorker() {

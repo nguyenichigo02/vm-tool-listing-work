@@ -64,14 +64,27 @@ describe("mailbox proxy source", () => {
     expect(cacheSource).toContain("needsRefresh: complete");
   });
 
-  it("keeps a complete cache as a degraded fallback when live Gmail refresh times out", () => {
+  it("keeps the request timeout and connection fencing for incomplete Gmail caches", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const fetchSource = readFileSync("src/lib/mailboxes/gmail-thread-fetch.ts", "utf8");
 
     expect(source).toContain("inspectGmailThreadCache");
-    expect(source).toContain("serving complete cached thread");
-    expect(source).toContain("closeActiveConnection");
-    expect(source).toContain("gmailMessageLink.update");
-    expect(source).toContain("inFlightGmailThreadFetches");
+    expect(source).toContain("Gmail detail fetch failed for incomplete cached thread");
+    expect(source).toContain('return errorJson("Gmail thread fetch timed out", 504)');
+    expect(fetchSource).toContain("closeActiveConnection");
+    expect(fetchSource).toContain("gmailMessageLink.update");
+    expect(fetchSource).toContain("inFlightGmailThreadFetches");
+  });
+
+  it("returns complete cached threads immediately and queues CID repair", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const body = functionBody(source, "handleGetConversation");
+
+    expect(source).toContain("enqueueGmailThreadRepair");
+    expect(body).toContain("if (cachedLinks && cachedThread.needsRefresh)");
+    expect(body).toContain("if (!cachedLinks)");
+    expect(body).not.toContain("await enqueueGmailThreadRepairIfNeeded");
+    expect(body).not.toContain("if (!cachedLinks || cachedThread.needsRefresh)");
   });
 
   it("does not create response cycles for automated inbound Gmail messages", () => {

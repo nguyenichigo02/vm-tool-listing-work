@@ -4,6 +4,7 @@ import Redis from "ioredis";
 import type { Worker } from "bullmq";
 import {
   startGmailLabelOperationsWorker,
+  startGmailThreadRepairWorker,
   startMailboxBackfillWorker,
   startMailboxReplyConfirmationWorker,
   startMailboxReplyWorker,
@@ -14,6 +15,7 @@ import {
 type ClosableWorker = Pick<Worker, "close" | "on">;
 
 let mailboxSyncWorker: ClosableWorker | null = null;
+let gmailThreadRepairWorker: ClosableWorker | null = null;
 let mailboxBackfillWorker: ClosableWorker | null = null;
 let mailboxResponseMetricsWorker: ClosableWorker | null = null;
 let gmailLabelOperationsWorker: ClosableWorker | null = null;
@@ -31,6 +33,7 @@ async function startWorkers() {
   await assertRedisWritable();
 
   mailboxSyncWorker = await startMailboxSyncWorker();
+  gmailThreadRepairWorker = startGmailThreadRepairWorker();
   mailboxBackfillWorker = startMailboxBackfillWorker();
   mailboxResponseMetricsWorker = startMailboxResponseMetricsWorker();
   gmailLabelOperationsWorker = startGmailLabelOperationsWorker();
@@ -39,6 +42,10 @@ async function startWorkers() {
 
   mailboxSyncWorker.on("ready", () => {
     console.log("Mailbox sync worker is ready and listening to queue.");
+  });
+
+  gmailThreadRepairWorker.on("ready", () => {
+    console.log("Gmail thread repair worker is ready and listening to queue.");
   });
 
   mailboxBackfillWorker.on("ready", () => {
@@ -89,6 +96,7 @@ async function shutdown() {
   console.log("Shutting down mailbox workers...");
   await Promise.all([
     mailboxSyncWorker?.close(),
+    gmailThreadRepairWorker?.close(),
     mailboxBackfillWorker?.close(),
     mailboxResponseMetricsWorker?.close(),
     gmailLabelOperationsWorker?.close(),

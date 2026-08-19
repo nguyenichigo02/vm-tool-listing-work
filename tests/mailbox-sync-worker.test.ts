@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   GMAIL_LABEL_OPERATIONS_WORKER_CONCURRENCY,
@@ -41,5 +42,15 @@ describe("mailbox sync worker", () => {
 
   it("exposes a separate confirmation worker for IMAP readback", () => {
     expect(startMailboxReplyConfirmationWorker).toBeTypeOf("function");
+  });
+
+  it("registers a Gmail thread repair worker with the shared IMAP lock path", () => {
+    const workerSource = readFileSync("src/lib/jobs/workers/mailbox-sync-worker.ts", "utf8");
+    const entrypointSource = readFileSync("start-mailbox-worker.ts", "utf8");
+
+    expect(workerSource).toContain("startGmailThreadRepairWorker");
+    expect(workerSource).toContain("repairGmailThread");
+    expect(workerSource).toContain("MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME");
+    expect(entrypointSource).toContain("startGmailThreadRepairWorker");
   });
 });

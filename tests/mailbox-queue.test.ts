@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   enqueueGmailLabelOperation,
+  enqueueGmailThreadRepair,
   enqueueMailboxReply,
   enqueueMailboxResponseMetricsRebuild,
   enqueueMailboxSync,
@@ -98,6 +99,33 @@ describe("mailbox queue contracts", () => {
         removeOnComplete: true,
       }),
     );
+  });
+
+  it("deduplicates Gmail thread repairs by mailbox and thread while retaining jobs briefly", async () => {
+    const queue = { add: vi.fn().mockResolvedValue({ id: "repair-1" }) };
+    const input = {
+      mailboxId: "mailbox-1",
+      conversationId: "conversation-1",
+      gmailThreadId: "thread-1",
+    };
+
+    await enqueueGmailThreadRepair(input, queue as never);
+    await enqueueGmailThreadRepair(input, queue as never);
+
+    expect(queue.add).toHaveBeenNthCalledWith(
+      1,
+      "repair-gmail-thread",
+      input,
+      expect.objectContaining({
+        jobId: "gmail-thread-repair-mailbox-1-thread-1",
+        attempts: 5,
+        backoff: { type: "fixed", delay: 30_000 },
+        removeOnComplete: expect.objectContaining({ age: expect.any(Number) }),
+        removeOnFail: expect.objectContaining({ age: expect.any(Number) }),
+      }),
+    );
+    expect(queue.add).toHaveBeenCalledTimes(2);
+    expect(queue.add.mock.calls[1]?.[2]?.jobId).toBe("gmail-thread-repair-mailbox-1-thread-1");
   });
 
   it("uses one repeat dispatcher every minute", async () => {

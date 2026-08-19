@@ -39,6 +39,7 @@ const globalForQueues = globalThis as unknown as {
   tripleWhaleSyncQueue?: Queue;
   inkhubOrderSyncQueue?: Queue;
   mailboxSyncQueue?: Queue;
+  mailboxGmailThreadRepairQueue?: Queue;
   mailboxBackfillQueue?: Queue;
   mailboxResponseMetricsQueue?: Queue;
   gmailLabelOperationsQueue?: Queue;
@@ -134,6 +135,7 @@ export function getInkhubOrderSyncQueue(): Queue {
 }
 
 export const MAILBOX_SYNC_QUEUE_NAME = "mailbox-sync";
+export const MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME = "mailbox-gmail-thread-repair";
 export const MAILBOX_BACKFILL_QUEUE_NAME = "mailbox-backfill";
 export const MAILBOX_RESPONSE_METRICS_QUEUE_NAME = "mailbox-response-metrics";
 export const GMAIL_LABEL_OPERATIONS_QUEUE_NAME = "gmail-label-operations";
@@ -156,6 +158,27 @@ export function getMailboxSyncQueue(): Queue {
     });
   }
   return globalForQueues.mailboxSyncQueue;
+}
+
+export function getMailboxGmailThreadRepairQueue(): Queue {
+  if (!globalForQueues.mailboxGmailThreadRepairQueue) {
+    globalForQueues.mailboxGmailThreadRepairQueue = new Queue(
+      MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME,
+      {
+        connection: redisConnection,
+        defaultJobOptions: {
+          attempts: 5,
+          backoff: { type: "fixed", delay: 30_000 },
+          removeOnComplete: { age: 300, count: 1000 },
+          removeOnFail: { age: 300, count: 1000 },
+        },
+      },
+    );
+    globalForQueues.mailboxGmailThreadRepairQueue.on("error", (err) => {
+      console.error("[Queue/mailbox-gmail-thread-repair] Redis error:", err.message);
+    });
+  }
+  return globalForQueues.mailboxGmailThreadRepairQueue;
 }
 
 export function getMailboxBackfillQueue(): Queue {

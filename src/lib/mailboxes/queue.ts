@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import {
   getGmailLabelOperationsQueue,
   getMailboxBackfillQueue,
+  getMailboxGmailThreadRepairQueue,
   getMailboxReplyConfirmationQueue,
   getMailboxReplyQueue,
   getMailboxResponseMetricsQueue,
@@ -16,6 +17,12 @@ import type { MailboxReplyConfirmationStatus } from "./reply-status";
 
 export interface MailboxSyncJobPayload {
   mailboxId: string;
+}
+
+export interface GmailThreadRepairJobPayload {
+  mailboxId: string;
+  conversationId: string;
+  gmailThreadId: string;
 }
 
 export interface MailboxBackfillJobPayload {
@@ -94,6 +101,9 @@ export const MAILBOX_BACKFILL_RETRY_DELAY_MS = Number(
 export const MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS = Number(
   process.env.MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS ?? 10_000,
 );
+export const GMAIL_THREAD_REPAIR_JOB_RETENTION_SECONDS = Number(
+  process.env.GMAIL_THREAD_REPAIR_JOB_RETENTION_SECONDS ?? 300,
+);
 
 export async function enqueueMailboxReply(
   input: MailboxReplyJobPayload,
@@ -135,6 +145,29 @@ export async function enqueueMailboxSync(
       removeOnFail: true,
     },
   );
+}
+
+export function gmailThreadRepairJobId(
+  input: Pick<GmailThreadRepairJobPayload, "mailboxId" | "gmailThreadId">,
+) {
+  return `gmail-thread-repair-${input.mailboxId}-${input.gmailThreadId}`;
+}
+
+export async function enqueueGmailThreadRepair(
+  input: GmailThreadRepairJobPayload,
+  queue: Queue<GmailThreadRepairJobPayload> = getMailboxGmailThreadRepairQueue(),
+) {
+  const retention = {
+    age: GMAIL_THREAD_REPAIR_JOB_RETENTION_SECONDS,
+    count: 1000,
+  };
+  return queue.add("repair-gmail-thread", input, {
+    jobId: gmailThreadRepairJobId(input),
+    attempts: 5,
+    backoff: { type: "fixed", delay: 30_000 },
+    removeOnComplete: retention,
+    removeOnFail: retention,
+  });
 }
 
 export async function enqueueMailboxBackfill(
@@ -216,19 +249,21 @@ async function removeMailboxJobsByData(queue: Queue, mailboxId: string) {
 }
 
 export async function removeMailboxJobs(mailboxId: string) {
-  const [operations, syncQueue, backfillQueue, responseMetricsQueue, labelQueue] =
+  const [operations, syncQueue, repairQueue, backfillQueue, responseMetricsQueue, labelQueue] =
     await Promise.all([
       prisma.gmailLabelOperation.findMany({
         where: { mailboxId },
         select: { id: true },
       }),
       Promise.resolve(getMailboxSyncQueue()),
+      Promise.resolve(getMailboxGmailThreadRepairQueue()),
       Promise.resolve(getMailboxBackfillQueue()),
       Promise.resolve(getMailboxResponseMetricsQueue()),
       Promise.resolve(getGmailLabelOperationsQueue()),
     ]);
   await Promise.all([
     removeJobIfIdle(syncQueue, `sync-${mailboxId}`),
+    removeMailboxJobsByData(repairQueue, mailboxId),
     removeJobIfIdle(backfillQueue, `backfill-${mailboxId}`),
     removeMailboxJobsByData(backfillQueue, mailboxId),
     removeMailboxJobsByData(responseMetricsQueue, mailboxId),
