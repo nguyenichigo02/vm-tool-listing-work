@@ -9,7 +9,8 @@ import { getDecryptedAppPassword } from "@/lib/mailboxes/credentials";
 import { normalizeMailboxConversationListRow } from "@/lib/mailboxes/conversation-list-snapshot";
 import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";
 import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply-state";
-import { hasUnresolvedInlineImageReference, htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
+import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
+import { inspectGmailThreadCache } from "@/lib/mailboxes/gmail-thread-cache";
 import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
 import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
 import { isAutomatedInboundMessage } from "@/lib/mailboxes/customer-identity";
@@ -66,17 +67,61 @@ function errorJson(message: string, status: number) {
 
 const GMAIL_DETAIL_TIMEOUT_MS = 12_000;
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+  onTimeout?: () => void | Promise<void>,
+): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<T>((_, reject) => {
-        timeout = setTimeout(() => reject(new Error(message)), timeoutMs);
+        timeout = setTimeout(() => {
+          void Promise.resolve()
+            .then(() => onTimeout?.())
+            .catch(() => undefined);
+          reject(new Error(message));
+        }, timeoutMs);
       }),
     ]);
   } finally {
     if (timeout) clearTimeout(timeout);
+  }
+}
+
+type GmailThreadFetchResult = { messages: GmailMessageMetadata[] };
+
+const inFlightGmailThreadFetches = new Map<string, Promise<GmailThreadFetchResult>>();
+
+async function fetchGmailThreadMessages(input: {
+  mailboxId: string;
+  email: string;
+  appPassword: string;
+  gmailThreadId: string;
+}): Promise<GmailThreadFetchResult> {
+  const key = `${input.mailboxId}:${input.gmailThreadId}`;
+  const existing = inFlightGmailThreadFetches.get(key);
+  if (existing) return existing;
+
+  const gmailAdapter = createGmailAdapter({
+    email: input.email,
+    appPassword: input.appPassword,
+  });
+  const fetchPromise = withTimeout(
+    gmailAdapter.fetchThreadMessages(input.gmailThreadId),
+    GMAIL_DETAIL_TIMEOUT_MS,
+    "Gmail thread fetch timed out",
+    () => gmailAdapter.closeActiveConnection(),
+  );
+  inFlightGmailThreadFetches.set(key, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    if (inFlightGmailThreadFetches.get(key) === fetchPromise) {
+      inFlightGmailThreadFetches.delete(key);
+    }
   }
 }
 
@@ -169,7 +214,25 @@ function normalizeCachedGmailThreadMessage(input: {
   };
 }
 
-async function cachedGmailThreadMessages(mailboxId: string, conversationId: string, expectedCount: number | null | undefined) {
+type CachedGmailThread = {
+  links: Array<{
+    id: string;
+    gmailMessageId: string;
+    gmailInternalDate: Date | null;
+    createdAt: Date;
+    body: string | null;
+    contentType: string | null;
+    direction: "INBOUND" | "OUTBOUND";
+  }>;
+  complete: boolean;
+  needsRefresh: boolean;
+};
+
+async function cachedGmailThreadMessages(
+  mailboxId: string,
+  conversationId: string,
+  expectedCount: number | null | undefined,
+): Promise<CachedGmailThread> {
   const links = await prisma.gmailMessageLink.findMany({
     where: {
       mailboxId,
@@ -187,14 +250,41 @@ async function cachedGmailThreadMessages(mailboxId: string, conversationId: stri
       direction: true,
     },
   });
-  // Older cache rows can contain cid: URLs without the MIME parts needed to resolve them.
-  // Force a live Gmail fetch so the parser can rebuild those bodies with data URLs.
-  const hasUnresolvedInlineImages = links.some((link) => hasUnresolvedInlineImageReference(link.body));
-  return links.length > 0
-    && (!expectedCount || links.length >= expectedCount)
-    && !hasUnresolvedInlineImages
-    ? links
-    : null;
+  return { links, ...inspectGmailThreadCache(links, expectedCount) };
+}
+
+async function persistFetchedGmailThreadBodies(input: {
+  mailboxId: string;
+  conversationId: string;
+  gmailThreadId: string;
+  messages: GmailMessageMetadata[];
+}): Promise<void> {
+  const messageIds = input.messages.map((message) => message.gmailMessageId);
+  if (messageIds.length === 0) return;
+
+  const links = await prisma.gmailMessageLink.findMany({
+    where: {
+      mailboxId: input.mailboxId,
+      conversationId: input.conversationId,
+      gmailThreadId: input.gmailThreadId,
+      gmailMessageId: { in: messageIds },
+    },
+    select: { id: true, gmailMessageId: true },
+  });
+  const linkIdByMessageId = new Map(links.map((link) => [link.gmailMessageId, link.id]));
+  const updates = input.messages.flatMap((message) => {
+    const id = linkIdByMessageId.get(message.gmailMessageId);
+    return id
+      ? [prisma.gmailMessageLink.update({
+          where: { id },
+          data: {
+            body: message.body ?? null,
+            contentType: message.contentType ?? null,
+          },
+        })]
+      : [];
+  });
+  if (updates.length > 0) await prisma.$transaction(updates);
 }
 
 async function repairResponseMetricFromGmailThread(input: {
@@ -925,8 +1015,9 @@ async function handleGetConversation(
     latestAdminReplyAt: conversation.responseMetric?.latestAdminReplyAt ?? null,
   });
   if (conversation.rtTicketId == null) {
-    const cachedLinks = await cachedGmailThreadMessages(mailbox.id, conversation.id, conversation.articleCount);
-    if (cachedLinks) {
+    const cachedThread = await cachedGmailThreadMessages(mailbox.id, conversation.id, conversation.articleCount);
+    const cachedLinks = cachedThread.complete ? cachedThread.links : null;
+    if (cachedLinks && !cachedThread.needsRefresh) {
       await repairResponseMetricFromGmailThread({
         tenantId: mailbox.tenantId,
         storeId: mailbox.storeId,
@@ -991,33 +1082,63 @@ async function handleGetConversation(
         threads,
       });
     }
-    let threadResult;
+    let threadResult: GmailThreadFetchResult | null = null;
     try {
-      threadResult = await withTimeout(
-        createGmailAdapter({
-          email: mailbox.email,
-          appPassword: await getDecryptedAppPassword(mailbox.id),
-        }).fetchThreadMessages(conversation.gmailThreadId),
-        GMAIL_DETAIL_TIMEOUT_MS,
-        "Gmail thread fetch timed out",
-      );
-    } catch {
-      return errorJson("Gmail thread fetch timed out", 504);
+      threadResult = await fetchGmailThreadMessages({
+        mailboxId: mailbox.id,
+        email: mailbox.email,
+        appPassword: await getDecryptedAppPassword(mailbox.id),
+        gmailThreadId: conversation.gmailThreadId,
+      });
+    } catch (error) {
+      if (!cachedLinks) return errorJson("Gmail thread fetch timed out", 504);
+      console.warn("[MailboxProxy] Gmail detail fetch failed; serving complete cached thread", {
+        conversationId: conversation.id,
+        gmailThreadId: conversation.gmailThreadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
     const internalNotes = await prisma.mailboxInternalNote.findMany({
       where: { mailboxId: mailbox.id, conversationId: conversation.id },
       orderBy: { createdAt: "asc" },
       include: { actor: { select: { email: true } } },
     });
-    const messageCount = threadResult.messages.length;
-    const latestMessageAt = threadResult.messages.at(-1)?.internalDate;
+    const liveMessages = threadResult?.messages ?? [];
+    if (liveMessages.length > 0) {
+      try {
+        await persistFetchedGmailThreadBodies({
+          mailboxId: mailbox.id,
+          conversationId: conversation.id,
+          gmailThreadId: conversation.gmailThreadId,
+          messages: liveMessages,
+        });
+      } catch (error) {
+        console.warn("[MailboxProxy] Gmail thread cache repair failed", {
+          conversationId: conversation.id,
+          gmailThreadId: conversation.gmailThreadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const displayMessages = liveMessages.length > 0 ? liveMessages : cachedLinks ?? [];
+    const messageCount = displayMessages.length;
+    const latestMessageAt = liveMessages.at(-1)?.internalDate
+      ?? cachedLinks?.at(-1)?.gmailInternalDate
+      ?? cachedLinks?.at(-1)?.createdAt;
     await repairResponseMetricFromGmailThread({
       tenantId: mailbox.tenantId,
       storeId: mailbox.storeId,
       mailboxId: mailbox.id,
       mailboxEmail: mailbox.email,
       conversationId: conversation.id,
-      messages: threadResult.messages,
+      messages: liveMessages.length > 0
+        ? liveMessages
+        : cachedLinks?.map((link) => ({
+            gmailMessageId: link.gmailMessageId,
+            internalDate: link.gmailInternalDate ?? link.createdAt,
+            direction: link.direction as "INBOUND" | "OUTBOUND",
+            sourceLinkId: link.id,
+          })) ?? [],
     });
     const repairedResponseMetric = await prisma.mailboxResponseMetric.findUnique({
       where: { conversationId: conversation.id },
@@ -1032,14 +1153,14 @@ async function handleGetConversation(
       responseMetric: repairedResponseMetric ?? conversation.responseMetric,
     });
     if (
-      messageCount > 0
+      liveMessages.length > 0
       && (
         messageCount !== conversation.articleCount
         || latestMessageAt?.getTime() !== conversation.lastActivityAt?.getTime()
         || !conversation.latestMessagePreview
       )
     ) {
-      const latestMessage = threadResult.messages.at(-1);
+      const latestMessage = liveMessages.at(-1);
       await prisma.mailboxConversation.update({
         where: { id: conversation.id },
         data: {
@@ -1051,12 +1172,18 @@ async function handleGetConversation(
     }
     const id = `gmail:${conversation.id}`;
     const threads = [
-      ...threadResult.messages.map((message) => normalizeGmailThreadMessage({
-        message,
-        conversationId: id,
-        fallbackSubject: conversation.subject,
-        mailboxEmail: mailbox.email,
-      })),
+      ...(liveMessages.length > 0
+        ? liveMessages.map((message) => normalizeGmailThreadMessage({
+            message,
+            conversationId: id,
+            fallbackSubject: conversation.subject,
+            mailboxEmail: mailbox.email,
+          }))
+        : (cachedLinks ?? []).map((link) => normalizeCachedGmailThreadMessage({
+            link,
+            conversationId: id,
+            fallbackSubject: conversation.subject,
+          }))),
       ...internalNotes.map((note) => ({
         id: `note-${note.id}`,
         conversationId: id,
@@ -1104,7 +1231,8 @@ async function handleGetConversation(
   );
   if (ticketQueueId !== mailbox.rtQueueId) return errorJson("Conversation not found", 404);
 
-  const cachedLinks = await cachedGmailThreadMessages(mailbox.id, conversation.id, conversation.articleCount);
+  const cachedThread = await cachedGmailThreadMessages(mailbox.id, conversation.id, conversation.articleCount);
+  const cachedLinks = cachedThread.complete ? cachedThread.links : null;
   const rtDisplayThreads = enrichThreadsForDisplay({
     threads: historyResult.data.items,
     attachments: attachmentResult.ok && attachmentResult.data ? attachmentResult.data : [],
@@ -1112,17 +1240,15 @@ async function handleGetConversation(
     customerEmail: conversation.senderEmail,
     fallbackSubject: ticket.Subject ?? null,
   });
-  let threadResult: { messages: GmailMessageMetadata[] } = { messages: [] };
-  if (!cachedLinks) {
+  let threadResult: GmailThreadFetchResult | null = null;
+  if (!cachedLinks || cachedThread.needsRefresh) {
     try {
-      threadResult = await withTimeout(
-        createGmailAdapter({
-          email: mailbox.email,
-          appPassword: await getDecryptedAppPassword(mailbox.id),
-        }).fetchThreadMessages(conversation.gmailThreadId),
-        GMAIL_DETAIL_TIMEOUT_MS,
-        "Gmail thread fetch timed out",
-      );
+      threadResult = await fetchGmailThreadMessages({
+        mailboxId: mailbox.id,
+        email: mailbox.email,
+        appPassword: await getDecryptedAppPassword(mailbox.id),
+        gmailThreadId: conversation.gmailThreadId,
+      });
     } catch (error) {
       console.warn("[MailboxProxy] Gmail detail fetch timed out; falling back to RT history", {
         conversationId: conversation.id,
@@ -1131,47 +1257,55 @@ async function handleGetConversation(
       });
     }
   }
-  const gmailThreads = cachedLinks
-    ? cachedLinks.map((link) => normalizeCachedGmailThreadMessage({
-        link,
-        conversationId: ticketId,
-        fallbackSubject: ticket.Subject ?? conversation.subject,
-      }))
-    : threadResult.messages.map((message) => normalizeGmailThreadMessage({
+  const liveMessages = threadResult?.messages ?? [];
+  if (liveMessages.length > 0) {
+    try {
+      await persistFetchedGmailThreadBodies({
+        mailboxId: mailbox.id,
+        conversationId: conversation.id,
+        gmailThreadId: conversation.gmailThreadId,
+        messages: liveMessages,
+      });
+    } catch (error) {
+      console.warn("[MailboxProxy] Gmail thread cache repair failed", {
+        conversationId: conversation.id,
+        gmailThreadId: conversation.gmailThreadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const gmailThreads = liveMessages.length > 0
+    ? liveMessages.map((message) => normalizeGmailThreadMessage({
         message,
         conversationId: ticketId,
         fallbackSubject: ticket.Subject ?? conversation.subject,
         mailboxEmail: mailbox.email,
+      }))
+    : (cachedLinks ?? []).map((link) => normalizeCachedGmailThreadMessage({
+        link,
+        conversationId: ticketId,
+        fallbackSubject: ticket.Subject ?? conversation.subject,
       }));
   const displayThreads = gmailThreads.length > 0 ? gmailThreads : rtDisplayThreads;
   const messageCount = gmailThreads.length;
-  const latestMessageAt = cachedLinks
-    ? cachedLinks.at(-1)?.gmailInternalDate ?? cachedLinks.at(-1)?.createdAt
-    : threadResult.messages.at(-1)?.internalDate;
-  if (cachedLinks) {
-    await repairResponseMetricFromGmailThread({
-      tenantId: mailbox.tenantId,
-      storeId: mailbox.storeId,
-      mailboxId: mailbox.id,
-      mailboxEmail: mailbox.email,
-      conversationId: conversation.id,
-      messages: cachedLinks.map((link) => ({
-        gmailMessageId: link.gmailMessageId,
-        internalDate: link.gmailInternalDate ?? link.createdAt,
-        direction: link.direction as "INBOUND" | "OUTBOUND",
-        sourceLinkId: link.id,
-      })),
-    });
-  } else if (threadResult.messages.length > 0) {
-    await repairResponseMetricFromGmailThread({
-      tenantId: mailbox.tenantId,
-      storeId: mailbox.storeId,
-      mailboxId: mailbox.id,
-      mailboxEmail: mailbox.email,
-      conversationId: conversation.id,
-      messages: threadResult.messages,
-    });
-  }
+  const latestMessageAt = liveMessages.at(-1)?.internalDate
+    ?? cachedLinks?.at(-1)?.gmailInternalDate
+    ?? cachedLinks?.at(-1)?.createdAt;
+  await repairResponseMetricFromGmailThread({
+    tenantId: mailbox.tenantId,
+    storeId: mailbox.storeId,
+    mailboxId: mailbox.id,
+    mailboxEmail: mailbox.email,
+    conversationId: conversation.id,
+    messages: liveMessages.length > 0
+      ? liveMessages
+      : cachedLinks?.map((link) => ({
+          gmailMessageId: link.gmailMessageId,
+          internalDate: link.gmailInternalDate ?? link.createdAt,
+          direction: link.direction as "INBOUND" | "OUTBOUND",
+          sourceLinkId: link.id,
+        })) ?? [],
+  });
   if (
     messageCount > 0
     && (
@@ -1180,7 +1314,7 @@ async function handleGetConversation(
       || !conversation.latestMessagePreview
     )
   ) {
-    const latestMessage = threadResult.messages.at(-1);
+    const latestMessage = liveMessages.at(-1);
     await prisma.mailboxConversation.update({
       where: { id: conversation.id },
       data: {

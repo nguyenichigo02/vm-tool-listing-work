@@ -74,6 +74,26 @@ describe("Gmail IMAP adapter", () => {
     vi.useRealTimers();
   });
 
+  it("closes the active connection when a caller fences a Gmail operation", async () => {
+    let releaseSearch: ((uids: number[]) => void) | undefined;
+    const client = mockClient({
+      close: vi.fn().mockResolvedValue(undefined),
+      search: vi.fn(() => new Promise<number[]>((resolve) => {
+        releaseSearch = resolve;
+      })),
+    });
+    const adapter = createGmailAdapter({ email: "support@example.com", appPassword: "secret" }, () => client as never);
+
+    const operation = adapter.fetchThreadMessages("thread-1");
+    await vi.waitFor(() => expect(client.search).toHaveBeenCalled());
+
+    await adapter.closeActiveConnection();
+    expect(client.close).toHaveBeenCalledTimes(1);
+
+    releaseSearch?.([]);
+    await expect(operation).resolves.toEqual({ uidValidity: BigInt(55), messages: [] });
+  });
+
   it("scans Inbox metadata with source for list previews", async () => {
     const client = mockClient();
     const adapter = createGmailAdapter({ email: "support@example.com", appPassword: "secret" }, () => client as never);

@@ -57,9 +57,21 @@ describe("mailbox proxy source", () => {
   it("refreshes cached Gmail threads when an inline CID image is still unresolved", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
 
-    expect(source).toContain("hasUnresolvedInlineImageReference");
-    expect(source).toContain("const hasUnresolvedInlineImages = links.some");
-    expect(source).toContain("&& !hasUnresolvedInlineImages");
+    const cacheSource = readFileSync("src/lib/mailboxes/gmail-thread-cache.ts", "utf8");
+
+    expect(source).toContain("cachedThread.needsRefresh");
+    expect(cacheSource).toContain("hasUnresolvedInlineImageReference");
+    expect(cacheSource).toContain("needsRefresh: complete");
+  });
+
+  it("keeps a complete cache as a degraded fallback when live Gmail refresh times out", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+
+    expect(source).toContain("inspectGmailThreadCache");
+    expect(source).toContain("serving complete cached thread");
+    expect(source).toContain("closeActiveConnection");
+    expect(source).toContain("gmailMessageLink.update");
+    expect(source).toContain("inFlightGmailThreadFetches");
   });
 
   it("does not create response cycles for automated inbound Gmail messages", () => {
@@ -168,7 +180,7 @@ describe("mailbox proxy source", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
     const body = functionBody(source, "handleGetConversation");
 
-    expect(body).toContain("fetchThreadMessages(conversation.gmailThreadId)");
+    expect(body).toContain("fetchGmailThreadMessages({");
     expect(body).toContain("messageCount !== conversation.articleCount");
     expect(body).toContain("articleCount: messageCount");
     expect(source).toContain("function normalizeGmailThreadMessage");
@@ -180,12 +192,11 @@ describe("mailbox proxy source", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
     const body = functionBody(source, "handleGetConversation");
 
-    expect(body).toContain("withTimeout(");
+    expect(body).toContain("fetchGmailThreadMessages({");
     expect(body).toContain("Gmail detail fetch timed out; falling back to RT history");
     expect(body).toContain("cachedGmailThreadMessages(mailbox.id, conversation.id, conversation.articleCount)");
     expect(body).toContain("normalizeCachedGmailThreadMessage");
-    expect(body).toContain("fetchThreadMessages(conversation.gmailThreadId)");
-    expect(body).toContain(": threadResult.messages.map");
+    expect(body).toContain("const liveMessages = threadResult?.messages ?? []");
     expect(body).toContain("const displayThreads = gmailThreads.length > 0 ? gmailThreads : rtDisplayThreads");
     expect(body).toContain("articleCount: messageCount > 0 ? messageCount : conversation.articleCount");
   });
