@@ -25,6 +25,13 @@ describe("mailbox UI source", () => {
     expect(source).not.toContain('title="More options"');
   });
 
+  it("renders persisted thread attachments as clickable file links", () => {
+    expect(source).toContain("url?: string;");
+    expect(source).toContain("attachment.url");
+    expect(source).toContain('target="_blank"');
+    expect(source).toContain("attachmentLink");
+  });
+
   it("renders selected conversations in a Gmail-style reader layout", () => {
     expect(source).toContain("const readingConversation = Boolean(selectedConv)");
     expect(source).toContain("const inboxGridStyle = readingConversation");

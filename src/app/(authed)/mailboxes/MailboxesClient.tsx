@@ -143,6 +143,7 @@ interface ComposerAttachment {
   filename: string;
   contentType: string;
   byteSize: number;
+  url?: string;
 }
 
 type ReplyJobStatus = OptimisticReplyStatus;
@@ -161,6 +162,7 @@ interface EmailAttachment {
   id: number | string;
   filename: string;
   size?: string;
+  url?: string;
   preferences?: Record<string, string>;
 }
 
@@ -1447,6 +1449,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         id: attachment.id,
         filename: attachment.filename,
         size: String(attachment.byteSize),
+        url: attachment.url,
       })),
       createdAt: new Date().toISOString(),
       optimistic: true,
@@ -3830,7 +3833,17 @@ function ThreadCard({
         ) : null}
         {expanded && realAttachments.length > 0 ? (
           <div style={attachmentList}>
-            {realAttachments.map((attachment) => (
+            {realAttachments.map((attachment) => attachment.url ? (
+              <a
+                key={attachment.id}
+                href={attachment.url}
+                target="_blank"
+                rel="noreferrer"
+                style={attachmentLink}
+              >
+                <Paperclip size={13} /> {attachment.filename}
+              </a>
+            ) : (
               <span key={attachment.id} style={attachmentChip}>
                 <Paperclip size={13} /> {attachment.filename}
               </span>
@@ -5849,6 +5862,13 @@ const attachmentChip: React.CSSProperties = {
   background: "#f8fafc",
   fontSize: 12,
   fontWeight: 800,
+};
+
+const attachmentLink: React.CSSProperties = {
+  ...attachmentChip,
+  color: "#2458d3",
+  textDecoration: "none",
+  cursor: "pointer",
 };
 
 const composerTabs: React.CSSProperties = {

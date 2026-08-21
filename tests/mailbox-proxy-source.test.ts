@@ -213,4 +213,16 @@ describe("mailbox proxy source", () => {
     expect(body).toContain("const displayThreads = gmailThreads.length > 0 ? gmailThreads : rtDisplayThreads");
     expect(body).toContain("articleCount: messageCount > 0 ? messageCount : conversation.articleCount");
   });
+
+  it("maps sent composer attachments back onto the Gmail message that delivered them", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const body = functionBody(source, "handleGetConversation");
+
+    expect(source).toContain("groupComposerAttachmentsByMessageId");
+    expect(source).toContain("getStorage().getPublicUrl");
+    expect(body).toContain("mailboxComposerAttachment.findMany");
+    expect(body).toContain('state: "SENT"');
+    expect(body).toContain("attachmentsByGmailMessageId");
+    expect(source).toContain("attachmentsByGmailMessageId.get");
+  });
 });

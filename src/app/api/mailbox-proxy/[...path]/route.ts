@@ -10,6 +10,10 @@ import { normalizeMailboxConversationListRow } from "@/lib/mailboxes/conversatio
 import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";
 import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply-state";
 import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
+import {
+  groupComposerAttachmentsByMessageId,
+  type GmailThreadAttachment,
+} from "@/lib/mailboxes/gmail-thread-attachments";
 import { inspectGmailThreadCache } from "@/lib/mailboxes/gmail-thread-cache";
 import {
   fetchGmailThreadMessages,
@@ -109,6 +113,7 @@ function normalizeGmailThreadMessage(input: {
   conversationId: string | number;
   fallbackSubject?: string | null;
   mailboxEmail: string;
+  attachmentsByGmailMessageId: ReadonlyMap<string, GmailThreadAttachment[]>;
 }) {
   const mailboxEmail = input.mailboxEmail.toLowerCase();
   const fromEmail = input.message.fromEmail?.toLowerCase();
@@ -126,7 +131,7 @@ function normalizeGmailThreadMessage(input: {
     internal: false,
     hidden: false,
     displayType: fromEmail === mailboxEmail ? "app_reply" as const : "email" as const,
-    attachments: [],
+    attachments: input.attachmentsByGmailMessageId.get(input.message.gmailMessageId) ?? [],
     createdAt: input.message.internalDate.toISOString(),
   };
 }
@@ -142,6 +147,7 @@ function normalizeCachedGmailThreadMessage(input: {
   };
   conversationId: string | number;
   fallbackSubject?: string | null;
+  attachmentsByGmailMessageId: ReadonlyMap<string, GmailThreadAttachment[]>;
 }) {
   return {
     id: `gmail-${input.link.gmailMessageId}`,
@@ -157,7 +163,7 @@ function normalizeCachedGmailThreadMessage(input: {
     internal: false,
     hidden: false,
     displayType: input.link.direction === "OUTBOUND" ? "app_reply" as const : "email" as const,
-    attachments: [],
+    attachments: input.attachmentsByGmailMessageId.get(input.link.gmailMessageId) ?? [],
     createdAt: (input.link.gmailInternalDate ?? input.link.createdAt).toISOString(),
   };
 }
@@ -937,6 +943,25 @@ async function handleGetConversation(
     },
   });
   if (!conversation) return errorJson("Conversation not found", 404);
+  const sentComposerAttachments = await prisma.mailboxComposerAttachment.findMany({
+    where: {
+      mailboxId: mailbox.id,
+      conversationId: conversation.id,
+      state: "SENT",
+      gmailMessageId: { not: null },
+    },
+    select: {
+      id: true,
+      gmailMessageId: true,
+      filename: true,
+      byteSize: true,
+      storagePath: true,
+    },
+  });
+  const attachmentsByGmailMessageId = groupComposerAttachmentsByMessageId(
+    sentComposerAttachments,
+    (storagePath) => getStorage().getPublicUrl(storagePath),
+  );
   const replyState = deriveConversationReplyState({
     lastCustomerMessageAt: conversation.lastCustomerMessageAt,
     latestAdminReplyAt: conversation.responseMetric?.latestAdminReplyAt ?? null,
@@ -990,6 +1015,7 @@ async function handleGetConversation(
           link,
           conversationId: id,
           fallbackSubject: conversation.subject,
+          attachmentsByGmailMessageId,
         })),
         ...internalNotes.map((note) => ({
           id: `note-${note.id}`,
@@ -1102,6 +1128,7 @@ async function handleGetConversation(
         conversationId: id,
         fallbackSubject: conversation.subject,
         mailboxEmail: mailbox.email,
+        attachmentsByGmailMessageId,
       })),
       ...internalNotes.map((note) => ({
         id: `note-${note.id}`,
@@ -1206,11 +1233,13 @@ async function handleGetConversation(
         conversationId: ticketId,
         fallbackSubject: ticket.Subject ?? conversation.subject,
         mailboxEmail: mailbox.email,
+        attachmentsByGmailMessageId,
       }))
     : (cachedLinks ?? []).map((link) => normalizeCachedGmailThreadMessage({
         link,
         conversationId: ticketId,
         fallbackSubject: ticket.Subject ?? conversation.subject,
+        attachmentsByGmailMessageId,
       }));
   const displayThreads = gmailThreads.length > 0 ? gmailThreads : rtDisplayThreads;
   const messageCount = gmailThreads.length;
@@ -1438,6 +1467,7 @@ async function handleUploadComposerAttachment(
       filename: saved.filename,
       contentType: saved.contentType,
       byteSize: saved.byteSize,
+      url: getStorage().getPublicUrl(saved.storagePath),
     },
   }, 201);
 }
