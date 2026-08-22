@@ -1,4 +1,8 @@
-import type { EffectiveColorGroup } from "@/lib/designs/color-classifier";
+import {
+  classifyColorHex,
+  normalizeColorNameKey,
+  type EffectiveColorGroup,
+} from "@/lib/designs/color-classifier";
 
 type PrintifyVariantLike = {
   id: number;
@@ -6,14 +10,25 @@ type PrintifyVariantLike = {
   options?: Record<string, string | undefined> | null;
 };
 
+type CachedPrintifyVariantLike = {
+  id: number;
+  colorName: string;
+  colorHex: string | null;
+};
+
 type StoreColorLike = {
   id: string;
   name: string;
+  hex?: string | null;
   printifyColorId?: string | null;
 };
 
 function normalizeColorKey(value: string): string {
-  return value.trim().toLowerCase();
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function variantColorKeys(variant: PrintifyVariantLike): string[] {
@@ -26,16 +41,31 @@ function variantColorKeys(variant: PrintifyVariantLike): string[] {
     .filter(Boolean);
 }
 
+function buildStoreColorLookup(storeColors: StoreColorLike[]): Map<string, StoreColorLike> {
+  const colorByKey = new Map<string, StoreColorLike>();
+  for (const color of storeColors) {
+    colorByKey.set(normalizeColorKey(color.name), color);
+    if (color.printifyColorId) colorByKey.set(normalizeColorKey(color.printifyColorId), color);
+  }
+  return colorByKey;
+}
+
+function buildNormalizedOverrideLookup(
+  overrides: Map<string, EffectiveColorGroup>,
+): Map<string, EffectiveColorGroup> {
+  const normalizedOverrides = new Map<string, EffectiveColorGroup>();
+  for (const [name, group] of overrides) {
+    normalizedOverrides.set(normalizeColorNameKey(name), group);
+  }
+  return normalizedOverrides;
+}
+
 export function resolveVariantGroupsByColor(input: {
   variants: PrintifyVariantLike[];
   storeColors: StoreColorLike[];
   effectiveColorGroups: Map<string, EffectiveColorGroup>;
 }): { lightVariantIds: number[]; darkVariantIds: number[] } {
-  const colorByKey = new Map<string, StoreColorLike>();
-  for (const color of input.storeColors) {
-    colorByKey.set(normalizeColorKey(color.name), color);
-    if (color.printifyColorId) colorByKey.set(normalizeColorKey(color.printifyColorId), color);
-  }
+  const colorByKey = buildStoreColorLookup(input.storeColors);
 
   const lightVariantIds: number[] = [];
   const darkVariantIds: number[] = [];
@@ -51,6 +81,49 @@ export function resolveVariantGroupsByColor(input: {
   }
 
   return { lightVariantIds, darkVariantIds };
+}
+
+export function buildPairedPrintifyImageGroups(input: {
+  lightImageId: string;
+  darkImageId: string;
+  variants: CachedPrintifyVariantLike[];
+  storeColors: StoreColorLike[];
+  globalColorGroupOverrides: Map<string, EffectiveColorGroup>;
+}): Array<{ imageId: string; variantIds: number[] }> {
+  const colorByKey = buildStoreColorLookup(input.storeColors);
+  const overrideByName = buildNormalizedOverrideLookup(input.globalColorGroupOverrides);
+  const lightVariantIds: number[] = [];
+  const darkVariantIds: number[] = [];
+
+  for (const variant of input.variants) {
+    const matchedColor = colorByKey.get(normalizeColorKey(variant.colorName));
+    const override =
+      overrideByName.get(normalizeColorNameKey(matchedColor?.name ?? "")) ??
+      overrideByName.get(normalizeColorNameKey(variant.colorName));
+    const effectiveHex = matchedColor?.hex ?? variant.colorHex ?? null;
+
+    let group: EffectiveColorGroup;
+    if (override) {
+      group = override;
+    } else if (effectiveHex) {
+      group = classifyColorHex(effectiveHex);
+    } else {
+      throw new Error(`Cannot classify Printify variant ${variant.id} (${variant.colorName}) without a color hex`);
+    }
+
+    if (group === "light") {
+      lightVariantIds.push(variant.id);
+    } else {
+      darkVariantIds.push(variant.id);
+    }
+  }
+
+  assertNonEmptyVariantGroups({ lightVariantIds, darkVariantIds });
+
+  return [
+    { imageId: input.lightImageId, variantIds: lightVariantIds },
+    { imageId: input.darkImageId, variantIds: darkVariantIds },
+  ];
 }
 
 export function assertNonEmptyVariantGroups(groups: {

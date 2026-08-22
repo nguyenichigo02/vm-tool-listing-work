@@ -319,9 +319,9 @@ function mmToPrintifyCoords(
   const centerYMm = placement.yMm + placement.heightMm / 2;
 
   return {
-    x: Math.round((centerXMm / printArea.widthMm) * 1000) / 1000,
-    y: Math.round((centerYMm / printArea.heightMm) * 1000) / 1000,
-    scale: Math.round((placement.widthMm / printArea.widthMm) * 1000) / 1000,
+    x: Math.round((centerXMm / printArea.widthMm) * 10000) / 10000,
+    y: Math.round((centerYMm / printArea.heightMm) * 10000) / 10000,
+    scale: Math.round((placement.widthMm / printArea.widthMm) * 10000) / 10000,
     angle: placement.rotationDeg,
   };
 }

@@ -109,6 +109,58 @@ describe("Printify Shopify-channel publish branch", () => {
     assert.match(source, /PRINTIFY_SHOPIFY_CHANNEL/);
     assert.match(source, /runPrintifyShopifyChannelPublish/);
   });
+
+  it("uses the garment-specific Printify placement profile instead of full-width art", () => {
+    assert.doesNotMatch(source, /buildFullWidthPlacementData/);
+    assert.match(source, /buildPrintifyPlacementData/);
+  });
+
+  it("uses the profile for both direct Printify payload paths", () => {
+    const stageStart = source.indexOf("export async function runPrintifyStage");
+    const stageEnd = source.indexOf(
+      "async function resolvePrintifyProductPublishInput",
+      stageStart,
+    );
+    const stageSource = source.slice(stageStart, stageEnd);
+
+    assert.match(stageSource, /const printifyPlacementData = targetDesign/);
+    assert.match(stageSource, /placementData:\s*printifyPlacementData/);
+    assert.match(stageSource, /placementMm:\s*resolvePlacement\(printifyPlacementData, "front"\)/);
+  });
+
+  it("routes direct Printify pair image grouping through the shared paired builder", () => {
+    const stageStart = source.indexOf("export async function runPrintifyStage");
+    const stageEnd = source.indexOf(
+      "async function resolvePrintifyProductPublishInput",
+      stageStart,
+    );
+    const stageSource = source.slice(stageStart, stageEnd);
+
+    assert.match(source, /buildPairedPrintifyImageGroups/);
+    assert.match(stageSource, /imageGroups = buildPairedPrintifyImageGroups\(/);
+    assert.match(stageSource, /storeColors:\s*effectiveStoreColors/);
+    assert.doesNotMatch(stageSource, /resolveColorGroups/);
+    assert.doesNotMatch(stageSource, /classifyColorHex/);
+    assert.doesNotMatch(stageSource, /for \(const cv of cachedVariants\)/);
+  });
+
+  it("derives direct pair grouping colors from draft.store before retry-store fallback", () => {
+    const stageStart = source.indexOf("export async function runPrintifyStage");
+    const stageEnd = source.indexOf(
+      "async function resolvePrintifyProductPublishInput",
+      stageStart,
+    );
+    const stageSource = source.slice(stageStart, stageEnd);
+
+    assert.match(
+      stageSource,
+      /const storeColorsForGrouping = \(\(\(draft\.store as any\)\?\.colors \?\?\s*store\.colors \?\?\s*\[\]\) as StoreColorForGrouping\[\]\);/,
+    );
+    assert.match(
+      stageSource,
+      /const effectiveStoreColors = applyEffectivePrintifyColorHexes\(\s*storeColorsForGrouping,\s*cachedVariants,\s*\)/,
+    );
+  });
 });
 
 describe("runPrintifyShopifyChannelPublish invariants", () => {
@@ -346,13 +398,29 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
       source.indexOf("async function publishExistingPrintifyDraftProduct", resolverIndex),
     );
     assert.match(resolverSource, /applyEffectivePrintifyColorHexes/);
-    const pairLoopIndex = source.indexOf("for (const variant of cachedVariants)", resolverIndex);
-    assert.ok(pairLoopIndex > -1, "pair variant loop should exist");
-    const pairLoopSource = source.slice(
-      pairLoopIndex,
-      source.indexOf("imageGroups = [", pairLoopIndex),
+    assert.match(resolverSource, /imageGroups = buildPairedPrintifyImageGroups\(/);
+    assert.match(resolverSource, /storeColors:\s*effectiveStoreColors/);
+    assert.doesNotMatch(resolverSource, /resolveColorGroups/);
+    assert.doesNotMatch(resolverSource, /classifyColorHex/);
+    assert.doesNotMatch(resolverSource, /for \(const variant of cachedVariants\)/);
+    assert.doesNotMatch(resolverSource, /enabledSet\.has\(variant\.variantId\).*continue/s);
+  });
+
+  it("derives Shopify-channel pair grouping colors from the loaded draft store relation", () => {
+    const resolverIndex = source.indexOf("async function resolvePrintifyProductPublishInput");
+    const resolverSource = source.slice(
+      resolverIndex,
+      source.indexOf("async function publishExistingPrintifyDraftProduct", resolverIndex),
     );
-    assert.doesNotMatch(pairLoopSource, /enabledSet\.has\(variant\.variantId\).*continue/s);
+
+    assert.match(
+      resolverSource,
+      /const storeColors = .*input\.draft\.store as any\)\?\.colors \?\? \[\].*StoreColorForGrouping\[\];/,
+    );
+    assert.match(
+      resolverSource,
+      /const effectiveStoreColors = applyEffectivePrintifyColorHexes\(storeColors, cachedVariants\);/,
+    );
   });
 
   it("checks the exact variant limit before recording the first external write", () => {
@@ -412,32 +480,33 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
     }
   });
 
-  it("uses explicit full-width Printify placement for Shopify-channel products", () => {
+  it("uses garment-specific Printify placement for Shopify-channel products", () => {
     const resolverIndex = source.indexOf("async function resolvePrintifyProductPublishInput");
-    const fullWidthIndex = source.indexOf("buildFullWidthPlacementData", resolverIndex);
+    const profileIndex = source.indexOf("buildPrintifyPlacementData", resolverIndex);
     const customPlacementIndex = source.indexOf(
       "await resolveCustomMockupPlacementData(",
       resolverIndex,
     );
     assert.ok(
-      fullWidthIndex > resolverIndex,
-      "Shopify-channel publish input should use full-width placement",
+      profileIndex > resolverIndex,
+      "Shopify-channel publish input should use garment-specific placement",
     );
     assert.equal(
       customPlacementIndex,
       -1,
       "Shopify-channel publish input should not derive placement from custom mockup region",
     );
-    assert.match(source, /presetKey:\s*"full-width"/);
+    assert.doesNotMatch(source, /buildFullWidthPlacementData/);
+    assert.match(source, /buildFallbackPrintifyPlacementData/);
   });
 
-  it("keeps Shopify-channel full-width placement from saved custom placement data", () => {
+  it("keeps Shopify-channel Printify placement independent from saved mockup placement data", () => {
     const resolverIndex = source.indexOf("async function resolvePrintifyProductPublishInput");
     const resolverSource = source.slice(
       resolverIndex,
       source.indexOf("async function publishExistingPrintifyDraftProduct", resolverIndex),
     );
-    assert.match(resolverSource, /const placementData = buildFullWidthPlacementData\(/);
+    assert.match(resolverSource, /const placementData =\s*\n?\s*buildPrintifyPlacementData\(/);
     assert.doesNotMatch(resolverSource, /resolveEffectivePlacementData/);
     assert.doesNotMatch(resolverSource, /resolveCustomMockupPlacementData/);
   });

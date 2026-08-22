@@ -42,6 +42,18 @@ describe("Reply rich-text editor source contract", () => {
     expect(source).toContain('updateAttributes("paragraph", { marginLeft: null })');
     expect(source).toContain('name: "Red"');
     expect(source).not.toContain("window.prompt");
-    expect(source).toContain("Apply link");
+    expect(source).toContain("type=\"submit\"");
+    expect(source).toContain("Apply");
+  });
+
+  it("supports custom display text for links", () => {
+    expect(source).toContain("useId");
+    expect(source).toContain("reply-link-text-");
+    expect(source).toContain('placeholder="Text"');
+    expect(source).toContain("reply-link-url-");
+    expect(source).toContain('placeholder="Type or paste a link"');
+    expect(source).toContain("createReplyLinkInsertContent");
+    expect(source).toContain("setTextSelection");
+    expect(source).toContain("insertContent");
   });
 });

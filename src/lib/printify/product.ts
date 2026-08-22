@@ -496,9 +496,9 @@ function mmToPrintifyCoords(
   const centerYMm = placement.yMm + placement.heightMm / 2;
 
   return {
-    x: round3(centerXMm / printArea.widthMm),
-    y: round3(centerYMm / printArea.heightMm),
-    scale: round3(placement.widthMm / printArea.widthMm),
+    x: round4(centerXMm / printArea.widthMm),
+    y: round4(centerYMm / printArea.heightMm),
+    scale: round4(placement.widthMm / printArea.widthMm),
     angle: placement.rotationDeg,
   };
 }
@@ -536,6 +536,6 @@ function toCameraLabel(mockupType: string): string | null {
   );
 }
 
-function round3(value: number): number {
-  return Math.round(value * 1000) / 1000;
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
 }
