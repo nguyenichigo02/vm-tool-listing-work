@@ -12,9 +12,15 @@ import { validatePlacementSet } from "@/lib/placement/validate";
 import type { PrintifyVariantLimitResult } from "@/lib/printify/variant-limit";
 import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
 
+type VariantLimitChecklistInput = PrintifyVariantLimitResult & {
+  commercialCacheFresh?: boolean;
+  commercialCacheComplete?: boolean;
+  catalogFreshness?: "fresh" | "stale" | "emergency-stale";
+};
+
 export async function buildChecklist(
   draft: any,
-  input: { variantLimit: PrintifyVariantLimitResult | null } = { variantLimit: null },
+  input: { variantLimit: VariantLimitChecklistInput | null } = { variantLimit: null },
 ) {
   const selectedColorIds = new Set((draft.enabledColorIds ?? []) as string[]);
   const template = draft.template || draft.store?.templates?.find((t: any) => t.isDefault) || null;
@@ -188,6 +194,9 @@ export async function buildChecklist(
   const mockupsNotStale = !draft.mockupsStale;
   const variantLimitCheckAvailable = input.variantLimit !== null;
   const variantLimitValid = input.variantLimit ? !input.variantLimit.exceeded : false;
+  const variantLimitCacheFresh =
+    (input.variantLimit?.commercialCacheFresh ?? true) &&
+    (input.variantLimit?.catalogFreshness ?? "fresh") === "fresh";
   const readyToPublish =
     mockupsMatchColors &&
     contentComplete &&
@@ -208,6 +217,7 @@ export async function buildChecklist(
     variantExcessCount: input.variantLimit?.excessCount ?? 0,
     variantLimitValid,
     variantLimitCheckAvailable,
+    variantLimitCacheFresh,
     readyToPublish,
   };
 }

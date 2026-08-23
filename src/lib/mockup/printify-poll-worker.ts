@@ -13,6 +13,7 @@ import { redisConnection } from "@/lib/queue/queue";
 import { buildVariantColorLookup, normalizeColorKey } from "../printify/catalog-variant-lookup";
 
 export { startPrintifyCatalogRefreshWorker } from "../printify/catalog-refresh-worker";
+export { startPrintifyCommercialRefreshWorker } from "../printify/commercial-refresh-worker";
 
 const concurrency = parseInt(process.env.PRINTIFY_MOCKUP_WORKER_CONCURRENCY || "2", 10);
 const PRINTIFY_MOCKUP_QUEUE_NAME = "printify-mockup-poll-queue";

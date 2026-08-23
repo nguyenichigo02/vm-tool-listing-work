@@ -2457,13 +2457,20 @@ async function resolvePrintifyProductPublishInput(input: {
     throw new Error("Printify template is not configured for this store");
   }
 
-  const selectionVariants = await readVariantCatalogForSelection({
-    printifyShopId: input.printifyShopId,
-    tenantId: input.tenantId,
-    blueprintId: template.printifyBlueprintId,
-    printProviderId: template.printifyPrintProviderId,
-    preferredAccountId: input.preferredAccountId,
-  });
+  const selectionVariants = await readVariantCatalogForSelection(
+    {
+      printifyShopId: input.printifyShopId,
+      tenantId: input.tenantId,
+      blueprintId: template.printifyBlueprintId,
+      printProviderId: template.printifyPrintProviderId,
+      preferredAccountId: input.preferredAccountId,
+    },
+    undefined,
+    {
+      allowStaleCommercialRows: true,
+      assumeAvailableWhenCommercialCacheStale: true,
+    },
+  );
 
   const enabledColorIdSet = new Set(input.draft.enabledColorIds ?? []);
   const storeColors = ((input.draft.store as any)?.colors ?? []) as StoreColorForGrouping[];

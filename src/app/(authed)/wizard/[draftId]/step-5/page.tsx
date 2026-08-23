@@ -59,6 +59,7 @@ interface Checklist {
   variantExcessCount: number;
   variantLimitValid: boolean;
   variantLimitCheckAvailable: boolean;
+  variantLimitCacheFresh?: boolean;
   readyToPublish: boolean;
 }
 
@@ -1212,7 +1213,7 @@ export default function Step5ReviewPage() {
                       localChecklist.variantLimitValid
                         ? ""
                         : ` — vượt quá ${localChecklist.variantExcessCount}`
-                    }`
+                    }${localChecklist.variantLimitCacheFresh === false ? " (đang cập nhật availability)" : ""}`
                   : "Chưa kiểm tra được số lượng biến thể Printify"
               }
               linkLabel="Quay lại chọn màu/size"

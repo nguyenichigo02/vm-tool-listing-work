@@ -20,10 +20,7 @@ import type { PrintifyClient, PrintifyProductOption, PrintifyProductResponse } f
 import { acquireCommercialRefreshLease } from "./catalog-coordination";
 import { recordCatalogEvent } from "./catalog-observability";
 import { getCatalogVariants } from "./catalog-service";
-import {
-  CatalogUnavailableError,
-  type CatalogReadResult,
-} from "./catalog-types";
+import { CatalogUnavailableError, type CatalogReadResult } from "./catalog-types";
 
 // Map Printify API position strings → Prisma PlacementPosition enum values.
 // Printify uses "neck", "left_sleeve", "right_sleeve" but our Prisma enum
@@ -89,6 +86,26 @@ export interface VariantCatalogDependencies {
   acquireCommercialLease: typeof acquireCommercialRefreshLease;
 }
 
+export interface VariantCatalogSelectionReadOptions {
+  /**
+   * Allow a caller that is only calculating a preflight result to use the
+   * last commercial snapshot while a refresh runs in the background.
+   */
+  allowStaleCommercialRows?: boolean;
+  /**
+   * Treat stale or incomplete commercial data as available for an upper-bound
+   * selection count. Publishing still revalidates with refreshed data.
+   */
+  assumeAvailableWhenCommercialCacheStale?: boolean;
+}
+
+export interface VariantCatalogSelectionReadResult {
+  variants: CachedVariant[];
+  commercialCacheFresh: boolean;
+  commercialCacheComplete: boolean;
+  catalogFreshness: CatalogReadResult["freshness"];
+}
+
 const defaultDependencies: VariantCatalogDependencies = {
   readCatalog: getCatalogVariants,
   readCommercialRows: async ({ printifyShopId, blueprintId, printProviderId }) =>
@@ -139,7 +156,23 @@ export async function readVariantCatalogForSelection(
     preferredAccountId: string | null;
   },
   dependencies: VariantCatalogDependencies = defaultDependencies,
+  options: VariantCatalogSelectionReadOptions = {},
 ): Promise<CachedVariant[]> {
+  const result = await readVariantCatalogForSelectionWithStatus(input, dependencies, options);
+  return result.variants;
+}
+
+export async function readVariantCatalogForSelectionWithStatus(
+  input: {
+    printifyShopId: string;
+    tenantId: string;
+    blueprintId: number;
+    printProviderId: number;
+    preferredAccountId: string | null;
+  },
+  dependencies: VariantCatalogDependencies = defaultDependencies,
+  options: VariantCatalogSelectionReadOptions = {},
+): Promise<VariantCatalogSelectionReadResult> {
   const [catalog, commercialRows] = await Promise.all([
     dependencies.readCatalog(catalogInput(input)),
     dependencies.readCommercialRows({
@@ -149,11 +182,26 @@ export async function readVariantCatalogForSelection(
     }),
   ]);
   const commercialIds = new Set(commercialRows.map((row) => row.variantId));
-  const availabilityIsComplete = catalog.variants.every((variant) => commercialIds.has(variant.id));
-  if (!isWithinFreshWindow(commercialRows) || !availabilityIsComplete) {
+  const commercialCacheComplete = catalog.variants.every((variant) =>
+    commercialIds.has(variant.id),
+  );
+  const commercialCacheFresh = isWithinFreshWindow(commercialRows);
+  if ((!commercialCacheFresh || !commercialCacheComplete) && !options.allowStaleCommercialRows) {
     throw new Error("Fresh Printify variant availability is unavailable");
   }
-  return mergeCatalogAndCommercialRows(catalog.variants, commercialRows);
+
+  const rowsForMerge =
+    options.assumeAvailableWhenCommercialCacheStale &&
+    (!commercialCacheFresh || !commercialCacheComplete)
+      ? commercialRows.map((row) => ({ ...row, isAvailable: true }))
+      : commercialRows;
+
+  return {
+    variants: mergeCatalogAndCommercialRows(catalog.variants, rowsForMerge),
+    commercialCacheFresh,
+    commercialCacheComplete,
+    catalogFreshness: catalog.freshness,
+  };
 }
 
 /**

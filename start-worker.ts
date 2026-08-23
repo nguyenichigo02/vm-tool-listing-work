@@ -7,6 +7,7 @@ type ClosableWorker = Pick<Worker, "close" | "on">;
 let mockupWorker: ClosableWorker | null = null;
 let printifyMockupPollWorker: ClosableWorker | null = null;
 let printifyCatalogRefreshWorker: ClosableWorker | null = null;
+let printifyCommercialRefreshWorker: ClosableWorker | null = null;
 let tripleWhaleSyncWorker: ClosableWorker | null = null;
 let inkhubOrderSyncWorker: ClosableWorker | null = null;
 let mailboxSyncWorker: ClosableWorker | null = null;
@@ -44,7 +45,11 @@ async function startWorkers() {
 
   const [
     { startMockupCompositeWorker },
-    { startPrintifyMockupPollWorker, startPrintifyCatalogRefreshWorker },
+    {
+      startPrintifyMockupPollWorker,
+      startPrintifyCatalogRefreshWorker,
+      startPrintifyCommercialRefreshWorker,
+    },
     { startTripleWhaleSyncWorker },
     { startInkhubOrderSyncWorker },
     {
@@ -70,6 +75,7 @@ async function startWorkers() {
   mockupWorker = startMockupCompositeWorker();
   printifyMockupPollWorker = startPrintifyMockupPollWorker();
   printifyCatalogRefreshWorker = startPrintifyCatalogRefreshWorker();
+  printifyCommercialRefreshWorker = startPrintifyCommercialRefreshWorker();
   tripleWhaleSyncWorker = startTripleWhaleSyncWorker();
   inkhubOrderSyncWorker = startInkhubOrderSyncWorker();
   mailboxSyncWorker = await startMailboxSyncWorker();
@@ -91,6 +97,10 @@ async function startWorkers() {
 
   printifyCatalogRefreshWorker.on("ready", () => {
     console.log("Printify catalog refresh worker is ready and listening to queue.");
+  });
+
+  printifyCommercialRefreshWorker.on("ready", () => {
+    console.log("Printify commercial refresh worker is ready and listening to queue.");
   });
 
   tripleWhaleSyncWorker.on("ready", () => {
@@ -172,6 +182,7 @@ async function shutdown() {
     mockupWorker?.close(),
     printifyMockupPollWorker?.close(),
     printifyCatalogRefreshWorker?.close(),
+    printifyCommercialRefreshWorker?.close(),
     tripleWhaleSyncWorker?.close(),
     inkhubOrderSyncWorker?.close(),
     mailboxSyncWorker?.close(),

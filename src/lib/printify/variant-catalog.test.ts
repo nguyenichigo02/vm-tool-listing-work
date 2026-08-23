@@ -151,6 +151,27 @@ test("selection catalog fails closed when exact availability is missing", async 
   );
 });
 
+test("selection catalog returns stale commercial rows for a non-publishing preflight", async () => {
+  const stale = freshRow("shop-a", 725);
+  stale.fetchedAt = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  const { deps } = dependencies([stale], []);
+
+  const result = await readVariantCatalogForSelection(
+    {
+      printifyShopId: "shop-a",
+      tenantId: "tenant-1",
+      blueprintId: 706,
+      printProviderId: 99,
+      preferredAccountId: "account-1",
+    },
+    deps,
+    { allowStaleCommercialRows: true, assumeAvailableWhenCommercialCacheStale: true },
+  );
+
+  assert.equal(result[0]?.costCents, 725);
+  assert.equal(result[0]?.isAvailable, true);
+});
+
 test("commercial rows are never reused across shops", async () => {
   const createProductCalls: number[] = [];
   const { deps, storedRows } = dependencies([freshRow("shop-a", 500)], createProductCalls);
