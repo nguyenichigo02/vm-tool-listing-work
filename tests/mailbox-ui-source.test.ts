@@ -27,9 +27,22 @@ describe("mailbox UI source", () => {
 
   it("renders persisted thread attachments as clickable file links", () => {
     expect(source).toContain("url?: string;");
+    expect(source).toContain("contentType?: string;");
     expect(source).toContain("attachment.url");
     expect(source).toContain('target="_blank"');
     expect(source).toContain("attachmentLink");
+  });
+
+  it("renders inbound image attachments inline and shows repair progress", () => {
+    expect(source).toContain("function isInlineImageAttachment");
+    expect(source).toContain("inlineImageAttachments");
+    expect(source).toContain("<img");
+    expect(source).toContain('loading="lazy"');
+    expect(source).toContain("inlineAttachmentImage");
+    expect(source).toContain('conversation.attachmentState === "REPAIRING"');
+    expect(source).toContain("ATTACHMENT_REPAIR_POLL_ATTEMPTS");
+    expect(source).toContain("ATTACHMENT_REPAIR_POLL_DELAY_MS");
+    expect(source).toContain("Loading attachments...");
   });
 
   it("renders selected conversations in a Gmail-style reader layout", () => {

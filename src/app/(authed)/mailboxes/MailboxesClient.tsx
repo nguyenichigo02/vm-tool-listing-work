@@ -106,6 +106,7 @@ interface Conversation {
     kind: "REPLIED";
     repliedAt: string;
   } | null;
+  attachmentState?: "READY" | "REPAIRING";
   unread?: boolean;
 }
 
@@ -161,10 +162,20 @@ interface ActiveReplyJob {
 interface EmailAttachment {
   id: number | string;
   filename: string;
+  contentType?: string;
   size?: string;
   url?: string;
   preferences?: Record<string, string>;
 }
+
+type ConversationDetailResponse = {
+  conversation: Conversation;
+  threads: Thread[];
+  attachmentState?: "READY" | "REPAIRING";
+};
+
+const ATTACHMENT_REPAIR_POLL_ATTEMPTS = 6;
+const ATTACHMENT_REPAIR_POLL_DELAY_MS = 1_000;
 
 interface PageInfo {
   size: number;
@@ -432,12 +443,14 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
       setThreads([]);
       setReplyContent(EMPTY_REPLY_CONTENT);
       setComposerAttachments([]);
-      try {
-        const data = await apiFetch<{ conversation: Conversation; threads: Thread[] }>(
-          `/api/mailbox-proxy/conversations/${conv.id}?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        );
-        selectedConversationIdRef.current = data.conversation?.id ?? conv.id;
-        const resolvedConversation = data.conversation ?? conv;
+      const detailUrl = `/api/mailbox-proxy/conversations/${conv.id}?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`;
+      const applyDetail = (data: ConversationDetailResponse) => {
+        if (selectedConversationIdRef.current !== conv.id) return;
+        const resolvedConversation = {
+          ...(data.conversation ?? conv),
+          attachmentState: data.attachmentState ?? data.conversation?.attachmentState,
+        };
+        selectedConversationIdRef.current = resolvedConversation.id ?? conv.id;
         setSelectedConv((current) =>
           current?.id === resolvedConversation.id
             ? {
@@ -449,6 +462,25 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         setConversationLabelIds((resolvedConversation.labels ?? []).map((label) => label.id));
         setThreads(data.threads);
         setOptimisticReplies((current) => removePersistedOptimisticReplies(current, data.threads));
+      };
+      try {
+        const data = await apiFetch<ConversationDetailResponse>(detailUrl);
+        applyDetail(data);
+        if (data.attachmentState === "REPAIRING") {
+          void (async () => {
+            for (let attempt = 0; attempt < ATTACHMENT_REPAIR_POLL_ATTEMPTS; attempt += 1) {
+              await new Promise((resolve) => setTimeout(resolve, ATTACHMENT_REPAIR_POLL_DELAY_MS));
+              if (selectedConversationIdRef.current !== conv.id) return;
+              try {
+                const refreshed = await apiFetch<ConversationDetailResponse>(detailUrl);
+                applyDetail(refreshed);
+                if (refreshed.attachmentState !== "REPAIRING") return;
+              } catch {
+                return;
+              }
+            }
+          })();
+        }
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Khong the mo conversation");
       } finally {
@@ -3289,6 +3321,12 @@ function ConversationDetail({
               ))}
             </div>
           ) : null}
+          {conversation.attachmentState === "REPAIRING" ? (
+            <div style={attachmentRepairNotice} role="status" aria-live="polite">
+              <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+              <span>Loading attachments...</span>
+            </div>
+          ) : null}
         </div>
         <div style={{ ...messageMenuWrap, marginLeft: "auto" }}>
           <button
@@ -3703,6 +3741,8 @@ function ThreadCard({
     const filename = attachment.filename.toLowerCase();
     return filename !== "message.html" && filename !== "message.htm";
   });
+  const inlineImageAttachments = realAttachments.filter(isInlineImageAttachment);
+  const fileAttachments = realAttachments.filter((attachment) => !isInlineImageAttachment(attachment));
   const summary = summarizeEmailBody(thread.body, thread.contentType);
 
   return (
@@ -3831,9 +3871,31 @@ function ThreadCard({
             <EmailBodyRenderer body={thread.body} contentType={thread.contentType} compact />
           </>
         ) : null}
-        {expanded && realAttachments.length > 0 ? (
+        {expanded && inlineImageAttachments.length > 0 ? (
+          <div style={inlineAttachmentGrid}>
+            {inlineImageAttachments.map((attachment) => attachment.url ? (
+              <a
+                key={attachment.id}
+                href={attachment.url}
+                target="_blank"
+                rel="noreferrer"
+                style={inlineAttachmentCard}
+                aria-label={`Open ${attachment.filename}`}
+              >
+                <img
+                  src={attachment.url}
+                  alt={attachment.filename}
+                  loading="lazy"
+                  style={inlineAttachmentImage}
+                />
+                <span style={inlineAttachmentCaption}>{attachment.filename}</span>
+              </a>
+            ) : null)}
+          </div>
+        ) : null}
+        {expanded && fileAttachments.length > 0 ? (
           <div style={attachmentList}>
-            {realAttachments.map((attachment) => attachment.url ? (
+            {fileAttachments.map((attachment) => attachment.url ? (
               <a
                 key={attachment.id}
                 href={attachment.url}
@@ -3853,6 +3915,14 @@ function ThreadCard({
       </article>
     </div>
   );
+}
+
+function isInlineImageAttachment(attachment: EmailAttachment): boolean {
+  const contentType = attachment.contentType?.split(";", 1)[0]?.trim().toLowerCase();
+  return contentType === "image/gif"
+    || contentType === "image/jpeg"
+    || contentType === "image/png"
+    || contentType === "image/webp";
 }
 
 function MessageDetails({ id, thread }: { id: string; thread: Thread }) {
@@ -5851,6 +5921,44 @@ const attachmentList: React.CSSProperties = {
   borderTop: "1px solid #edf0f2",
 };
 
+const inlineAttachmentGrid: React.CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 10,
+  padding: "12px 0 4px",
+};
+
+const inlineAttachmentCard: React.CSSProperties = {
+  display: "grid",
+  gap: 6,
+  width: 180,
+  padding: 6,
+  border: "1px solid #d8dee8",
+  borderRadius: 8,
+  background: "#fff",
+  color: "#344054",
+  textDecoration: "none",
+  overflow: "hidden",
+};
+
+const inlineAttachmentImage: React.CSSProperties = {
+  display: "block",
+  width: "100%",
+  height: 132,
+  objectFit: "cover",
+  borderRadius: 5,
+  background: "#f2f4f7",
+};
+
+const inlineAttachmentCaption: React.CSSProperties = {
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  padding: "0 2px",
+  fontSize: 11,
+  fontWeight: 700,
+};
+
 const attachmentChip: React.CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
@@ -5869,6 +5977,21 @@ const attachmentLink: React.CSSProperties = {
   color: "#2458d3",
   textDecoration: "none",
   cursor: "pointer",
+};
+
+const attachmentRepairNotice: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  width: "fit-content",
+  marginTop: 4,
+  padding: "4px 8px",
+  border: "1px solid #bfdbfe",
+  borderRadius: 999,
+  background: "#eff6ff",
+  color: "#1d4ed8",
+  fontSize: 11,
+  fontWeight: 700,
 };
 
 const composerTabs: React.CSSProperties = {
