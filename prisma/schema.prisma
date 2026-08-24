@@ -1304,8 +1304,9 @@ model Mailbox {
   responseMetrics     MailboxResponseMetric[]
   responseCycles      MailboxResponseCycle[]
   internalNotes       MailboxInternalNote[]
-  composerAttachments MailboxComposerAttachment[]
-  skippedSenders      MailboxSkippedSender[]
+  composerAttachments     MailboxComposerAttachment[]
+  gmailMessageAttachments GmailMessageAttachment[]
+  skippedSenders          MailboxSkippedSender[]
 
   @@unique([tenantId, email])
   @@index([tenantId, storeId, isActive])
@@ -1452,10 +1453,12 @@ model GmailMessageLink {
   gmailInternalDate DateTime?             @map("gmail_internal_date")
   body              String?
   contentType       String?               @map("content_type")
+  attachmentsScannedAt DateTime?          @map("attachments_scanned_at")
   createdAt         DateTime              @default(now()) @map("created_at")
   updatedAt         DateTime              @updatedAt @map("updated_at")
   mailbox           Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
   conversation      MailboxConversation?  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  attachments       GmailMessageAttachment[]
   responseCycleCustomerMessage MailboxResponseCycle? @relation("MailboxResponseCycleCustomerMessage")
   responseCycleAdminReply      MailboxResponseCycle? @relation("MailboxResponseCycleAdminReply")
 
@@ -1466,6 +1469,29 @@ model GmailMessageLink {
   @@index([mailboxId, rfcMessageId])
   @@index([mailboxId, conversationId, gmailInternalDate])
   @@map("gmail_message_links")
+}
+
+model GmailMessageAttachment {
+  id                 String           @id @default(cuid())
+  mailboxId          String           @map("mailbox_id")
+  gmailMessageLinkId String           @map("gmail_message_link_id")
+  partPath           String           @map("part_path")
+  filename           String
+  contentType        String           @map("content_type")
+  byteSize           Int              @map("byte_size")
+  disposition        String?
+  contentId          String?          @map("content_id")
+  storagePath        String?          @map("storage_path")
+  state              String           @default("AVAILABLE")
+  failureCode        String?          @map("failure_code")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+  mailbox            Mailbox          @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  gmailMessageLink   GmailMessageLink @relation(fields: [gmailMessageLinkId], references: [id], onDelete: Cascade)
+
+  @@unique([gmailMessageLinkId, partPath])
+  @@index([mailboxId, state])
+  @@map("gmail_message_attachments")
 }
 
 model ConversationLabel {
