@@ -3,6 +3,15 @@ export interface GmailCredentials {
   appPassword: string;
 }
 
+export interface GmailParsedAttachment {
+  partPath: string;
+  filename: string;
+  contentType: string;
+  disposition: "attachment" | "inline" | null;
+  contentId: string | null;
+  bytes: Buffer;
+}
+
 export interface GmailMessageMetadata {
   uid: bigint;
   uidValidity: bigint;
@@ -20,6 +29,7 @@ export interface GmailMessageMetadata {
   sourceFolder?: "INBOX" | "SENT";
   body?: string;
   contentType?: string;
+  attachments?: GmailParsedAttachment[];
 }
 
 export type ArchiveResult =

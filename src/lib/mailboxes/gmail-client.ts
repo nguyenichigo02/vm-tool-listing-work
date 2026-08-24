@@ -1,6 +1,13 @@
 import { ImapFlow } from "imapflow";
 import type { FetchMessageObject, FetchQueryObject, ImapFlowOptions, ListResponse, SearchObject } from "imapflow";
-import type { ArchiveResult, GmailCredentials, GmailLabelDescriptor, GmailMessageMetadata, GmailScanResult } from "./types";
+import type {
+  ArchiveResult,
+  GmailCredentials,
+  GmailLabelDescriptor,
+  GmailMessageMetadata,
+  GmailParsedAttachment,
+  GmailScanResult,
+} from "./types";
 
 type GmailImapClient = Pick<
   ImapFlow,
@@ -172,12 +179,65 @@ type ParsedMimePart = {
   body: string;
   contentType: string;
   inlineImages: Map<string, { contentType: string; bytes: Buffer }>;
+  attachments: GmailParsedAttachment[];
 };
 
 type ParseMimeOptions = {
   // Metadata scans do not need image bytes; detail fetches opt in for rendering.
   resolveInlineImages?: boolean;
+  extractAttachments?: boolean;
 };
+
+function mimeParameter(value: string | null, name: string): string | null {
+  if (!value) return null;
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const extended = value.match(new RegExp(`(?:^|;)\\s*${escapedName}\\*\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))`, "i"));
+  const regular = value.match(new RegExp(`(?:^|;)\\s*${escapedName}\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))`, "i"));
+  const raw = extended?.[1] ?? extended?.[2] ?? regular?.[1] ?? regular?.[2];
+  if (!raw) return null;
+  const extendedValue = extended ? raw.replace(/^[^']*''/, "") : raw;
+  try {
+    return decodeURIComponent(extendedValue);
+  } catch {
+    return extendedValue;
+  }
+}
+
+function decodeMimeFilename(value: string | null): string | null {
+  if (!value) return null;
+  return value.replace(/=\?([^?]+)\?([bq])\?([^?]+)\?=/gi, (_match, charset: string, encoding: string, encoded: string) => {
+    try {
+      if (encoding.toLowerCase() === "b") {
+        return Buffer.from(encoded, "base64").toString(charset.toLowerCase() === "iso-8859-1" ? "latin1" : "utf8");
+      }
+      const bytes = encoded.replace(/_/g, " ").replace(/=([0-9a-f]{2})/gi, (_hex, pair: string) =>
+        String.fromCharCode(parseInt(pair, 16)),
+      );
+      return Buffer.from(bytes, "latin1").toString(charset.toLowerCase() === "iso-8859-1" ? "latin1" : "utf8");
+    } catch {
+      return encoded;
+    }
+  }).trim() || null;
+}
+
+function contentDispositionFrom(headerText: string): "attachment" | "inline" | null {
+  const value = headerValue(headerText, "content-disposition")?.trim().toLowerCase();
+  if (value?.startsWith("attachment")) return "attachment";
+  if (value?.startsWith("inline")) return "inline";
+  return null;
+}
+
+function filenameFromMimeHeaders(headerText: string): string | null {
+  const disposition = headerValue(headerText, "content-disposition");
+  const contentType = headerValue(headerText, "content-type");
+  return decodeMimeFilename(
+    mimeParameter(disposition, "filename") ?? mimeParameter(contentType, "name"),
+  );
+}
+
+function fallbackAttachmentFilename(partPath: string): string {
+  return `attachment-${partPath || "1"}`;
+}
 
 function normalizeContentId(value: string | null): string | null {
   if (!value) return null;
@@ -209,13 +269,19 @@ function parseMimePart(
   body: string,
   depth = 0,
   options: ParseMimeOptions = {},
+  partPath = "",
 ): ParsedMimePart {
   const contentType = contentTypeFrom(headerText);
   if (!contentType.startsWith("multipart/") || depth > 8) {
     const transferEncoding = contentTransferEncodingFrom(headerText);
     const isImagePart = contentType.startsWith("image/");
     const contentId = normalizeContentId(headerValue(headerText, "content-id"));
-    const shouldDecodeBytes = !isImagePart || (options.resolveInlineImages && Boolean(contentId));
+    const disposition = contentDispositionFrom(headerText);
+    const filename = filenameFromMimeHeaders(headerText);
+    const isAttachment = options.extractAttachments && (disposition === "attachment" || Boolean(filename));
+    const shouldDecodeBytes = !isImagePart
+      || (options.resolveInlineImages && Boolean(contentId))
+      || Boolean(isAttachment);
     const decodedBytes = shouldDecodeBytes
       ? decodeMimeBodyBytes(body, transferEncoding)
       : Buffer.alloc(0);
@@ -223,31 +289,47 @@ function parseMimePart(
     if (options.resolveInlineImages && isImagePart && contentId) {
       inlineImages.set(contentId, { contentType, bytes: decodedBytes });
     }
+    const attachments = isAttachment
+      ? [{
+          partPath: partPath || "1",
+          filename: filename || fallbackAttachmentFilename(partPath),
+          contentType,
+          disposition,
+          contentId,
+          bytes: decodedBytes,
+        }]
+      : [];
     return {
-      body: isImagePart
+      body: isImagePart || isAttachment
         ? ""
         : (transferEncoding === "base64" || transferEncoding === "quoted-printable"
           ? decodedBytes.toString(charsetFrom(headerText))
           : body).trim(),
       contentType,
       inlineImages,
+      attachments,
     };
   }
 
   const boundary = boundaryFrom(headerText);
-  if (!boundary) return { body: body.trim(), contentType: "text/plain", inlineImages: new Map() };
+  if (!boundary) {
+    return { body: body.trim(), contentType: "text/plain", inlineImages: new Map(), attachments: [] };
+  }
 
   const parts = body
     .split(`--${boundary}`)
     .map((part) => part.replace(/^--\s*/, "").trim())
     .filter(Boolean)
-    .map((part) => {
+    .map((part, index) => {
       const parsed = splitMessage(part);
-      return parseMimePart(parsed.headerText, parsed.body, depth + 1, options);
+      const childPath = partPath ? `${partPath}.${index + 1}` : String(index + 1);
+      return parseMimePart(parsed.headerText, parsed.body, depth + 1, options, childPath);
     });
   const inlineImages = new Map<string, { contentType: string; bytes: Buffer }>();
+  const attachments: GmailParsedAttachment[] = [];
   for (const part of parts) {
     for (const [contentId, image] of part.inlineImages) inlineImages.set(contentId, image);
+    attachments.push(...part.attachments);
   }
   const readable = parts.find((part) => part.contentType === "text/html")
     ?? parts.find((part) => part.contentType === "text/plain");
@@ -258,11 +340,16 @@ function parseMimePart(
       : readableBody,
     contentType: readable?.contentType ?? parts[0]?.contentType ?? "text/plain",
     inlineImages,
+    attachments,
   };
 }
 
-function parseBody(source?: Buffer, options?: ParseMimeOptions): { body: string; contentType: string } {
-  if (!source) return { body: "", contentType: "text/plain" };
+function parseBody(source?: Buffer, options?: ParseMimeOptions): {
+  body: string;
+  contentType: string;
+  attachments: GmailParsedAttachment[];
+} {
+  if (!source) return { body: "", contentType: "text/plain", attachments: [] };
   const raw = source.toString("utf8");
   const { headerText, body } = splitMessage(raw);
   return parseMimePart(headerText, body, 0, options);
@@ -272,7 +359,7 @@ function toMetadata(message: FetchMessageObject, uidValidity: bigint): GmailMess
   if (!message.emailId || !message.threadId) throw new Error("gmail_metadata_incomplete");
   const sender = message.envelope?.from?.[0];
   const recipient = message.envelope?.to?.[0];
-  const parsed = message.source ? parseBody(message.source) : null;
+  const parsed = message.source ? parseBody(message.source, { extractAttachments: true }) : null;
   return {
     uid: BigInt(message.uid),
     uidValidity,
@@ -287,7 +374,7 @@ function toMetadata(message: FetchMessageObject, uidValidity: bigint): GmailMess
     toName: recipient?.name || undefined,
     flags: [...(message.flags ?? [])],
     labels: [...(message.labels ?? [])],
-    ...(parsed ? { body: parsed.body, contentType: parsed.contentType } : {}),
+    ...(parsed ? { body: parsed.body, contentType: parsed.contentType, attachments: parsed.attachments } : {}),
   };
 }
 
@@ -836,7 +923,7 @@ export function createGmailAdapter(
           if (message.threadId !== gmailThreadId) throw new Error("gmail_thread_mismatch");
           const sender = message.envelope?.from?.[0];
           const recipient = message.envelope?.to?.[0];
-          const parsed = parseBody(message.source, { resolveInlineImages: true });
+          const parsed = parseBody(message.source, { resolveInlineImages: true, extractAttachments: true });
           return {
             uid: BigInt(message.uid),
             uidValidity,
@@ -853,6 +940,7 @@ export function createGmailAdapter(
             labels: [...(message.labels ?? [])],
             body: parsed.body,
             contentType: parsed.contentType,
+            attachments: parsed.attachments,
           };
         });
         return { uidValidity, messages: messages.sort((a, b) => Number(a.uid - b.uid)) };

@@ -320,6 +320,139 @@ describe("Gmail IMAP adapter", () => {
     expect(result.messages[0].body).not.toContain("--abc123");
   });
 
+  it("extracts named JPEG attachments from multipart Gmail messages", async () => {
+    const encoded = ["jpeg-one", "jpeg-two", "jpeg-three"].map((value) =>
+      Buffer.from(value, "utf8").toString("base64"),
+    );
+    const source = [
+      "From: Mary Green <mary@example.test>",
+      "To: Support <support@example.test>",
+      "Subject: Here are the photos you asked for",
+      "Message-ID: <mary-photos@example.test>",
+      "Content-Type: multipart/mixed; boundary=photos-boundary",
+      "",
+      "--photos-boundary",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      "<p>Here are the photos you asked for.</p>",
+      "--photos-boundary",
+      "Content-Type: image/jpeg; name=\"1000003386.jpg\"",
+      "Content-Disposition: attachment; filename=\"1000003386.jpg\"",
+      "Content-ID: <photo-1>",
+      "Content-Transfer-Encoding: base64",
+      "",
+      encoded[0],
+      "--photos-boundary",
+      "Content-Type: image/jpeg; name=\"1000003384.jpg\"",
+      "Content-Disposition: attachment; filename=\"1000003384.jpg\"",
+      "Content-ID: <photo-2>",
+      "Content-Transfer-Encoding: base64",
+      "",
+      encoded[1],
+      "--photos-boundary",
+      "Content-Type: image/jpeg; name=\"1000003388.jpg\"",
+      "Content-Disposition: attachment; filename=\"1000003388.jpg\"",
+      "Content-ID: <photo-3>",
+      "Content-Transfer-Encoding: base64",
+      "",
+      encoded[2],
+      "--photos-boundary--",
+      "",
+    ].join("\r\n");
+    const client = mockClient({
+      fetchAll: vi.fn().mockResolvedValue([{
+        uid: 1,
+        emailId: "mary-message-1",
+        threadId: "mary-thread-1",
+        internalDate: new Date("2026-08-21T18:53:37.000Z"),
+        envelope: {
+          subject: "Here are the photos you asked for",
+          from: [{ name: "Mary Green", address: "mary@example.test" }],
+          to: [{ name: "Support", address: "support@example.test" }],
+        },
+        flags: new Set<string>(["\\Seen"]),
+        labels: new Set(["\\Inbox"]),
+        headers: Buffer.from("Message-ID: <mary-photos@example.test>\r\n"),
+        source: Buffer.from(source),
+      }]),
+    });
+    const adapter = createGmailAdapter({ email: "support@example.test", appPassword: "secret" }, () => client as never);
+
+    const result = await adapter.fetchThreadMessages("mary-thread-1");
+
+    expect(result.messages[0]).toMatchObject({
+      body: "<p>Here are the photos you asked for.</p>",
+      contentType: "text/html",
+      attachments: [
+        expect.objectContaining({ partPath: "2", filename: "1000003386.jpg", contentType: "image/jpeg" }),
+        expect.objectContaining({ partPath: "3", filename: "1000003384.jpg", contentType: "image/jpeg" }),
+        expect.objectContaining({ partPath: "4", filename: "1000003388.jpg", contentType: "image/jpeg" }),
+      ],
+    });
+    expect(result.messages[0].attachments?.map((item) => item.bytes.toString("utf8")))
+      .toEqual(["jpeg-one", "jpeg-two", "jpeg-three"]);
+    expect(result.messages[0].body).not.toContain("data:image/jpeg");
+  });
+
+  it("keeps nested MIME part paths and decodes folded attachment filenames", async () => {
+    const source = [
+      "From: Customer <customer@example.test>",
+      "To: Support <support@example.test>",
+      "Subject: Measurement file",
+      "Message-ID: <nested-attachment@example.test>",
+      "Content-Type: multipart/mixed; boundary=outer-boundary",
+      "",
+      "--outer-boundary",
+      "Content-Type: multipart/alternative; boundary=inner-boundary",
+      "",
+      "--inner-boundary",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "The file is attached.",
+      "--inner-boundary",
+      "Content-Type: application/pdf;",
+      " name*=UTF-8''measurement%20%C3%A9.pdf",
+      "Content-Disposition: attachment;",
+      " filename*=UTF-8''measurement%20%C3%A9.pdf",
+      "Content-Transfer-Encoding: quoted-printable",
+      "",
+      "PDF=20bytes",
+      "--inner-boundary--",
+      "--outer-boundary--",
+      "",
+    ].join("\r\n");
+    const client = mockClient({
+      fetchAll: vi.fn().mockResolvedValue([{
+        uid: 2,
+        emailId: "nested-message-1",
+        threadId: "nested-thread-1",
+        internalDate: new Date("2026-07-02T08:09:00.000Z"),
+        envelope: {
+          subject: "Measurement file",
+          from: [{ name: "Customer", address: "customer@example.test" }],
+          to: [{ name: "Support", address: "support@example.test" }],
+        },
+        flags: new Set<string>(["\\Seen"]),
+        labels: new Set(["\\Inbox"]),
+        headers: Buffer.from("Message-ID: <nested-attachment@example.test>\r\n"),
+        source: Buffer.from(source),
+      }]),
+    });
+    const adapter = createGmailAdapter({ email: "support@example.test", appPassword: "secret" }, () => client as never);
+
+    const result = await adapter.fetchThreadMessages("nested-thread-1");
+
+    expect(result.messages[0].attachments).toMatchObject([
+      expect.objectContaining({
+        partPath: "1.2",
+        filename: "measurement é.pdf",
+        contentType: "application/pdf",
+        disposition: "attachment",
+      }),
+    ]);
+    expect(result.messages[0].attachments?.[0]?.bytes.toString("utf8")).toBe("PDF bytes");
+  });
+
   it("decodes encoded MIME parts before rendering Gmail thread messages", async () => {
     const encodedHtml = Buffer.from("<div>Cảnh báo bảo mật</div>", "utf8").toString("base64");
     const source = [
