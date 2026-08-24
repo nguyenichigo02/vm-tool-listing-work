@@ -53,4 +53,14 @@ describe("mailbox sync worker", () => {
     expect(workerSource).toContain("MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME");
     expect(entrypointSource).toContain("startGmailThreadRepairWorker");
   });
+
+  it("registers the Gmail thread repair worker in the primary standalone entrypoint", () => {
+    const entrypointSource = readFileSync("start-worker.ts", "utf8");
+
+    expect(entrypointSource).toContain("startGmailThreadRepairWorker");
+    expect(entrypointSource).toContain(
+      "gmailThreadRepairWorker = startGmailThreadRepairWorker();",
+    );
+    expect(entrypointSource).toContain("gmailThreadRepairWorker?.close()");
+  });
 });

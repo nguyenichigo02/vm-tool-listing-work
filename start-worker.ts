@@ -11,6 +11,7 @@ let printifyCommercialRefreshWorker: ClosableWorker | null = null;
 let tripleWhaleSyncWorker: ClosableWorker | null = null;
 let inkhubOrderSyncWorker: ClosableWorker | null = null;
 let mailboxSyncWorker: ClosableWorker | null = null;
+let gmailThreadRepairWorker: ClosableWorker | null = null;
 let mailboxBackfillWorker: ClosableWorker | null = null;
 let mailboxResponseMetricsWorker: ClosableWorker | null = null;
 let gmailLabelOperationsWorker: ClosableWorker | null = null;
@@ -54,6 +55,7 @@ async function startWorkers() {
     { startInkhubOrderSyncWorker },
     {
       startMailboxSyncWorker,
+      startGmailThreadRepairWorker,
       startMailboxBackfillWorker,
       startMailboxResponseMetricsWorker,
       startGmailLabelOperationsWorker,
@@ -79,6 +81,7 @@ async function startWorkers() {
   tripleWhaleSyncWorker = startTripleWhaleSyncWorker();
   inkhubOrderSyncWorker = startInkhubOrderSyncWorker();
   mailboxSyncWorker = await startMailboxSyncWorker();
+  gmailThreadRepairWorker = startGmailThreadRepairWorker();
   mailboxBackfillWorker = startMailboxBackfillWorker();
   mailboxResponseMetricsWorker = startMailboxResponseMetricsWorker();
   gmailLabelOperationsWorker = startGmailLabelOperationsWorker();
@@ -113,6 +116,10 @@ async function startWorkers() {
 
   mailboxSyncWorker.on("ready", () => {
     console.log("Mailbox sync worker is ready and listening to queue.");
+  });
+
+  gmailThreadRepairWorker.on("ready", () => {
+    console.log("Gmail thread repair worker is ready and listening to queue.");
   });
 
   mailboxBackfillWorker.on("ready", () => {
@@ -186,6 +193,7 @@ async function shutdown() {
     tripleWhaleSyncWorker?.close(),
     inkhubOrderSyncWorker?.close(),
     mailboxSyncWorker?.close(),
+    gmailThreadRepairWorker?.close(),
     mailboxBackfillWorker?.close(),
     mailboxResponseMetricsWorker?.close(),
     gmailLabelOperationsWorker?.close(),
