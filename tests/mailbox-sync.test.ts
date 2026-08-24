@@ -73,6 +73,7 @@ describe("mailbox sync state machine", () => {
       persist: vi.fn()
         .mockResolvedValueOnce({ imported: 1, inherited: 0, lastCommittedUid: BigInt(41), responseMetricInputs: [], adminReplyMetricInputs: [] })
         .mockResolvedValueOnce({ imported: 0, inherited: 0, lastCommittedUid: BigInt(42), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      persistAttachments: vi.fn().mockResolvedValue({ available: 0, rejected: 0, failed: 0, scannedMessageIds: ["gmail-order-1"] }),
       recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
       recordAdminReply: vi.fn().mockResolvedValue(undefined),
       materializeConfig: vi.fn().mockResolvedValue("/runtime/configs/mailbox-1.getmailrc"),
@@ -103,6 +104,12 @@ describe("mailbox sync state machine", () => {
     expect(enqueueShopifyOrderArchives.mock.invocationCallOrder[0]).toBeLessThan(
       deps.runGetmail.mock.invocationCallOrder[0],
     );
+    expect(deps.persistAttachments).toHaveBeenCalledTimes(2);
+    expect(deps.persistAttachments).toHaveBeenNthCalledWith(1, {
+      tenantId: "tenant-1",
+      mailboxId: "mailbox-1",
+      messages: [matchingMessage],
+    });
   });
 
   it.each([
@@ -784,6 +791,7 @@ describe("mailbox sync state machine", () => {
       persistLabelCatalog: vi.fn().mockResolvedValue(undefined),
       reconcileInboxState: vi.fn().mockResolvedValue(undefined),
       persist: vi.fn().mockResolvedValue({ imported: 20, inherited: 0, lastCommittedUid: BigInt(20), responseMetricInputs: [], adminReplyMetricInputs: [] }),
+      persistAttachments: vi.fn().mockResolvedValue({ available: 0, rejected: 0, failed: 0, scannedMessageIds: messages.map((message) => message.gmailMessageId) }),
       recordCustomerMessage: vi.fn().mockResolvedValue(undefined),
       recordAdminReply: vi.fn().mockResolvedValue(undefined),
       materializeConfig: vi.fn(),
@@ -804,6 +812,11 @@ describe("mailbox sync state machine", () => {
       mailboxId: "mailbox-1",
       gmailThreadIds: suppression,
       trigger: "SHOPIFY_ORDER_SUBJECT",
+    });
+    expect(deps.persistAttachments).toHaveBeenCalledWith({
+      tenantId: "tenant-1",
+      mailboxId: "mailbox-1",
+      messages,
     });
     expect(result.backfillNext).toEqual({ mailboxId: "mailbox-1", folder: "INBOX", lastCommittedUid: "20" });
   });

@@ -5,10 +5,14 @@ import {
   type GmailThreadFetchAdapter,
   persistFetchedGmailThreadBodies,
 } from "./gmail-thread-fetch";
+import {
+  persistInboundGmailAttachments,
+  type GmailAttachmentPersistenceSummary,
+} from "./gmail-inbound-attachments";
 import { acquireMailboxImapLock } from "./imap-lock";
 import type { GmailThreadRepairJobPayload } from "./queue";
 
-type RepairMailbox = { id: string; email: string };
+type RepairMailbox = { id: string; email: string; tenantId: string };
 
 export type GmailThreadRepairResult =
   | { status: "REPAIRED"; messageCount: number }
@@ -20,12 +24,17 @@ export type GmailThreadRepairDependencies = {
   acquireLock?: typeof acquireMailboxImapLock;
   fetchThreadMessages?: typeof fetchGmailThreadMessages;
   persistBodies?: typeof persistFetchedGmailThreadBodies;
+  persistAttachments?: (input: {
+    tenantId: string;
+    mailboxId: string;
+    messages: Parameters<typeof persistInboundGmailAttachments>[0]["messages"];
+  }) => Promise<GmailAttachmentPersistenceSummary>;
 };
 
 async function findMailbox(mailboxId: string): Promise<RepairMailbox | null> {
   return prisma.mailbox.findFirst({
     where: { id: mailboxId, isActive: true },
-    select: { id: true, email: true },
+    select: { id: true, email: true, tenantId: true },
   });
 }
 
@@ -38,6 +47,7 @@ export async function repairGmailThread(
   const acquireLock = dependencies.acquireLock ?? acquireMailboxImapLock;
   const fetchThread = dependencies.fetchThreadMessages ?? fetchGmailThreadMessages;
   const persistBodies = dependencies.persistBodies ?? persistFetchedGmailThreadBodies;
+  const persistAttachments = dependencies.persistAttachments ?? persistInboundGmailAttachments;
 
   const mailbox = await find(input.mailboxId);
   if (!mailbox) {
@@ -74,6 +84,21 @@ export async function repairGmailThread(
       gmailThreadId: input.gmailThreadId,
       messages: result.messages,
     });
+    await imapLease.assertOwned();
+    const attachmentSummary = await persistAttachments({
+      tenantId: mailbox.tenantId,
+      mailboxId: mailbox.id,
+      messages: result.messages,
+    });
+    if (attachmentSummary.failed > 0) {
+      console.warn("[MailboxThreadRepair] attachment_persistence_partial", {
+        mailboxId: mailbox.id,
+        gmailThreadId: input.gmailThreadId,
+        available: attachmentSummary.available,
+        rejected: attachmentSummary.rejected,
+        failed: attachmentSummary.failed,
+      });
+    }
     return { status: "REPAIRED", messageCount: result.messages.length };
   } finally {
     await imapLease.release();

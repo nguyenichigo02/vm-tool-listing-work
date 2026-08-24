@@ -23,6 +23,12 @@ describe("repairGmailThread", () => {
       contentType: "text/html",
     };
     const persistBodies = vi.fn().mockResolvedValue(undefined);
+    const persistAttachments = vi.fn().mockResolvedValue({
+      available: 1,
+      rejected: 0,
+      failed: 0,
+      scannedMessageIds: ["message-1"],
+    });
 
     const result = await repairGmailThread(
       {
@@ -31,7 +37,13 @@ describe("repairGmailThread", () => {
         gmailThreadId: "thread-1",
       },
       {
-        findMailbox: vi.fn().mockResolvedValue({ id: "mailbox-1", email: "business@example.com" }),
+        findMailbox: vi
+          .fn()
+          .mockResolvedValue({
+            id: "mailbox-1",
+            email: "business@example.com",
+            tenantId: "tenant-1",
+          }),
         getAppPassword: vi.fn().mockResolvedValue("app-password"),
         acquireLock: vi.fn(async (_mailboxId, options) => {
           lockOptions = options;
@@ -43,12 +55,13 @@ describe("repairGmailThread", () => {
           return { messages: [message] };
         }) as never,
         persistBodies,
+        persistAttachments,
       },
     );
 
     expect(result).toEqual({ status: "REPAIRED", messageCount: 1 });
     expect(closeActiveConnection).toHaveBeenCalledOnce();
-    expect(lease.assertOwned).toHaveBeenCalledTimes(2);
+    expect(lease.assertOwned).toHaveBeenCalledTimes(3);
     expect(persistBodies).toHaveBeenCalledWith(
       expect.objectContaining({
         mailboxId: "mailbox-1",
@@ -57,6 +70,11 @@ describe("repairGmailThread", () => {
         messages: [message],
       }),
     );
+    expect(persistAttachments).toHaveBeenCalledWith({
+      tenantId: "tenant-1",
+      mailboxId: "mailbox-1",
+      messages: [message],
+    });
     expect(lease.release).toHaveBeenCalledOnce();
   });
 

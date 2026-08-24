@@ -13,6 +13,7 @@ import {
 import { htmlToReadableText, isHtmlEmail } from "./email-body-renderer";
 import { GMAIL_RATE_LIMIT_ERROR_CODE, gmailErrorDetails, isGmailRateLimitError } from "./gmail-errors";
 import { createGmailAdapter } from "./gmail-client";
+import { persistInboundGmailAttachments, type GmailAttachmentPersistenceSummary } from "./gmail-inbound-attachments";
 import { acquireMailboxImapLock, type MailboxImapLease } from "./imap-lock";
 import { parseEmailIdentity } from "./identity";
 import { mailboxResponseMetrics } from "./response-metrics";
@@ -96,6 +97,11 @@ export interface MailboxSyncDeps {
       repliedAt: Date;
     }>;
   }>;
+  persistAttachments?(input: {
+    tenantId: string;
+    mailboxId: string;
+    messages: GmailMessageMetadata[];
+  }): Promise<GmailAttachmentPersistenceSummary>;
   recordCustomerMessage(input: {
     tenantId: string;
     storeId: string;
@@ -578,6 +584,11 @@ export async function syncMailbox(
       messages: [...scan.messages, ...sentScan.messages],
       suppressInboxThreadIds,
     });
+    await deps.persistAttachments?.({
+      tenantId: mailbox.tenantId,
+      mailboxId: mailbox.id,
+      messages: [...scan.messages, ...sentScan.messages],
+    });
     console.log(
       `[MailboxSync] persisted mailboxId=${mailbox.id} imported=${indexed.imported} inherited=${indexed.inherited} lastCommittedUid=${indexed.lastCommittedUid}`,
     );
@@ -611,6 +622,11 @@ export async function syncMailbox(
       uidValidity: scan.uidValidity,
       messages: [...scan.messages, ...sentScan.messages],
       suppressInboxThreadIds,
+    });
+    await deps.persistAttachments?.({
+      tenantId: mailbox.tenantId,
+      mailboxId: mailbox.id,
+      messages: [...scan.messages, ...sentScan.messages],
     });
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...reconciled });
     await assertImapOwnership();
@@ -748,6 +764,11 @@ export async function backfillMailbox(
       messages: scan.messages,
       suppressInboxThreadIds,
     });
+    await deps.persistAttachments?.({
+      tenantId: mailbox.tenantId,
+      mailboxId: mailbox.id,
+      messages: scan.messages,
+    });
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...persisted });
     if (folder === "INBOX") {
       await enqueueShopifyOrderArchives(deps, {
@@ -859,6 +880,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
   enqueueShopifyOrderArchives: (input) => enqueueShopifyOrderArchiveOperations(input),
   recordCustomerMessage: mailboxResponseMetrics.recordCustomerMessage,
   recordAdminReply: mailboxResponseMetrics.recordAdminReply,
+  persistAttachments: persistInboundGmailAttachments,
 
   acquireImapLock: async (mailboxId) => {
     try {
