@@ -56,7 +56,12 @@ function maryInput() {
 function dependencies() {
   let attachmentId = 0;
   const rows = new Map<string, { id: string; state: string; storagePath: string | null }>();
-  const links = [
+  const links: Array<{
+    id: string;
+    gmailMessageId: string;
+    direction: "INBOUND" | "OUTBOUND";
+    conversationId: string;
+  }> = [
     {
       id: "link-1",
       gmailMessageId: "message-1",
@@ -101,7 +106,7 @@ function dependencies() {
       },
     ),
     markLinkScanned: vi.fn(async () => undefined),
-    putBuffer: vi.fn(async () => undefined),
+    putBuffer: vi.fn(async (_storagePath: string, _bytes: Buffer, _contentType: string) => undefined),
   };
 }
 

@@ -12,8 +12,12 @@ import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply
 import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
 import {
   groupComposerAttachmentsByMessageId,
+  groupInboundAttachmentsByMessageId,
+  mergeThreadAttachmentsByMessageId,
   type GmailThreadAttachment,
 } from "@/lib/mailboxes/gmail-thread-attachments";
+import { loadInboundAttachmentForMailbox } from "@/lib/mailboxes/gmail-inbound-attachment-download";
+import { persistInboundGmailAttachments } from "@/lib/mailboxes/gmail-inbound-attachments";
 import { inspectGmailThreadCache } from "@/lib/mailboxes/gmail-thread-cache";
 import {
   fetchGmailThreadMessages,
@@ -144,6 +148,7 @@ function normalizeCachedGmailThreadMessage(input: {
     body: string | null;
     contentType: string | null;
     direction: "INBOUND" | "OUTBOUND";
+    attachmentsScannedAt: Date | null;
   };
   conversationId: string | number;
   fallbackSubject?: string | null;
@@ -177,9 +182,11 @@ type CachedGmailThread = {
     body: string | null;
     contentType: string | null;
     direction: "INBOUND" | "OUTBOUND";
+    attachmentsScannedAt: Date | null;
   }>;
   complete: boolean;
   needsRefresh: boolean;
+  needsAttachmentRepair: boolean;
 };
 
 async function cachedGmailThreadMessages(
@@ -202,9 +209,67 @@ async function cachedGmailThreadMessages(
       body: true,
       contentType: true,
       direction: true,
+      attachmentsScannedAt: true,
     },
   });
   return { links, ...inspectGmailThreadCache(links, expectedCount) };
+}
+
+async function conversationGmailAttachments(input: {
+  mailboxId: string;
+  conversationId: string;
+  storeId: string;
+}): Promise<Map<string, GmailThreadAttachment[]>> {
+  const [sentComposerAttachments, inboundAttachments] = await Promise.all([
+    prisma.mailboxComposerAttachment.findMany({
+      where: {
+        mailboxId: input.mailboxId,
+        conversationId: input.conversationId,
+        state: "SENT",
+        gmailMessageId: { not: null },
+      },
+      select: {
+        id: true,
+        gmailMessageId: true,
+        filename: true,
+        contentType: true,
+        byteSize: true,
+        storagePath: true,
+      },
+    }),
+    prisma.gmailMessageAttachment.findMany({
+      where: {
+        mailboxId: input.mailboxId,
+        state: "AVAILABLE",
+        gmailMessageLink: {
+          mailboxId: input.mailboxId,
+          conversationId: input.conversationId,
+        },
+      },
+      select: {
+        id: true,
+        filename: true,
+        contentType: true,
+        byteSize: true,
+        gmailMessageLink: {
+          select: { gmailMessageId: true },
+        },
+      },
+    }),
+  ]);
+  const composerByMessageId = groupComposerAttachmentsByMessageId(
+    sentComposerAttachments,
+    (storagePath) => getStorage().getPublicUrl(storagePath),
+  );
+  const inboundByMessageId = groupInboundAttachmentsByMessageId(
+    inboundAttachments.map((attachment) => ({
+      ...attachment,
+      gmailMessageId: attachment.gmailMessageLink.gmailMessageId,
+    })),
+    (attachmentId) =>
+      `/api/mailbox-proxy/message-attachments/${encodeURIComponent(attachmentId)}?storeId=${encodeURIComponent(input.storeId)}&mailboxId=${encodeURIComponent(input.mailboxId)}`,
+  );
+  return mergeThreadAttachmentsByMessageId(composerByMessageId, inboundByMessageId);
 }
 
 function enqueueGmailThreadRepairIfNeeded(input: {
@@ -507,6 +572,11 @@ async function handler(
   }
   if (method === "POST" && proxyPath === "/labels") {
     return handleCreateLabel(request, session.tenantId, session.id);
+  }
+
+  const inboundAttachmentMatch = proxyPath.match(/^\/message-attachments\/([^/]+)$/);
+  if (method === "GET" && inboundAttachmentMatch) {
+    return handleGetInboundAttachment(request, session.tenantId, inboundAttachmentMatch[1]);
   }
 
   const labelMatch = proxyPath.match(/^\/labels\/([^/]+)$/);
@@ -943,25 +1013,11 @@ async function handleGetConversation(
     },
   });
   if (!conversation) return errorJson("Conversation not found", 404);
-  const sentComposerAttachments = await prisma.mailboxComposerAttachment.findMany({
-    where: {
-      mailboxId: mailbox.id,
-      conversationId: conversation.id,
-      state: "SENT",
-      gmailMessageId: { not: null },
-    },
-    select: {
-      id: true,
-      gmailMessageId: true,
-      filename: true,
-      byteSize: true,
-      storagePath: true,
-    },
+  let attachmentsByGmailMessageId = await conversationGmailAttachments({
+    mailboxId: mailbox.id,
+    conversationId: conversation.id,
+    storeId,
   });
-  const attachmentsByGmailMessageId = groupComposerAttachmentsByMessageId(
-    sentComposerAttachments,
-    (storagePath) => getStorage().getPublicUrl(storagePath),
-  );
   const replyState = deriveConversationReplyState({
     lastCustomerMessageAt: conversation.lastCustomerMessageAt,
     latestAdminReplyAt: conversation.responseMetric?.latestAdminReplyAt ?? null,
@@ -977,6 +1033,7 @@ async function handleGetConversation(
       });
     }
     if (cachedLinks) {
+      const attachmentState = cachedThread.needsAttachmentRepair ? "REPAIRING" : "READY";
       await repairResponseMetricFromGmailThread({
         tenantId: mailbox.tenantId,
         storeId: mailbox.storeId,
@@ -1039,6 +1096,7 @@ async function handleGetConversation(
       return json({
         conversation: normalizedConversation,
         gmailThreadId: conversation.gmailThreadId,
+        attachmentState,
         threads,
       });
     }
@@ -1064,6 +1122,7 @@ async function handleGetConversation(
       include: { actor: { select: { email: true } } },
     });
     const liveMessages = threadResult?.messages ?? [];
+    let attachmentState: "READY" | "REPAIRING" = "READY";
     if (liveMessages.length > 0) {
       try {
         await persistFetchedGmailThreadBodies({
@@ -1079,6 +1138,26 @@ async function handleGetConversation(
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      try {
+        const attachmentSummary = await persistInboundGmailAttachments({
+          tenantId: mailbox.tenantId,
+          mailboxId: mailbox.id,
+          messages: liveMessages,
+        });
+        if (attachmentSummary.failed > 0) attachmentState = "REPAIRING";
+      } catch (error) {
+        attachmentState = "REPAIRING";
+        console.warn("[MailboxProxy] Gmail inbound attachment persistence failed", {
+          conversationId: conversation.id,
+          gmailThreadId: conversation.gmailThreadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      attachmentsByGmailMessageId = await conversationGmailAttachments({
+        mailboxId: mailbox.id,
+        conversationId: conversation.id,
+        storeId,
+      });
     }
     const displayMessages = liveMessages;
     const messageCount = displayMessages.length;
@@ -1156,6 +1235,7 @@ async function handleGetConversation(
         updatedAt: latestMessageAt?.toISOString() ?? normalizedConversation.updatedAt,
       },
       gmailThreadId: conversation.gmailThreadId,
+      attachmentState,
       threads,
     });
   }
@@ -1211,6 +1291,7 @@ async function handleGetConversation(
     }
   }
   const liveMessages = threadResult?.messages ?? [];
+  let attachmentState: "READY" | "REPAIRING" = cachedThread.needsAttachmentRepair ? "REPAIRING" : "READY";
   if (liveMessages.length > 0) {
     try {
       await persistFetchedGmailThreadBodies({
@@ -1226,6 +1307,26 @@ async function handleGetConversation(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    try {
+      const attachmentSummary = await persistInboundGmailAttachments({
+        tenantId: mailbox.tenantId,
+        mailboxId: mailbox.id,
+        messages: liveMessages,
+      });
+      if (attachmentSummary.failed > 0) attachmentState = "REPAIRING";
+    } catch (error) {
+      attachmentState = "REPAIRING";
+      console.warn("[MailboxProxy] Gmail inbound attachment persistence failed", {
+        conversationId: conversation.id,
+        gmailThreadId: conversation.gmailThreadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    attachmentsByGmailMessageId = await conversationGmailAttachments({
+      mailboxId: mailbox.id,
+      conversationId: conversation.id,
+      storeId,
+    });
   }
   const gmailThreads = liveMessages.length > 0
     ? liveMessages.map((message) => normalizeGmailThreadMessage({
@@ -1344,7 +1445,57 @@ async function handleGetConversation(
       updatedAt: latestMessageAt?.toISOString() ?? conversation.lastActivityAt?.toISOString() ?? conversation.updatedAt.toISOString(),
     },
     gmailThreadId: conversation.gmailThreadId,
+    attachmentState,
     threads: mergedThreads,
+  });
+}
+
+const INLINE_INBOUND_ATTACHMENT_TYPES = new Set([
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+function attachmentHeaderFilename(filename: string): string {
+  const normalized = filename
+    .normalize("NFKC")
+    .replace(/[\r\n"\\]+/g, "_")
+    .replace(/[^\x20-\x7E]+/g, "_")
+    .trim();
+  return normalized || "attachment";
+}
+
+async function handleGetInboundAttachment(
+  request: NextRequest,
+  tenantId: string,
+  attachmentId: string,
+) {
+  const storeId = extractStoreId(request.nextUrl.searchParams);
+  if (storeId instanceof NextResponse) return storeId;
+  const mailboxId = extractMailboxId(request.nextUrl.searchParams);
+  if (mailboxId instanceof NextResponse) return mailboxId;
+  const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
+  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+
+  const result = await loadInboundAttachmentForMailbox({
+    mailboxId: mailbox.id,
+    attachmentId,
+  });
+  if (!result.ok) return errorJson("Attachment not found", 404);
+
+  const contentType = result.attachment.contentType || "application/octet-stream";
+  const disposition = INLINE_INBOUND_ATTACHMENT_TYPES.has(contentType) ? "inline" : "attachment";
+  const filename = attachmentHeaderFilename(result.attachment.filename);
+  return new NextResponse(new Uint8Array(result.bytes), {
+    status: 200,
+    headers: {
+      "Cache-Control": "private, no-store",
+      "Content-Disposition": `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(result.attachment.filename)}`,
+      "Content-Length": String(result.attachment.byteSize),
+      "Content-Type": contentType,
+      "X-Content-Type-Options": "nosniff",
+    },
   });
 }
 

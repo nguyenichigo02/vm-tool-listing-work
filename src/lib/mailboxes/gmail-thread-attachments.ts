@@ -2,15 +2,38 @@ export interface ComposerAttachmentForThread {
   id: string;
   gmailMessageId: string | null;
   filename: string;
+  contentType: string;
   byteSize: number;
   storagePath: string;
+}
+
+export interface InboundAttachmentForThread {
+  id: string;
+  gmailMessageId: string | null;
+  filename: string;
+  contentType: string;
+  byteSize: number;
 }
 
 export interface GmailThreadAttachment {
   id: string;
   filename: string;
+  contentType: string;
   size: string;
   url: string;
+}
+
+function appendAttachment(
+  grouped: Map<string, GmailThreadAttachment[]>,
+  gmailMessageId: string | null,
+  attachment: GmailThreadAttachment,
+) {
+  const messageId = gmailMessageId?.trim();
+  if (!messageId) return;
+
+  const current = grouped.get(messageId) ?? [];
+  current.push(attachment);
+  grouped.set(messageId, current);
 }
 
 export function groupComposerAttachmentsByMessageId(
@@ -20,18 +43,45 @@ export function groupComposerAttachmentsByMessageId(
   const grouped = new Map<string, GmailThreadAttachment[]>();
 
   for (const attachment of attachments) {
-    const gmailMessageId = attachment.gmailMessageId?.trim();
-    if (!gmailMessageId) continue;
-
-    const current = grouped.get(gmailMessageId) ?? [];
-    current.push({
+    appendAttachment(grouped, attachment.gmailMessageId, {
       id: attachment.id,
       filename: attachment.filename,
+      contentType: attachment.contentType,
       size: String(attachment.byteSize),
       url: getPublicUrl(attachment.storagePath),
     });
-    grouped.set(gmailMessageId, current);
   }
 
   return grouped;
+}
+
+export function groupInboundAttachmentsByMessageId(
+  attachments: readonly InboundAttachmentForThread[],
+  getAuthenticatedUrl: (attachmentId: string) => string,
+): Map<string, GmailThreadAttachment[]> {
+  const grouped = new Map<string, GmailThreadAttachment[]>();
+
+  for (const attachment of attachments) {
+    appendAttachment(grouped, attachment.gmailMessageId, {
+      id: attachment.id,
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      size: String(attachment.byteSize),
+      url: getAuthenticatedUrl(attachment.id),
+    });
+  }
+
+  return grouped;
+}
+
+export function mergeThreadAttachmentsByMessageId(
+  ...maps: ReadonlyMap<string, GmailThreadAttachment[]>[]
+): Map<string, GmailThreadAttachment[]> {
+  const merged = new Map<string, GmailThreadAttachment[]>();
+  for (const map of maps) {
+    for (const [gmailMessageId, attachments] of map) {
+      merged.set(gmailMessageId, [...(merged.get(gmailMessageId) ?? []), ...attachments]);
+    }
+  }
+  return merged;
 }

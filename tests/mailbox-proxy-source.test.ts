@@ -61,7 +61,8 @@ describe("mailbox proxy source", () => {
 
     expect(source).toContain("cachedThread.needsRefresh");
     expect(cacheSource).toContain("hasUnresolvedInlineImageReference");
-    expect(cacheSource).toContain("needsRefresh: complete");
+    expect(cacheSource).toContain("needsRefresh:");
+    expect(cacheSource).toContain("needsAttachmentRepair");
   });
 
   it("keeps the request timeout and connection fencing for incomplete Gmail caches", () => {
@@ -216,13 +217,44 @@ describe("mailbox proxy source", () => {
 
   it("maps sent composer attachments back onto the Gmail message that delivered them", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
-    const body = functionBody(source, "handleGetConversation");
+    const body = functionBody(source, "conversationGmailAttachments");
 
     expect(source).toContain("groupComposerAttachmentsByMessageId");
+    expect(source).toContain("groupInboundAttachmentsByMessageId");
+    expect(source).toContain("mergeThreadAttachmentsByMessageId");
     expect(source).toContain("getStorage().getPublicUrl");
     expect(body).toContain("mailboxComposerAttachment.findMany");
     expect(body).toContain('state: "SENT"');
-    expect(body).toContain("attachmentsByGmailMessageId");
+    expect(body).toContain("gmailMessageAttachment.findMany");
+    expect(body).toContain('state: "AVAILABLE"');
+    expect(body).toContain("/api/mailbox-proxy/message-attachments/");
+    expect(body).not.toContain("inboundAttachments.map((attachment) => getStorage().getPublicUrl");
+    expect(source).toContain("attachmentsByGmailMessageId");
     expect(source).toContain("attachmentsByGmailMessageId.get");
+  });
+
+  it("serves inbound attachments through a mailbox-scoped private endpoint", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const service = readFileSync("src/lib/mailboxes/gmail-inbound-attachment-download.ts", "utf8");
+    const body = functionBody(source, "handleGetInboundAttachment");
+
+    expect(source).toContain('proxyPath.match(/^\\/message-attachments\\/([^/]+)$/)');
+    expect(body).toContain("requireProvisionedMailbox");
+    expect(body).toContain("loadInboundAttachmentForMailbox");
+    expect(body).toContain('"Cache-Control": "private, no-store"');
+    expect(body).toContain('"X-Content-Type-Options": "nosniff"');
+    expect(service).toContain('state: "AVAILABLE"');
+    expect(service).toContain("gmailMessageLink");
+    expect(service).toContain("bytes.byteLength !== row.byteSize");
+  });
+
+  it("exposes attachment repair state while cached Gmail links are being repaired", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const body = functionBody(source, "handleGetConversation");
+
+    expect(body).toContain("attachmentState");
+    expect(body).toContain('"REPAIRING"');
+    expect(body).toContain("persistInboundGmailAttachments");
+    expect(source).toContain("attachmentsScannedAt");
   });
 });
