@@ -1,5 +1,15 @@
 "use client";
 
+import { Extension } from "@tiptap/core";
+import Color from "@tiptap/extension-color";
+import FontFamily from "@tiptap/extension-font-family";
+import Link from "@tiptap/extension-link";
+import Placeholder from "@tiptap/extension-placeholder";
+import TextAlign from "@tiptap/extension-text-align";
+import { FontSize, TextStyle } from "@tiptap/extension-text-style";
+import UnderlineExtension from "@tiptap/extension-underline";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
 import {
   AlignCenter,
   AlignLeft,
@@ -16,22 +26,14 @@ import {
   Redo2,
   Smile,
   TextQuote,
+  Type,
   Underline,
   Undo2,
 } from "lucide-react";
-import { Extension } from "@tiptap/core";
-import Color from "@tiptap/extension-color";
-import FontFamily from "@tiptap/extension-font-family";
-import Link from "@tiptap/extension-link";
-import Placeholder from "@tiptap/extension-placeholder";
-import TextAlign from "@tiptap/extension-text-align";
-import { FontSize, TextStyle } from "@tiptap/extension-text-style";
-import UnderlineExtension from "@tiptap/extension-underline";
-import { EditorContent, useEditor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReplyComposerValue } from "@/lib/mailboxes/reply-content";
+import { createReplyLinkInsertContent, REPLY_LINK_HREF_PATTERN } from "@/lib/mailboxes/reply-link";
 
 const FONT_FAMILIES = [
   "Arial",
@@ -113,11 +115,19 @@ function ToolbarButton({ label, active, disabled, onAction, children }: ToolbarB
   );
 }
 
-export function ReplyRichTextEditor({ value, onChange, disabled = false }: ReplyRichTextEditorProps) {
+export function ReplyRichTextEditor({
+  value,
+  onChange,
+  disabled = false,
+}: ReplyRichTextEditorProps) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
+  const [linkText, setLinkText] = useState("");
   const [linkHref, setLinkHref] = useState("");
   const [linkError, setLinkError] = useState("");
+  const linkInputId = useId();
+  const linkTextInputRef = useRef<HTMLInputElement>(null);
+  const linkSelectionRef = useRef<{ from: number; to: number } | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
@@ -182,6 +192,10 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
     }
   }, [editor, value.html]);
 
+  useEffect(() => {
+    if (linkOpen) linkTextInputRef.current?.focus();
+  }, [linkOpen]);
+
   if (!editor) return null;
 
   const isDisabled = disabled || !editor.isEditable;
@@ -211,7 +225,13 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
   };
 
   const openLinkEditor = () => {
+    const selection = editor.state.selection;
+    linkSelectionRef.current = { from: selection.from, to: selection.to };
     const currentHref = (editor.getAttributes("link") as { href?: string }).href ?? "";
+    const selectedText = selection.empty
+      ? ""
+      : editor.state.doc.textBetween(selection.from, selection.to, "\n").trim();
+    setLinkText(selectedText);
     setLinkHref(currentHref);
     setLinkError("");
     setLinkOpen(true);
@@ -219,19 +239,43 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
 
   const applyLink = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const normalizedHref = linkHref.trim();
-    if (!/^(?:https?:|mailto:)/i.test(normalizedHref)) {
-      setLinkError("Use an https:// or mailto: link.");
-      return;
+    try {
+      const linkContent = createReplyLinkInsertContent({ text: linkText, href: linkHref });
+      const savedSelection = linkSelectionRef.current;
+      const selectedText =
+        savedSelection && savedSelection.to > savedSelection.from
+          ? editor.state.doc.textBetween(savedSelection.from, savedSelection.to, "\n").trim()
+          : "";
+      const command = editor.chain().focus();
+
+      if (savedSelection) command.setTextSelection(savedSelection);
+      if (selectedText && selectedText === linkContent.text) {
+        command.setLink(linkContent.marks[0].attrs).run();
+      } else {
+        command.insertContent(linkContent).run();
+      }
+      setLinkOpen(false);
+      setLinkError("");
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      setLinkError(
+        code === "reply_link_text_required"
+          ? "Enter the text to display."
+          : "Use an https:// or mailto: link.",
+      );
     }
-    editor
-      .chain()
-      .focus()
-      .setLink({ href: normalizedHref, target: "_blank", rel: "noopener noreferrer" })
-      .run();
+  };
+
+  const removeLink = () => {
+    const savedSelection = linkSelectionRef.current;
+    const command = editor.chain().focus();
+    if (savedSelection) command.setTextSelection(savedSelection);
+    command.unsetLink().run();
     setLinkOpen(false);
     setLinkError("");
   };
+
+  const linkApplyDisabled = !linkText.trim() || !REPLY_LINK_HREF_PATTERN.test(linkHref.trim());
 
   const clearFormatting = () => {
     editor
@@ -248,7 +292,11 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
 
   return (
     <div className="reply-rich-editor">
-      <div className="reply-rich-editor__toolbar" role="toolbar" aria-label="Reply formatting toolbar">
+      <div
+        className="reply-rich-editor__toolbar"
+        role="toolbar"
+        aria-label="Reply formatting toolbar"
+      >
         <label className="reply-rich-editor__select-wrap">
           <span className="reply-rich-editor__sr-only">Font family</span>
           <select
@@ -384,18 +432,10 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
         >
           <TextQuote size={16} />
         </ToolbarButton>
-        <ToolbarButton
-          label="Indent"
-          disabled={isDisabled}
-          onAction={() => changeIndent(1)}
-        >
+        <ToolbarButton label="Indent" disabled={isDisabled} onAction={() => changeIndent(1)}>
           <IndentIncrease size={16} />
         </ToolbarButton>
-        <ToolbarButton
-          label="Outdent"
-          disabled={isDisabled}
-          onAction={() => changeIndent(-1)}
-        >
+        <ToolbarButton label="Outdent" disabled={isDisabled} onAction={() => changeIndent(-1)}>
           <IndentDecrease size={16} />
         </ToolbarButton>
         <div className="reply-rich-editor__link-wrap">
@@ -403,21 +443,54 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
             <Link2 size={16} />
           </ToolbarButton>
           {linkOpen ? (
-            <form className="reply-rich-editor__link-popover" aria-label="Link editor" onSubmit={applyLink}>
-              <label htmlFor="reply-link-url">Link URL</label>
-              <input
-                id="reply-link-url"
-                type="text"
-                inputMode="url"
-                autoFocus
-                value={linkHref}
-                placeholder="https://example.com"
-                onChange={(event) => {
-                  setLinkHref(event.target.value);
-                  setLinkError("");
-                }}
-              />
-              {linkError ? <span className="reply-rich-editor__link-error">{linkError}</span> : null}
+            <form
+              className="reply-rich-editor__link-popover"
+              aria-label="Link editor"
+              onSubmit={applyLink}
+            >
+              <div className="reply-rich-editor__link-field">
+                <Type size={18} aria-hidden="true" />
+                <label
+                  className="reply-rich-editor__sr-only"
+                  htmlFor={`reply-link-text-${linkInputId}`}
+                >
+                  Text
+                </label>
+                <input
+                  ref={linkTextInputRef}
+                  id={`reply-link-text-${linkInputId}`}
+                  type="text"
+                  value={linkText}
+                  placeholder="Text"
+                  onChange={(event) => {
+                    setLinkText(event.target.value);
+                    setLinkError("");
+                  }}
+                />
+              </div>
+              <div className="reply-rich-editor__link-field">
+                <Link2 size={18} aria-hidden="true" />
+                <label
+                  className="reply-rich-editor__sr-only"
+                  htmlFor={`reply-link-url-${linkInputId}`}
+                >
+                  Link URL
+                </label>
+                <input
+                  id={`reply-link-url-${linkInputId}`}
+                  type="text"
+                  inputMode="url"
+                  value={linkHref}
+                  placeholder="Type or paste a link"
+                  onChange={(event) => {
+                    setLinkHref(event.target.value);
+                    setLinkError("");
+                  }}
+                />
+              </div>
+              {linkError ? (
+                <span className="reply-rich-editor__link-error">{linkError}</span>
+              ) : null}
               <div className="reply-rich-editor__link-actions">
                 <button
                   type="button"
@@ -433,14 +506,15 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
                     type="button"
                     onMouseDown={(event) => {
                       event.preventDefault();
-                      editor.chain().focus().unsetLink().run();
-                      setLinkOpen(false);
+                      removeLink();
                     }}
                   >
                     Remove
                   </button>
                 ) : null}
-                <button type="submit">Apply link</button>
+                <button type="submit" disabled={linkApplyDisabled}>
+                  Apply
+                </button>
               </div>
             </form>
           ) : null}
@@ -489,11 +563,7 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
         >
           <Redo2 size={16} />
         </ToolbarButton>
-        <ToolbarButton
-          label="Clear formatting"
-          disabled={isDisabled}
-          onAction={clearFormatting}
-        >
+        <ToolbarButton label="Clear formatting" disabled={isDisabled} onAction={clearFormatting}>
           <Eraser size={16} />
         </ToolbarButton>
       </div>
@@ -588,27 +658,41 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
           top: 35px;
           left: 0;
           display: grid;
-          gap: 7px;
-          width: min(280px, calc(100vw - 32px));
-          padding: 10px;
+          gap: 10px;
+          width: min(360px, calc(100vw - 32px));
+          padding: 16px;
           border: 1px solid #d9dee8;
-          border-radius: 8px;
+          border-radius: 16px;
           background: #fff;
-          box-shadow: 0 8px 20px rgba(15, 23, 42, .14);
+          box-shadow: 0 14px 32px rgba(15, 23, 42, .16);
         }
-        .reply-rich-editor__link-popover label {
-          color: #344054;
-          font-size: 12px;
-          font-weight: 600;
-        }
-        .reply-rich-editor__link-popover input {
-          min-width: 0;
-          height: 32px;
-          padding: 0 8px;
+        .reply-rich-editor__link-field {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-height: 42px;
+          padding: 0 10px;
           border: 1px solid #cfd6e2;
-          border-radius: 6px;
+          border-radius: 8px;
+          color: #475467;
+          background: #fff;
+        }
+        .reply-rich-editor__link-field:focus-within {
+          border-color: #2458d3;
+          box-shadow: 0 0 0 3px rgba(36, 88, 211, .16);
+        }
+        .reply-rich-editor__link-field input {
+          min-width: 0;
+          flex: 1;
+          height: 38px;
+          padding: 0 2px;
+          border: 0;
+          outline: 0;
           color: #1f2937;
           font: inherit;
+        }
+        .reply-rich-editor__link-field input::placeholder {
+          color: #98a2b3;
         }
         .reply-rich-editor__link-error {
           color: #b42318;
@@ -617,23 +701,30 @@ export function ReplyRichTextEditor({ value, onChange, disabled = false }: Reply
         .reply-rich-editor__link-actions {
           display: flex;
           justify-content: flex-end;
-          gap: 6px;
+          gap: 8px;
         }
         .reply-rich-editor__link-actions button {
-          min-height: 30px;
-          padding: 0 9px;
+          min-height: 36px;
+          padding: 0 14px;
           border: 1px solid #cfd6e2;
-          border-radius: 6px;
+          border-radius: 8px;
           background: #fff;
           color: #344054;
           cursor: pointer;
           font: inherit;
-          font-size: 12px;
+          font-size: 13px;
+          font-weight: 700;
         }
         .reply-rich-editor__link-actions button[type="submit"] {
           border-color: #2458d3;
           background: #2458d3;
           color: #fff;
+        }
+        .reply-rich-editor__link-actions button[type="submit"]:disabled {
+          border-color: #cfd6e2;
+          background: #e4e7ec;
+          color: #98a2b3;
+          cursor: not-allowed;
         }
         .reply-rich-editor__emoji-menu {
           position: absolute;

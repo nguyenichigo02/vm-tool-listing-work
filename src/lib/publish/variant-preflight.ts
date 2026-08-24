@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 
 import { getClientForStore } from "@/lib/printify/account";
+import { enqueueCommercialRefresh } from "@/lib/printify/commercial-refresh-queue";
 import {
   type CachedVariant,
   computeEnabledVariantSelection,
-  readVariantCatalogForSelection,
+  readVariantCatalogForSelectionWithStatus,
 } from "@/lib/printify/variant-catalog";
 import {
   evaluatePrintifyVariantLimit,
@@ -32,6 +33,9 @@ export type DraftVariantPreflightSource = {
 export type DraftVariantPreflightResult = PrintifyVariantLimitResult & {
   selectionFingerprint: string;
   variants: CachedVariant[];
+  commercialCacheFresh: boolean;
+  commercialCacheComplete: boolean;
+  catalogFreshness: "fresh" | "stale" | "emergency-stale";
 };
 
 export function selectionFingerprint(enabledVariantIds: number[]): string {
@@ -79,21 +83,54 @@ export async function loadDraftVariantPreflight(
   const account = await getClientForStore(draft.storeId);
 
   try {
-    const variants = await readVariantCatalogForSelection({
-      printifyShopId: account.printifyShopId,
-      tenantId: account.tenantId,
-      blueprintId: template.printifyBlueprintId,
-      printProviderId: template.printifyPrintProviderId,
-      preferredAccountId: account.merchantAccountId,
-    });
+    const selectionCatalog = await readVariantCatalogForSelectionWithStatus(
+      {
+        printifyShopId: account.printifyShopId,
+        tenantId: account.tenantId,
+        blueprintId: template.printifyBlueprintId,
+        printProviderId: template.printifyPrintProviderId,
+        preferredAccountId: account.merchantAccountId,
+      },
+      undefined,
+      {
+        allowStaleCommercialRows: true,
+        assumeAvailableWhenCommercialCacheStale: true,
+      },
+    );
+
+    if (
+      selectionCatalog.catalogFreshness !== "fresh" ||
+      !selectionCatalog.commercialCacheFresh ||
+      !selectionCatalog.commercialCacheComplete
+    ) {
+      void enqueueCommercialRefresh({
+        storeId: draft.storeId,
+        blueprintId: template.printifyBlueprintId,
+        printProviderId: template.printifyPrintProviderId,
+      }).catch((error) => {
+        console.warn("[DraftVariantPreflight] Failed to enqueue commercial refresh:", {
+          storeId: draft.storeId,
+          blueprintId: template.printifyBlueprintId,
+          printProviderId: template.printifyPrintProviderId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+
     const result = evaluateDraftVariantPreflight({
-      variants,
+      variants: selectionCatalog.variants,
       selectedColorNames,
       enabledSizes: draft.enabledSizes ?? [],
       enabledSizesByColor: normalizeSizesByColor(draft.enabledSizesByColor),
     });
 
-    return { ...result, variants };
+    return {
+      ...result,
+      variants: selectionCatalog.variants,
+      commercialCacheFresh: selectionCatalog.commercialCacheFresh,
+      commercialCacheComplete: selectionCatalog.commercialCacheComplete,
+      catalogFreshness: selectionCatalog.catalogFreshness,
+    };
   } finally {
     account.close();
   }

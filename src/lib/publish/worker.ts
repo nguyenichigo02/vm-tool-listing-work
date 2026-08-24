@@ -11,7 +11,6 @@ import { Prisma } from "@prisma/client";
 import { isPublishDryRun, PRODUCT_DEFAULTS } from "@/lib/config/runtime-controls";
 import { decrypt } from "@/lib/crypto/envelope";
 import { prisma } from "@/lib/db";
-import { classifyColorHex, resolveColorGroups } from "@/lib/designs/color-classifier";
 import { loadColorGroupOverrideMap } from "@/lib/designs/color-group-overrides";
 import { applyEffectivePrintifyColorHexes } from "@/lib/designs/effective-color-hex";
 import {
@@ -52,6 +51,7 @@ import {
   PrintifyNotFoundError,
   PrintifyRateLimitError,
 } from "@/lib/printify/client";
+import { buildPrintifyPlacementData } from "@/lib/printify/placement-profile";
 import { createOrUpdatePrintifyProduct, ensurePrintifyImage } from "@/lib/printify/product";
 import { extractEnabledPrintifyVariantMatrix } from "@/lib/printify/product-matrix";
 import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
@@ -74,6 +74,7 @@ import {
   MerchantAccountLockLostError,
   MerchantAccountLockUnavailableError,
 } from "@/lib/publish/merchant-account-lock";
+import { buildPairedPrintifyImageGroups } from "@/lib/publish/variant-groups";
 import { PUBLISH_PHASE_LABELS, type ShopifyPublishPhase } from "@/lib/publish/phases";
 import { ShopifyAuthError, ShopifyClient } from "@/lib/shopify/client";
 import { sseChannels } from "@/lib/sse/channel";
@@ -258,7 +259,7 @@ function printAreaForView(printAreaByView: PrintAreaByView, view: ViewKey): Prin
   return printAreaByView[view] ?? DEFAULT_PRINT_AREA;
 }
 
-function buildFullWidthPlacementData(input: {
+function buildFallbackPrintifyPlacementData(input: {
   printArea: PrintArea;
   view?: ViewKey;
 }): PlacementData {
@@ -272,7 +273,7 @@ function buildFullWidthPlacementData(input: {
     lockAspect: false,
     placementMode: "stretch",
     mirrored: false,
-    presetKey: "full-width",
+    presetKey: "printify-fallback-full-area",
   });
 }
 
@@ -1114,47 +1115,26 @@ export async function runPrintifyStage(
         printProviderId,
         preferredAccountId: merchantAccountId,
       });
-      const storeColorsForGrouping = (store.colors ?? []) as StoreColorForGrouping[];
+      const storeColorsForGrouping = (((draft.store as any)?.colors ??
+        store.colors ??
+        []) as StoreColorForGrouping[]);
       const effectiveStoreColors = applyEffectivePrintifyColorHexes(
         storeColorsForGrouping,
         cachedVariants,
       );
 
-      const colorNameToId = new Map<string, string>();
-      for (const c of effectiveStoreColors) {
-        colorNameToId.set(c.name.trim().toLowerCase(), c.id);
-      }
-
       const globalColorGroupOverrides = await loadColorGroupOverrideMap(store.tenantId);
-      const colorGroups = resolveColorGroups(effectiveStoreColors, globalColorGroupOverrides);
-
-      const lightVariantIds: number[] = [];
-      const darkVariantIds: number[] = [];
-
-      for (const cv of cachedVariants) {
-        const cId = colorNameToId.get(cv.colorName.trim().toLowerCase());
-        const grp = (() => {
-          if (cId) return colorGroups.get(cId);
-          const hex = cv.colorHex ?? "";
-          if (/^#[0-9a-fA-F]{6}$/.test(hex.trim())) {
-            try {
-              return classifyColorHex(hex);
-            } catch {}
-          }
-          return "light";
-        })();
-
-        if (grp === "dark") {
-          darkVariantIds.push(cv.variantId);
-        } else {
-          lightVariantIds.push(cv.variantId);
-        }
-      }
-
-      imageGroups = [
-        { imageId: lightImageId, variantIds: lightVariantIds },
-        { imageId: darkImageId, variantIds: darkVariantIds },
-      ];
+      imageGroups = buildPairedPrintifyImageGroups({
+        lightImageId,
+        darkImageId,
+        variants: cachedVariants.map((variant) => ({
+          id: variant.variantId,
+          colorName: variant.colorName,
+          colorHex: variant.colorHex,
+        })),
+        storeColors: effectiveStoreColors,
+        globalColorGroupOverrides,
+      });
     }
 
     const blueprintIdForPlacement = template?.printifyBlueprintId ?? 0;
@@ -1191,6 +1171,19 @@ export async function runPrintifyStage(
             },
           })
         : defaultPlacementData());
+
+    const printifyPlacementData = targetDesign
+      ? (buildPrintifyPlacementData({
+          printArea: printAreaForView(printAreaByView, "front"),
+          design: { widthPx: targetDesign.width, heightPx: targetDesign.height },
+          product: {
+            productType: draft.productType,
+            blueprintTitle: template?.blueprintTitle,
+            blueprintBrand: template?.blueprintBrand,
+          },
+          basePlacementData: placementData,
+        }) ?? placementData)
+      : placementData;
 
     // -- Calculate Variants Payload (Price & SKU) --
     let printifyVariantsPayload: any[] | undefined;
@@ -1285,7 +1278,7 @@ export async function runPrintifyStage(
               printProviderId: template?.printifyPrintProviderId ?? 0,
               variantIds,
               variants: printifyVariantsPayload,
-              placementData,
+              placementData: printifyPlacementData,
               printAreaByView,
               imageGroups,
             });
@@ -1311,7 +1304,7 @@ export async function runPrintifyStage(
               mockupPaths: [],
               selectedMockupIds,
               designPath: designPath ?? undefined,
-              placementMm: resolvePlacement(placementData, "front") ?? undefined,
+              placementMm: resolvePlacement(printifyPlacementData, "front") ?? undefined,
               printAreaMm: printAreaForView(printAreaByView, "front"),
               imageGroups,
             });
@@ -2464,13 +2457,20 @@ async function resolvePrintifyProductPublishInput(input: {
     throw new Error("Printify template is not configured for this store");
   }
 
-  const selectionVariants = await readVariantCatalogForSelection({
-    printifyShopId: input.printifyShopId,
-    tenantId: input.tenantId,
-    blueprintId: template.printifyBlueprintId,
-    printProviderId: template.printifyPrintProviderId,
-    preferredAccountId: input.preferredAccountId,
-  });
+  const selectionVariants = await readVariantCatalogForSelection(
+    {
+      printifyShopId: input.printifyShopId,
+      tenantId: input.tenantId,
+      blueprintId: template.printifyBlueprintId,
+      printProviderId: template.printifyPrintProviderId,
+      preferredAccountId: input.preferredAccountId,
+    },
+    undefined,
+    {
+      allowStaleCommercialRows: true,
+      assumeAvailableWhenCommercialCacheStale: true,
+    },
+  );
 
   const enabledColorIdSet = new Set(input.draft.enabledColorIds ?? []);
   const storeColors = ((input.draft.store as any)?.colors ?? []) as StoreColorForGrouping[];
@@ -2575,37 +2575,17 @@ async function resolvePrintifyProductPublishInput(input: {
       data: { printifyImageId: darkImageId },
     });
 
-    const colorNameToId = new Map<string, string>();
-    for (const color of effectiveStoreColors) {
-      colorNameToId.set(color.name.trim().toLowerCase(), color.id);
-    }
-    const colorGroups = resolveColorGroups(effectiveStoreColors, input.globalColorGroupOverrides);
-    const lightVariantIds: number[] = [];
-    const darkVariantIds: number[] = [];
-
-    for (const variant of cachedVariants) {
-      const colorId = colorNameToId.get(variant.colorName.trim().toLowerCase());
-      const group = (() => {
-        if (colorId) return colorGroups.get(colorId);
-        const hex = variant.colorHex ?? "";
-        if (/^#[0-9a-fA-F]{6}$/.test(hex.trim())) {
-          try {
-            return classifyColorHex(hex);
-          } catch {
-            return "light";
-          }
-        }
-        return "light";
-      })();
-
-      if (group === "dark") darkVariantIds.push(variant.variantId);
-      else lightVariantIds.push(variant.variantId);
-    }
-
-    imageGroups = [
-      { imageId: lightImageId, variantIds: lightVariantIds },
-      { imageId: darkImageId, variantIds: darkVariantIds },
-    ];
+    imageGroups = buildPairedPrintifyImageGroups({
+      lightImageId,
+      darkImageId,
+      variants: cachedVariants.map((variant) => ({
+        id: variant.variantId,
+        colorName: variant.colorName,
+        colorHex: variant.colorHex,
+      })),
+      storeColors: effectiveStoreColors,
+      globalColorGroupOverrides: input.globalColorGroupOverrides,
+    });
   } else if (targetDesign?.storagePath) {
     imageId = await ensurePrintifyImage({
       client: input.printifyClient,
@@ -2620,9 +2600,21 @@ async function resolvePrintifyProductPublishInput(input: {
     blueprintId: template.printifyBlueprintId,
     views: ["front"],
   });
-  const placementData = buildFullWidthPlacementData({
-    printArea: printAreaForView(printAreaByView, "front"),
-  });
+  const placementData =
+    buildPrintifyPlacementData({
+      printArea: printAreaForView(printAreaByView, "front"),
+      design: targetDesign
+        ? { widthPx: targetDesign.width, heightPx: targetDesign.height }
+        : { widthPx: 14, heightPx: 16 },
+      product: {
+        productType: input.draft.productType,
+        blueprintTitle: template.blueprintTitle,
+        blueprintBrand: template.blueprintBrand,
+      },
+    }) ??
+    buildFallbackPrintifyPlacementData({
+      printArea: printAreaForView(printAreaByView, "front"),
+    });
 
   return {
     productId: input.productId,

@@ -1,0 +1,4 @@
+interface:
+  display_name: "POD Idea to Design"
+  short_description: "Verify POD ideas and generate production artwork"
+  default_prompt: "Use $pod-idea-to-design to research this POD idea, refine the strongest concept, and generate the required production artwork."

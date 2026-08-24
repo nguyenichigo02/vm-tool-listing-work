@@ -181,6 +181,64 @@ describe("buildChecklist", () => {
     assert.equal(checklist.readyToPublish, false);
   });
 
+  it("keeps the limit check available while commercial cache refreshes", async () => {
+    const checklist = await buildChecklistImpl(
+      legacyDraftWithMockups(
+        makeImages([
+          {
+            colorName: "Royal Blue",
+            included: true,
+            sourceUrl: "https://images-api.printify.com/mockup/blue.png",
+          },
+          {
+            colorName: "Gold",
+            included: true,
+            sourceUrl: "https://images-api.printify.com/mockup/gold.png",
+          },
+        ]),
+      ),
+      {
+        variantLimit: {
+          ...validVariantLimit,
+          commercialCacheFresh: false,
+        },
+      },
+    );
+
+    assert.equal(checklist.variantLimitCheckAvailable, true);
+    assert.equal(checklist.variantLimitCacheFresh, false);
+    assert.equal(checklist.readyToPublish, true);
+  });
+
+  it("marks the limit check as refreshing while the catalog snapshot is stale", async () => {
+    const checklist = await buildChecklistImpl(
+      legacyDraftWithMockups(
+        makeImages([
+          {
+            colorName: "Royal Blue",
+            included: true,
+            sourceUrl: "https://images-api.printify.com/mockup/blue.png",
+          },
+          {
+            colorName: "Gold",
+            included: true,
+            sourceUrl: "https://images-api.printify.com/mockup/gold.png",
+          },
+        ]),
+      ),
+      {
+        variantLimit: {
+          ...validVariantLimit,
+          catalogFreshness: "stale",
+        },
+      },
+    );
+
+    assert.equal(checklist.variantLimitCheckAvailable, true);
+    assert.equal(checklist.variantLimitCacheFresh, false);
+    assert.equal(checklist.readyToPublish, true);
+  });
+
   it("blocks publish when the Printify variant check is unavailable", async () => {
     const checklist = await buildChecklistImpl(legacyDraftWithMockups([]), {
       variantLimit: null,

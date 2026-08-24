@@ -4,6 +4,16 @@ import type { CatalogRefreshPayload } from "./catalog-types";
 
 export const PRINTIFY_CATALOG_REFRESH_QUEUE_NAME = "printify-catalog-refresh";
 
+export const CATALOG_REFRESH_JOB_OPTIONS = {
+  attempts: 3,
+  backoff: {
+    type: "exponential" as const,
+    delay: 30_000,
+  },
+  removeOnComplete: 100,
+  removeOnFail: 100,
+};
+
 const globalForCatalogQueue = globalThis as unknown as {
   printifyCatalogRefreshQueue?: Queue<CatalogRefreshPayload>;
 };
@@ -18,19 +28,27 @@ export function getPrintifyCatalogRefreshQueue(): Queue<CatalogRefreshPayload> {
       PRINTIFY_CATALOG_REFRESH_QUEUE_NAME,
       {
         connection: redisConnection,
-        defaultJobOptions: {
-          attempts: 1,
-          removeOnComplete: 100,
-          removeOnFail: 100,
-        },
+        defaultJobOptions: CATALOG_REFRESH_JOB_OPTIONS,
       },
     );
   }
   return globalForCatalogQueue.printifyCatalogRefreshQueue;
 }
 
+export function shouldRequeueCatalogRefreshJob(state: string): boolean {
+  return state === "failed" || state === "completed";
+}
+
 export async function enqueueCatalogRefresh(payload: CatalogRefreshPayload): Promise<void> {
-  await getPrintifyCatalogRefreshQueue().add("refresh-printify-catalog", payload, {
-    jobId: catalogRefreshJobId(payload),
-  });
+  const queue = getPrintifyCatalogRefreshQueue();
+  const jobId = catalogRefreshJobId(payload);
+  const existing = await queue.getJob(jobId);
+
+  if (existing) {
+    const state = await existing.getState();
+    if (!shouldRequeueCatalogRefreshJob(state)) return;
+    await existing.remove();
+  }
+
+  await queue.add("refresh-printify-catalog", payload, { jobId });
 }
