@@ -5,14 +5,12 @@
 
 import { NextResponse } from "next/server";
 import { requireFeature } from "@/lib/auth/guards";
-import { getClientForStore } from "@/lib/printify/account";
-import { colorToHex } from "@/lib/printify/color-hex";
 import { prisma } from "@/lib/db";
+import { getClientForStore } from "@/lib/printify/account";
+import { getCatalogVariants } from "@/lib/printify/catalog-service";
+import { colorToHex } from "@/lib/printify/color-hex";
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { session, response } = await requireFeature("stores");
   if (response) return response;
 
@@ -28,10 +26,12 @@ export async function GET(
   }
 
   // Phase 6.5: Get Printify client via workspace-level account
-  let client;
+  let client: Awaited<ReturnType<typeof getClientForStore>>["client"];
+  let merchantAccountId: string;
   try {
     const result = await getClientForStore(storeId);
     client = result.client;
+    merchantAccountId = result.merchantAccountId;
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Printify chưa được kết nối cho store này" },
@@ -66,19 +66,27 @@ export async function GET(
             { status: 400 },
           );
         }
-        const { variants } = await client.getBlueprintVariants(
-          parseInt(blueprintId, 10),
-          parseInt(printProviderId, 10),
-        );
+        const bpId = parseInt(blueprintId, 10);
+        const ppId = parseInt(printProviderId, 10);
+        const catalog = await getCatalogVariants({
+          tenantId: session.tenantId,
+          blueprintId: bpId,
+          printProviderId: ppId,
+          preferredAccountId: merchantAccountId,
+        });
+        const { variants } = catalog;
 
         // Group variants by color for Store Config color tab
-        const groupMap = new Map<string, {
-          color: string;
-          colorHex: string;
-          printifyColorId: string;
-          sizes: string[];
-          variants: typeof variants;
-        }>();
+        const groupMap = new Map<
+          string,
+          {
+            color: string;
+            colorHex: string;
+            printifyColorId: string;
+            sizes: string[];
+            variants: typeof variants;
+          }
+        >();
 
         for (const variant of variants) {
           const colorTitle = variant.options?.color || variant.title;
@@ -104,8 +112,6 @@ export async function GET(
         const variantGroups = Array.from(groupMap.values());
 
         // Enrich colorHex from PrintifyVariantCache (real hex from Printify product API)
-        const bpId = parseInt(blueprintId, 10);
-        const ppId = parseInt(printProviderId, 10);
         const cachedColors = await prisma.printifyVariantCache.findMany({
           where: { blueprintId: bpId, printProviderId: ppId },
           distinct: ["colorName"],
@@ -120,7 +126,7 @@ export async function GET(
         }
 
         // Also keep flat colors for backward compat
-        const colors = variantGroups.map(g => ({
+        const colors = variantGroups.map((g) => ({
           title: g.color,
           hex: g.colorHex,
         }));
@@ -129,6 +135,8 @@ export async function GET(
           variants,
           colors,
           variantGroups,
+          freshness: catalog.freshness,
+          fetchedAt: catalog.fetchedAt,
         });
       }
 
@@ -143,4 +151,3 @@ export async function GET(
     );
   }
 }
-

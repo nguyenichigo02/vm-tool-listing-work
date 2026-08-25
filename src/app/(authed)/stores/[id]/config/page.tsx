@@ -1,35 +1,35 @@
 "use client";
 
-import React, { useEffect, useState, useMemo, useCallback, Suspense, useRef } from "react";
-import { useParams, useSearchParams } from "next/navigation";
-import { toast } from "sonner";
 import {
-  CheckCircle2,
   AlertTriangle,
-  Loader2,
-  RefreshCw,
   ArrowLeft,
-  Palette,
-  Save,
-  Package,
-  Move,
-  Link2,
-  Ruler,
-  Trash2,
+  CheckCircle2,
   Copy,
-  Star,
-  Plus,
-  Search,
   Edit,
-  Truck,
+  Eye,
   Image,
+  Link2,
+  Loader2,
+  Move,
+  Package,
+  Palette,
+  Plus,
+  RefreshCw,
+  Ruler,
+  Save,
+  Search,
+  Star,
+  Trash2,
+  Truck,
   Upload,
   X,
-  Eye,
 } from "lucide-react";
 import Link from "next/link";
+import { useParams, useSearchParams } from "next/navigation";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { type PendingAssignment, TemplateMockupPicker } from "@/components/mockup/TemplateMockupPicker";
 import { MultiViewPlacementEditor } from "@/components/placement/MultiViewPlacementEditor";
-import { TemplateMockupPicker, type PendingAssignment } from "@/components/mockup/TemplateMockupPicker";
 import type { PlacementData, ViewKey } from "@/lib/placement/types";
 import {
   formatPlacementViewCount,
@@ -39,6 +39,11 @@ import {
   createPlacementDataWithFront,
   VIEW_LABELS,
 } from "@/lib/placement/views";
+import {
+  type CatalogVariantFreshness,
+  type CatalogVariantGroup,
+  readCatalogVariantResponse,
+} from "@/lib/printify/catalog-variant-response";
 import {
   MAX_ORGANIZATION_COLLECTIONS,
   MAX_TAGS,
@@ -117,14 +122,6 @@ interface StoreDetail {
     missing: string[];
     completionPercent: number;
   };
-}
-
-interface VariantGroup {
-  color: string;
-  colorHex: string;
-  printifyColorId: string;
-  sizes: string[];
-  variants: Array<{ id: number; title: string; options: Record<string, string> }>;
 }
 
 interface SizeOption {
@@ -2338,8 +2335,10 @@ function EditorVariantsStep({
   value: TemplateDetail;
   onChange: (data: Partial<TemplateDetail>) => void;
 }) {
-  const [variantGroups, setVariantGroups] = useState<VariantGroup[]>([]);
+  const [variantGroups, setVariantGroups] = useState<CatalogVariantGroup[]>([]);
   const [loadingVariants, setLoadingVariants] = useState(false);
+  const [variantError, setVariantError] = useState<string | null>(null);
+  const [catalogFreshness, setCatalogFreshness] = useState<CatalogVariantFreshness | null>(null);
   const [colorSearch, setColorSearch] = useState("");
 
   const [sizes, setSizes] = useState<SizeOption[]>([]);
@@ -2355,26 +2354,38 @@ function EditorVariantsStep({
     return new Set(value.enabledSizes || []);
   }, [value.enabledSizes]);
 
+  const fetchVariants = useCallback(async (signal?: AbortSignal) => {
+    setLoadingVariants(true);
+    setVariantError(null);
+    try {
+      const response = await fetch(
+        `/api/stores/${store.id}/catalog?action=variants&blueprintId=${value.printifyBlueprintId}&printProviderId=${value.printifyPrintProviderId}`,
+        { signal },
+      );
+      const data = await readCatalogVariantResponse(response);
+      if (signal?.aborted) return;
+      setVariantGroups(data.variantGroups);
+      setCatalogFreshness(data.freshness);
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      console.error("Failed to load variants:", error);
+      setVariantError(
+        error instanceof Error ? error.message : "Không tải được màu từ Printify.",
+      );
+      toast.error("Không tải được màu từ Printify");
+    } finally {
+      if (!signal?.aborted) setLoadingVariants(false);
+    }
+  }, [store.id, value.printifyBlueprintId, value.printifyPrintProviderId]);
+
   // 1. Fetch variant groups (colors data)
   useEffect(() => {
     const controller = new AbortController();
-    setLoadingVariants(true);
-    fetch(`/api/stores/${store.id}/catalog?action=variants&blueprintId=${value.printifyBlueprintId}&printProviderId=${value.printifyPrintProviderId}`, { signal: controller.signal })
-      .then((r) => r.json())
-      .then((d) => setVariantGroups(d.variantGroups || []))
-      .catch((err) => {
-        if (err.name !== "AbortError") {
-          console.error("Failed to load variants:", err);
-          toast.error("Không tải được biến thể");
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingVariants(false);
-        }
-      });
+    setVariantGroups([]);
+    setCatalogFreshness(null);
+    void fetchVariants(controller.signal);
     return () => controller.abort();
-  }, [store.id, value.printifyBlueprintId, value.printifyPrintProviderId]);
+  }, [fetchVariants]);
 
   // 2. Fetch sizes (cost cache lazy loaded)
   const fetchSizes = useCallback(async (signal?: AbortSignal) => {
@@ -2541,11 +2552,61 @@ function EditorVariantsStep({
         </div>
         <p style={{ opacity: 0.5, fontSize: "0.85rem", marginBottom: 16 }}>Chọn các màu bạn muốn bán.</p>
 
+        {variantError && (
+          <div
+            className="flex items-center gap-2"
+            role="alert"
+            style={{
+              padding: "10px 14px",
+              marginBottom: 12,
+              borderRadius: 8,
+              background: "rgba(239,68,68,0.08)",
+              border: "1px solid rgba(239,68,68,0.2)",
+              fontSize: "0.82rem",
+            }}
+          >
+            <AlertTriangle size={14} style={{ color: "#ef4444", flexShrink: 0 }} />
+            <span style={{ flex: 1 }}>Không tải được màu từ Printify. {variantError}</span>
+            <button
+              type="button"
+              onClick={() => void fetchVariants()}
+              disabled={loadingVariants}
+              className="flex items-center gap-1"
+              style={{
+                background: "none",
+                border: "none",
+                cursor: loadingVariants ? "not-allowed" : "pointer",
+                color: "var(--color-wise-green)",
+                fontWeight: 600,
+              }}
+            >
+              <RefreshCw size={12} className={loadingVariants ? "animate-spin" : ""} /> Thử lại
+            </button>
+          </div>
+        )}
+
+        {!variantError && catalogFreshness && catalogFreshness !== "fresh" && (
+          <div
+            className="flex items-center gap-2"
+            style={{
+              padding: "8px 14px",
+              marginBottom: 12,
+              borderRadius: 8,
+              background: "rgba(245,158,11,0.1)",
+              border: "1px solid rgba(245,158,11,0.2)",
+              fontSize: "0.82rem",
+            }}
+          >
+            <AlertTriangle size={14} style={{ color: "#f59e0b", flexShrink: 0 }} />
+            <span>Đang hiển thị catalog đã lưu; hệ thống đang cập nhật dữ liệu từ Printify.</span>
+          </div>
+        )}
+
         {loadingVariants ? (
           <div className="flex items-center gap-2" style={{ padding: 20, opacity: 0.5 }}>
             <Loader2 size={14} className="animate-spin" /> Đang tải biến thể...
           </div>
-        ) : variantGroups.length === 0 ? (
+        ) : variantError && variantGroups.length === 0 ? null : variantGroups.length === 0 ? (
           <div style={{ padding: 16, opacity: 0.4, fontSize: "0.85rem", textAlign: "center" }}>Không tìm thấy màu sắc</div>
         ) : (
           <>
