@@ -5,6 +5,7 @@ import {
   mergeOptimizedTags,
   normalizeOrganizationCollections,
 } from "@/lib/wizard/product-organization";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
 export async function PATCH(
   request: Request,
@@ -16,6 +17,8 @@ export async function PATCH(
   }
 
   const { id: draftId, designId } = await params;
+  const guard = await getDraftMutationGuard(draftId, session.tenantId);
+  if (guard) return NextResponse.json(guard.body, { status: guard.status });
   const draftDesign = await prisma.wizardDraftDesign.findFirst({
     where: {
       id: designId,

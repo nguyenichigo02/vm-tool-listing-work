@@ -7,6 +7,7 @@ import {
   prepareMockupGeneration,
   resolvePrimaryDraftDesign,
 } from "@/lib/mockup/generation";
+import { getDraftAccessState } from "@/lib/wizard/state";
 
 export async function POST(request: Request) {
   const session = await validateSession();
@@ -17,6 +18,14 @@ export async function POST(request: Request) {
   if (!draftId) return NextResponse.json({ error: "Missing draftId" }, { status: 400 });
 
   try {
+    const access = await getDraftAccessState(draftId, session.tenantId);
+    if (!access) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+    if (!access.canGenerateMockups) {
+      return NextResponse.json(
+        { error: "Wizard đã khóa; không thể tạo lại mockup ngoài Step 5", code: "WIZARD_LOCKED", state: access.state },
+        { status: 409 },
+      );
+    }
     const context = await loadMockupGenerationContext(draftId, session.tenantId);
     const prepared = await prepareMockupGeneration(context);
     const result = await createMockupJobForDraftDesign(

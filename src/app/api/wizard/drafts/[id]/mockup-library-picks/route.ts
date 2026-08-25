@@ -5,6 +5,7 @@ import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { normalizeCompositeRegionPx } from "@/lib/mockup/custom-library";
 import { buildTemplateMockupPickPlan } from "@/lib/mockup/template-mockup-matching";
+import { getWizardAccessState, WizardDraftLockedError } from "@/lib/wizard/publish-lock";
 
 /**
  * GET /api/wizard/drafts/[id]/mockup-library-picks
@@ -29,12 +30,21 @@ export async function GET(
     where: { id: draftId, tenantId: session.tenantId },
     select: {
       id: true,
+      status: true,
       templateId: true,
       enabledColorIds: true,
       template: { select: { defaultMockupSource: true } },
+      listings: {
+        select: {
+          status: true,
+          activePublishAttemptId: true,
+          publishJobs: { select: { status: true } },
+        },
+      },
     },
   });
   if (!draft) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+  const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
 
   const existingPicks = await prisma.wizardDraftMockupLibraryPick.findMany({
     where: { draftId },
@@ -43,6 +53,7 @@ export async function GET(
 
   // Auto-populate only when picks are empty and template is CUSTOM
   if (
+    access.canEdit &&
     existingPicks.length === 0 &&
     draft.templateId &&
     draft.template?.defaultMockupSource === "CUSTOM" &&
@@ -51,6 +62,7 @@ export async function GET(
     const templateMockupItems = await prisma.templateMockupItem.findMany({
       where: {
         templateId: draft.templateId,
+        archivedAt: null,
         mockup: { renderMode: "COMPOSITE", isActive: true, deletedAt: null },
       },
       include: { mockup: true },
@@ -115,9 +127,26 @@ export async function PUT(
   const { id: draftId } = await params;
   const draft = await prisma.wizardDraft.findFirst({
     where: { id: draftId, tenantId: session.tenantId },
-    select: { id: true, templateId: true, enabledColorIds: true },
+    select: {
+      id: true,
+      status: true,
+      templateId: true,
+      enabledColorIds: true,
+      listings: {
+        select: {
+          status: true,
+          activePublishAttemptId: true,
+          publishJobs: { select: { status: true } },
+        },
+      },
+    },
   });
   if (!draft) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+  const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+  if (access.state !== "EDITABLE") {
+    const error = new WizardDraftLockedError(access.state);
+    return NextResponse.json({ error: error.message, code: error.code, state: error.state }, { status: 409 });
+  }
 
   const body = await request.json();
   const templateMockupItemIds: string[] | undefined = body.templateMockupItemIds;
@@ -145,6 +174,7 @@ export async function PUT(
         where: {
           id: { in: uniqueTemplateMockupItemIds },
           templateId: draft.templateId ?? "",
+          archivedAt: null,
           template: { store: { tenantId: session.tenantId } },
           mockup: { renderMode: "COMPOSITE", isActive: true, deletedAt: null },
         },

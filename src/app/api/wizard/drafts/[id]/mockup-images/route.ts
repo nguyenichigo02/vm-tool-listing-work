@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { getMockupCompositeQueue } from "@/lib/mockup/queue";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
 export async function PATCH(
   request: Request,
@@ -11,6 +12,8 @@ export async function PATCH(
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
+  const guard = await getDraftMutationGuard(id, session.tenantId);
+  if (guard) return NextResponse.json(guard.body, { status: guard.status });
   const body = await request.json();
   const { imageIds, included, retryImageId } = body;
 

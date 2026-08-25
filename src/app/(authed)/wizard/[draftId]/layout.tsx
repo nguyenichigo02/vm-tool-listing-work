@@ -1,19 +1,10 @@
 "use client";
 
-import { useEffect } from "react";
-import { useParams, usePathname, useRouter } from "next/navigation";
-import {
-  getDraftDesignIdsFromDraft,
-  useWizardStore,
-} from "@/lib/wizard/use-wizard-store";
 import {
   Store,
   Image as ImageIcon,
-  ShoppingBag,
-  Move,
   Sparkles,
   PenTool,
-  ClipboardCheck,
   Rocket,
   Check,
   Loader2,
@@ -21,7 +12,11 @@ import {
   Save,
 } from "lucide-react";
 import Link from "next/link";
+import { useParams, usePathname, useRouter } from "next/navigation";
+import { useEffect } from "react";
 import { shouldShowWizardBlockingLoader } from "@/lib/wizard/layout-loading";
+import { getWizardAccessState } from "@/lib/wizard/publish-lock";
+import { getDraftDesignIdsFromDraft, useWizardStore } from "@/lib/wizard/use-wizard-store";
 
 const STEPS = [
   { num: 1, label: "Store",     icon: Store,          path: "step-1" },
@@ -39,7 +34,7 @@ export default function WizardLayout({
   const { draftId } = useParams<{ draftId: string }>();
   const pathname = usePathname();
   const router = useRouter();
-  const { draft, loading, saving, loadDraft, checklist } = useWizardStore();
+  const { draft, loading, saving, loadDraft } = useWizardStore();
 
   useEffect(() => {
     if (!draftId) return;
@@ -52,6 +47,16 @@ export default function WizardLayout({
   const currentStepMatch = pathname.match(/step-(\d)/);
   const currentStep = currentStepMatch ? parseInt(currentStepMatch[1], 10) : 1;
   const selectedDesignCount = getDraftDesignIdsFromDraft(draft).length;
+  const access = getWizardAccessState({
+    draftStatus: draft?.status,
+    listings: draft?.listings,
+  });
+
+  useEffect(() => {
+    if (draft && access.onlyStep5 && currentStep !== 5) {
+      router.replace(`/wizard/${draftId}/step-5`);
+    }
+  }, [access.onlyStep5, currentStep, draft, draftId, router]);
 
   if (shouldShowWizardBlockingLoader({ loading, hasDraft: Boolean(draft) })) {
     return (
@@ -90,6 +95,25 @@ export default function WizardLayout({
         )}
       </div>
 
+      {access.onlyStep5 && (
+        <div
+          aria-live="polite"
+          style={{
+            marginBottom: 20,
+            padding: "12px 16px",
+            borderRadius: "var(--radius-md)",
+            border: "1px solid rgba(59,130,246,0.25)",
+            background: "rgba(59,130,246,0.08)",
+            color: "var(--text-secondary)",
+            fontSize: "0.85rem",
+          }}
+        >
+          {access.readOnly
+            ? "Listing đã publish thành công. Wizard được khóa để giữ nguyên tracking; chỉ xem ở Step 5."
+            : "Listing đang publish hoặc publish một phần. Chỉ thao tác theo dõi và retry ở Step 5; các bước cũ đang khóa."}
+        </div>
+      )}
+
       {/* Stepper */}
       <div
         style={{
@@ -105,21 +129,24 @@ export default function WizardLayout({
           const isActive = currentStep === step.num;
           const isCompleted = draft ? draft.currentStep > step.num : false;
           const hasDesignSelection = selectedDesignCount > 0;
-          const isAccessible = draft
-            ? step.num <= draft.currentStep + 1 && (step.num <= 2 || hasDesignSelection)
-            : step.num === 1;
+          const isAccessible = access.onlyStep5
+            ? step.num === 5
+            : draft
+              ? step.num <= draft.currentStep + 1 && (step.num <= 2 || hasDesignSelection)
+              : step.num === 1;
           const Icon = step.icon;
 
           return (
             <button
               key={step.num}
-            onClick={async () => {
+              type="button"
+              onClick={async () => {
                 if (isAccessible) {
                   const store = useWizardStore.getState();
                   if (store.step4SaveHandler) {
                     try {
                       await store.step4SaveHandler();
-                    } catch (err) {
+                    } catch (_err) {
                       return;
                     }
                   }
@@ -174,13 +201,18 @@ export default function WizardLayout({
         style={{ marginTop: 32, paddingTop: 20, borderTop: "1px solid var(--border-default)" }}
       >
         <button
+          type="button"
           className="btn btn-secondary"
           onClick={async () => {
+            if (access.onlyStep5) {
+              router.push("/wizard");
+              return;
+            }
             const store = useWizardStore.getState();
             if (store.step4SaveHandler) {
               try {
                 await store.step4SaveHandler();
-              } catch (err) {
+              } catch (_err) {
                 return;
               }
             }
@@ -191,18 +223,19 @@ export default function WizardLayout({
             }
           }}
         >
-          ← {currentStep > 1 ? "Quay lại" : "Danh sách"}
+          ← {access.onlyStep5 ? "Danh sách" : currentStep > 1 ? "Quay lại" : "Danh sách"}
         </button>
 
-        {currentStep < STEPS.length && currentStep !== 3 && (
+        {!access.onlyStep5 && currentStep < STEPS.length && currentStep !== 3 && (
           <button
+            type="button"
             className="btn btn-primary"
             onClick={async () => {
               const store = useWizardStore.getState();
               if (store.step4SaveHandler) {
                 try {
                   await store.step4SaveHandler();
-                } catch (err) {
+                } catch (_err) {
                   return;
                 }
               }

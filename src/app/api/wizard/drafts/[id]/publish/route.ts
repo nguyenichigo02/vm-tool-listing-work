@@ -12,6 +12,7 @@ import type { DraftVariantPreflightResult } from "@/lib/publish/variant-prefligh
 import { loadDraftVariantPreflight } from "@/lib/publish/variant-preflight";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
+import { getWizardAccessState } from "@/lib/wizard/publish-lock";
 import {
   draftChangedDuringPublishBody,
   noVariantsSelectedBody,
@@ -295,11 +296,30 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       },
       template: true,
       store: { include: { colors: true } },
+      listings: {
+        select: {
+          status: true,
+          activePublishAttemptId: true,
+          publishJobs: { select: { status: true } },
+        },
+      },
     },
   });
 
   if (!draft) {
     return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+  }
+
+  const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+  if (access.state === "SUCCESS") {
+    return NextResponse.json(
+      {
+        error: "Listing đã publish thành công; wizard chỉ còn xem ở Step 5",
+        code: "WIZARD_LOCKED",
+        state: access.state,
+      },
+      { status: 409 },
+    );
   }
 
   if (!draft.storeId) {

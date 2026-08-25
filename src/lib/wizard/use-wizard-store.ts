@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { getDraftDesignIds } from "./design-selection";
+import type { WizardPublishListingLike } from "./publish-lock";
 
 interface SelectedColor {
   id: string | number;
@@ -134,6 +135,7 @@ interface DraftData {
   status: string;
   draftDesigns?: DraftDesign[];
   designPairs?: WizardDraftDesignPair[];
+  listings?: Array<WizardPublishListingLike & { id: string }>;
   mockupJobs: MockupJob[];
   mockupsStale?: boolean;
   mockupsStaleReason?: string | null;

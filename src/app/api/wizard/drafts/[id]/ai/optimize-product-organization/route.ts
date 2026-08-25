@@ -6,6 +6,7 @@ import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { normalizeProductType } from "@/lib/publish/shopify";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
 type RequestBody = {
   title?: string;
@@ -38,6 +39,8 @@ export async function POST(
   }
 
   const { id: draftId } = await params;
+  const guard = await getDraftMutationGuard(draftId, session.tenantId);
+  if (guard) return NextResponse.json(guard.body, { status: guard.status });
   const body = (await request.json().catch(() => ({}))) as RequestBody;
 
   const draft = await prisma.wizardDraft.findFirst({

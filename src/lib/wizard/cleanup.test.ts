@@ -60,4 +60,82 @@ describe("deleteDraftWithPrintifyCleanup", () => {
     assert.equal(db.wizardDraft.delete.mock.calls.length, 1);
     assert.equal(logger.warn.mock.calls.length, 1);
   });
+
+  it("archives a successful wizard without deleting its tracking history", async () => {
+    const calls: string[] = [];
+    const updateCalls: unknown[] = [];
+    const db = {
+      wizardDraft: {
+        findFirst: mock.fn(async () => ({
+          id: "draft-1",
+          status: "PUBLISHED",
+          storeId: "store-1",
+          printifyDraftProductId: "product-1",
+          listings: [
+            {
+              status: "ACTIVE",
+              activePublishAttemptId: null,
+              publishJobs: [],
+            },
+          ],
+        })),
+        update: mock.fn(async (input: unknown) => {
+          calls.push("archive");
+          updateCalls.push(input);
+          return { id: "draft-1", status: "ABANDONED" };
+        }),
+        delete: mock.fn(async () => {
+          calls.push("delete");
+          return { id: "draft-1" };
+        }),
+      },
+    };
+
+    await deleteDraftWithPrintifyCleanup("draft-1", "tenant-1", {
+      db: db as any,
+      getClientForStore: mock.fn(async () => {
+        throw new Error("must not delete the remote product when archiving");
+      }) as any,
+    });
+
+    assert.deepEqual(calls, ["archive"]);
+    assert.deepEqual(updateCalls, [
+      {
+        where: { id: "draft-1" },
+        data: { status: "ABANDONED" },
+      },
+    ]);
+  });
+
+  it("does not delete a wizard while its publish is still running", async () => {
+    const db = {
+      wizardDraft: {
+        findFirst: mock.fn(async () => ({
+          id: "draft-1",
+          status: "PUBLISHED",
+          storeId: null,
+          printifyDraftProductId: null,
+          listings: [
+            {
+              status: "PUBLISHING",
+              activePublishAttemptId: "attempt-1",
+              publishJobs: [{ status: "RUNNING" }],
+            },
+          ],
+        })),
+        update: mock.fn(),
+        delete: mock.fn(),
+      },
+    };
+
+    await assert.rejects(
+      deleteDraftWithPrintifyCleanup("draft-1", "tenant-1", { db: db as any }),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes("Wizard đang publish") &&
+        (error as { code?: string }).code === "WIZARD_LOCKED",
+    );
+    assert.equal(db.wizardDraft.update.mock.calls.length, 0);
+    assert.equal(db.wizardDraft.delete.mock.calls.length, 0);
+  });
 });

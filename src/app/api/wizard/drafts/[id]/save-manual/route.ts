@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { z } from "zod";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
 const schema = z.object({
   title: z.string().min(1, "Title là bắt buộc").max(255),
@@ -25,6 +26,8 @@ export async function POST(
   }
 
   const { id: draftId } = await params;
+  const guard = await getDraftMutationGuard(draftId, session.tenantId);
+  if (guard) return NextResponse.json(guard.body, { status: guard.status });
 
   const draft = await prisma.wizardDraft.findFirst({
     where: { id: draftId, tenantId: session.tenantId },

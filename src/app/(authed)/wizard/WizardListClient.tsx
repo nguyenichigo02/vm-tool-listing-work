@@ -1,8 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronRight,
+  Clock3,
+  Loader2,
+  Pencil,
+  Plus,
+  Trash2,
+  Wand2,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
-import { Plus, Wand2, Trash2, Loader2, ChevronRight, CheckCircle2, Pencil, Clock3, AlertCircle } from "lucide-react";
+import { useState } from "react";
+import { getWizardAccessState } from "@/lib/wizard/publish-lock";
 
 interface Draft {
   id: string;
@@ -177,9 +188,19 @@ export default function WizardListClient({ initialDrafts }: Props) {
     }
   }
 
-  async function handleDelete(id: string) {
-    if (!confirm("Xóa draft này?")) return;
-    await fetch(`/api/wizard/drafts/${id}`, { method: "DELETE" });
+  async function handleDelete(draft: Draft) {
+    const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+    if (!access.canHardDelete && !access.canArchive) return;
+    const message = access.canArchive
+      ? "Ẩn wizard đã publish? Listing và lịch sử tracking vẫn được giữ lại."
+      : "Xóa draft này? Mockup và dữ liệu draft sẽ bị xóa.";
+    if (!confirm(message)) return;
+    const res = await fetch(`/api/wizard/drafts/${draft.id}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      window.alert(data.error ?? "Không thể xóa wizard");
+      return;
+    }
     fetchDrafts();
   }
 
@@ -191,6 +212,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
           <p className="page-subtitle">Tạo listing sản phẩm POD</p>
         </div>
         <button
+          type="button"
           className="btn btn-primary"
           onClick={handleCreate}
           disabled={creating}
@@ -216,7 +238,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
           <p style={{ opacity: 0.5, fontSize: "0.875rem", margin: "0 0 24px" }}>
             Tạo draft đầu tiên để bắt đầu quy trình Wizard
           </p>
-          <button className="btn btn-primary" onClick={handleCreate} disabled={creating}>
+          <button type="button" className="btn btn-primary" onClick={handleCreate} disabled={creating}>
             <Plus size={16} /> Tạo mới
           </button>
         </div>
@@ -226,6 +248,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {drafts.map((d) => {
             const displayStatus = getDraftPublishDisplayStatus(d);
+            const access = getWizardAccessState({ draftStatus: d.status, listings: d.listings });
             const statusInfo = STATUS_LABELS[displayStatus.key] || STATUS_LABELS.DRAFT;
             const isPublished = displayStatus.complete;
             const isRunning = displayStatus.running;
@@ -248,7 +271,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
                         ? "3px solid #f59e0b"
                         : "3px solid transparent",
                 }}
-                onClick={() => router.push(`/wizard/${d.id}/step-${d.currentStep}`)}
+                onClick={() => router.push(`/wizard/${d.id}/step-${access.onlyStep5 ? 5 : d.currentStep}`)}
                 onMouseEnter={(e) => {
                   (e.currentTarget as HTMLElement).style.transform = "translateX(2px)";
                   (e.currentTarget as HTMLElement).style.boxShadow = "0 2px 12px rgba(0,0,0,0.1)";
@@ -327,11 +350,16 @@ export default function WizardListClient({ initialDrafts }: Props) {
                     </span>
                   )}
                   <button
-                    onClick={(e) => { e.stopPropagation(); handleDelete(d.id); }}
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); handleDelete(d); }}
+                    disabled={!access.canHardDelete && !access.canArchive}
                     style={{
-                      background: "none", border: "none", cursor: "pointer",
-                      padding: 6, color: "var(--color-danger)", opacity: 0.5,
+                      background: "none", border: "none",
+                      cursor: access.canHardDelete || access.canArchive ? "pointer" : "not-allowed",
+                      padding: 6, color: "var(--color-danger)",
+                      opacity: access.canHardDelete || access.canArchive ? 0.5 : 0.2,
                     }}
+                    title={access.canArchive ? "Ẩn wizard, giữ tracking" : access.canHardDelete ? "Xóa draft" : "Đang publish; chưa thể xóa"}
                   >
                     <Trash2 size={16} />
                   </button>

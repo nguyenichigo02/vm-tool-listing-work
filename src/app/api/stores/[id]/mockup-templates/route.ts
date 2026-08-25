@@ -51,6 +51,7 @@ export async function GET(
             include: { color: true },
           },
           mockupItems: {
+            where: { archivedAt: null },
             include: { mockup: true },
           },
         },

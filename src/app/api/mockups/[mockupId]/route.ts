@@ -8,7 +8,6 @@ import {
   normalizeMockupLibraryView,
 } from "@/lib/mockup/global-library";
 import { normalizeCompositeRegionPx } from "@/lib/mockup/custom-library";
-import { deleteMockupStorageObjects } from "@/lib/mockup/mockup-library-service";
 
 export async function PATCH(
   request: Request,
@@ -72,12 +71,16 @@ export async function DELETE(
   });
   if (!item) return NextResponse.json({ error: "Mockup not found" }, { status: 404 });
 
-  const references = await prisma.templateMockupItem.count({ where: { mockupId } });
-  if (references > 0) {
-    return NextResponse.json({ error: "Mockup is attached to templates", references }, { status: 409 });
-  }
-
-  await deleteMockupStorageObjects(item);
-  await prisma.mockupLibraryItem.delete({ where: { id: mockupId } });
-  return NextResponse.json({ ok: true });
+  const archivedAt = new Date();
+  await prisma.$transaction([
+    prisma.templateMockupItem.updateMany({
+      where: { mockupId, archivedAt: null },
+      data: { archivedAt, isPrimary: false },
+    }),
+    prisma.mockupLibraryItem.update({
+      where: { id: mockupId },
+      data: { isActive: false, deletedAt: archivedAt },
+    }),
+  ]);
+  return NextResponse.json({ ok: true, archived: true });
 }

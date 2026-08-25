@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { validateSession } from "@/lib/auth/session";
 import { db } from "@/lib/db";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 import { validatePlacementSet } from "@/lib/placement/validate";
 import { migratePlacementOnRead } from "@/lib/placement/migrate";
 import { DEFAULT_PRINT_AREA } from "@/lib/placement/types";
@@ -21,8 +23,13 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const session = await validateSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
   try {
     const { id: draftId } = await params;
+    const guard = await getDraftMutationGuard(draftId, session.tenantId);
+    if (guard) return NextResponse.json(guard.body, { status: guard.status });
     const body = await request.json().catch(() => ({})) as { acknowledge_warnings?: boolean };
 
     const draft = await db.wizardDraft.findUnique({

@@ -502,6 +502,7 @@ model TemplateMockupItem {
   appliesToColorIds Json     @default("[]") @map("applies_to_color_ids")
   sortOrder         Int      @default(0) @map("sort_order")
   isPrimary         Boolean  @default(false) @map("is_primary")
+  archivedAt        DateTime? @map("archived_at")
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -510,6 +511,7 @@ model TemplateMockupItem {
   picks    WizardDraftMockupLibraryPick[]
 
   @@unique([templateId, mockupId])
+  @@index([templateId, archivedAt])
   @@index([templateId, isPrimary, sortOrder])
   @@index([mockupId])
   @@map("template_mockup_items")

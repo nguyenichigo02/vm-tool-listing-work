@@ -187,12 +187,9 @@ export default function MockupsClient({
 
   async function remove(item: MockupItem) {
     const res = await fetch(`/api/mockups/${item.id}`, { method: "DELETE" });
-    if (res.status === 409) {
-      toast.error("Mockup is attached to templates");
-      return;
-    }
     if (!res.ok) {
-      toast.error("Delete failed");
+      const data = await res.json().catch(() => ({}));
+      toast.error(data.error ?? "Delete failed");
       return;
     }
     fetchMockups({ q: search, page, storeId: activeStoreId, sceneType, status });
@@ -537,8 +534,7 @@ function MockupCard({
           type="button"
           style={iconAction}
           onClick={() => onRemove(item)}
-          disabled={item.templateAttachmentCount > 0}
-          title={item.templateAttachmentCount > 0 ? "Attached to templates" : "Delete"}
+          title="Delete mockup"
         >
           <Trash2 size={14} />
         </button>

@@ -8,6 +8,7 @@ import { withRetry } from "@/lib/ai/retry";
 import { recordAiUsageEvent } from "@/lib/ai/usage";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 import { getIndependentDraftDesigns, getPairedDraftDesignIds } from "@/lib/wizard/publish-units";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
 export async function POST(
   request: Request,
@@ -19,6 +20,8 @@ export async function POST(
   }
 
   const { id: draftId } = await params;
+  const guard = await getDraftMutationGuard(draftId, session.tenantId);
+  if (guard) return NextResponse.json(guard.body, { status: guard.status });
   const body = await request.json().catch(() => ({}));
   const requestedPairId =
     typeof body.pairId === "string" && body.pairId.trim() ? body.pairId.trim() : null;

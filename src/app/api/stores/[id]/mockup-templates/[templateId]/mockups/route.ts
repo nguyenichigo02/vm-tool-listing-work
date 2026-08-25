@@ -16,7 +16,7 @@ export async function GET(
   if (!template) return NextResponse.json({ error: "CUSTOM template not found" }, { status: 404 });
 
   const items = await prisma.templateMockupItem.findMany({
-    where: { templateId },
+    where: { templateId, archivedAt: null },
     orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     include: { mockup: true },
   });
@@ -61,15 +61,33 @@ export async function POST(
     return NextResponse.json({ error: "appliesToColorIds contains colors outside this store" }, { status: 400 });
   }
 
+  const isPrimary = Boolean(body.isPrimary);
   const duplicate = await prisma.templateMockupItem.findUnique({
     where: { templateId_mockupId: { templateId, mockupId } },
-    select: { id: true },
+    select: { id: true, archivedAt: true },
   });
   if (duplicate) {
+    if (duplicate.archivedAt) {
+      const restored = await prisma.$transaction(async (tx) => {
+        if (isPrimary) {
+          await tx.templateMockupItem.updateMany({ where: { templateId }, data: { isPrimary: false } });
+        }
+        return tx.templateMockupItem.update({
+          where: { id: duplicate.id },
+          data: {
+            archivedAt: null,
+            appliesToColorIds,
+            sortOrder: Number.isFinite(Number(body.sortOrder)) ? Number(body.sortOrder) : 0,
+            isPrimary,
+          },
+        });
+      });
+      await promoteReadyTemplateIfNoDefault(storeId);
+      return NextResponse.json(restored);
+    }
     return NextResponse.json({ error: "Mockup is already attached to this template" }, { status: 409 });
   }
 
-  const isPrimary = Boolean(body.isPrimary);
   const item = await prisma.$transaction(async (tx) => {
     if (isPrimary) {
       await tx.templateMockupItem.updateMany({ where: { templateId }, data: { isPrimary: false } });

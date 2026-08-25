@@ -105,6 +105,7 @@ export async function loadMockupGenerationContext(draftId: string, tenantId: str
             include: { color: true },
           },
           mockupItems: {
+            where: { archivedAt: null },
             include: { mockup: true },
           },
         },
@@ -152,6 +153,7 @@ export async function prepareMockupGeneration(
           include: { color: true },
         },
         mockupItems: {
+          where: { archivedAt: null },
           include: { mockup: true },
         },
       },

@@ -22,7 +22,7 @@ const TOTAL_PRESET_ITEMS = 5;
 export async function computePresetStatus(storeId: string): Promise<PresetStatus> {
   const template = await prisma.storeMockupTemplate.findFirst({
     where: { storeId, isDefault: true },
-    include: { colors: true, mockupItems: { include: { mockup: true } } },
+    include: { colors: true, mockupItems: { where: { archivedAt: null }, include: { mockup: true } } },
   });
 
   const { missing } = getTemplateReadiness(template);

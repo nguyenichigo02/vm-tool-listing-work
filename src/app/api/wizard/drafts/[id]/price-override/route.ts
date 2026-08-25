@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
 export async function PUT(
   request: Request,
@@ -18,6 +19,8 @@ export async function PUT(
   }
 
   const { id: draftId } = await params;
+  const guard = await getDraftMutationGuard(draftId, session.tenantId);
+  if (guard) return NextResponse.json(guard.body, { status: guard.status });
 
   const draft = await prisma.wizardDraft.findFirst({
     where: { id: draftId, tenantId: session.tenantId },

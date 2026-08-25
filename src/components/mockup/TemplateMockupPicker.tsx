@@ -132,10 +132,6 @@ export function TemplateMockupPicker({
           });
         }
 
-        if (res.status === 409) {
-          toast.error("Mockup attachment is used by drafts");
-          return false;
-        }
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           toast.error(data.error ?? "Could not assign mockup");
@@ -154,8 +150,11 @@ export function TemplateMockupPicker({
   // ===== Edit mode: detach =====
   async function editDetach(itemId: string) {
     const res = await fetch(`/api/stores/${storeId}/mockup-templates/${templateId}/mockups/${itemId}`, { method: "DELETE" });
-    if (res.status === 409) { toast.error("Mockup is used by drafts"); return; }
-    if (!res.ok) { toast.error("Could not detach mockup"); return; }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      toast.error(data.error ?? "Could not detach mockup");
+      return;
+    }
     await loadAttached();
   }
 

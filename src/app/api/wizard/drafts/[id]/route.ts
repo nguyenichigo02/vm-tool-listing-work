@@ -16,6 +16,7 @@ import {
   loadTemplateDefaultTags,
 } from "@/lib/stores/store-service";
 import { deleteDraft, getDraft, updateDraft } from "@/lib/wizard/state";
+import { WizardDraftLockedError } from "@/lib/wizard/publish-lock";
 import { buildChecklist } from "./checklist";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -126,6 +127,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Unknown error";
     console.error(`[PATCH /api/wizard/drafts/${id}] Error:`, message, err);
+    if (err instanceof WizardDraftLockedError) {
+      return NextResponse.json(
+        { error: message, code: err.code, state: err.state },
+        { status: 409 },
+      );
+    }
     if (message === "Draft not found") {
       return NextResponse.json({ error: message }, { status: 404 });
     }
@@ -144,7 +151,17 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   try {
     await deleteDraft(id, session.tenantId);
     return NextResponse.json({ success: true });
-  } catch {
+  } catch (err) {
+    if (err instanceof WizardDraftLockedError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, state: err.state },
+        { status: 409 },
+      );
+    }
+    if (err instanceof Error && err.message !== "Draft not found") {
+      console.error(`[DELETE /api/wizard/drafts/${id}] Error:`, err);
+      return NextResponse.json({ error: err.message }, { status: 422 });
+    }
     return NextResponse.json({ error: "Draft not found" }, { status: 404 });
   }
 }

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
+import { getWizardAccessState, WizardDraftLockedError } from "@/lib/wizard/publish-lock";
 
 const VALID_MODES = new Set(["AUTO", "TEMPLATE_PRINTIFY", "DRAFT_CUSTOM"]);
 
@@ -21,9 +22,25 @@ export async function PATCH(
   const { id: draftId } = await params;
   const draft = await prisma.wizardDraft.findFirst({
     where: { id: draftId, tenantId: session.tenantId },
-    select: { id: true, mockupSourceMode: true },
+    select: {
+      id: true,
+      status: true,
+      mockupSourceMode: true,
+      listings: {
+        select: {
+          status: true,
+          activePublishAttemptId: true,
+          publishJobs: { select: { status: true } },
+        },
+      },
+    },
   });
   if (!draft) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+  const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+  if (access.state !== "EDITABLE") {
+    const error = new WizardDraftLockedError(access.state);
+    return NextResponse.json({ error: error.message, code: error.code, state: error.state }, { status: 409 });
+  }
 
   const body = await request.json();
   const { mode } = body;

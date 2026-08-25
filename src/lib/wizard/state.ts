@@ -10,6 +10,7 @@ import { buildTemplateMockupPickPlan } from "@/lib/mockup/template-mockup-matchi
 import { deleteDraftWithPrintifyCleanup } from "./cleanup";
 import { buildPairRowsFromDraftDesigns, stablePairKey } from "./design-pairs";
 import { getDraftDesignIds, normalizeDesignIds, sameDesignSelection } from "./design-selection";
+import { getWizardAccessState, WizardDraftLockedError } from "./publish-lock";
 
 export interface DraftPatch {
   designId?: string | null;
@@ -234,9 +235,24 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
         orderBy: { sortOrder: "asc" },
         select: { designId: true, sortOrder: true },
       },
+      listings: {
+        select: {
+          status: true,
+          activePublishAttemptId: true,
+          publishJobs: {
+            select: { status: true },
+          },
+        },
+      },
     },
   });
   if (!draft) throw new Error("Draft not found");
+
+  const access = getWizardAccessState({
+    draftStatus: draft.status,
+    listings: draft.listings,
+  });
+  if (access.state !== "EDITABLE") throw new WizardDraftLockedError(access.state);
 
   const sanitized = sanitizeDraftPatch(patch);
   const {
@@ -401,6 +417,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
           const templateMockupItems = await tx.templateMockupItem.findMany({
             where: {
               templateId: activeTemplateId,
+              archivedAt: null,
               mockup: { renderMode: "COMPOSITE", isActive: true, deletedAt: null },
             },
             select: {
@@ -473,6 +490,33 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
 
 export async function deleteDraft(id: string, tenantId: string) {
   return deleteDraftWithPrintifyCleanup(id, tenantId);
+}
+
+export async function getDraftAccessState(id: string, tenantId: string) {
+  const draft = await prisma.wizardDraft.findFirst({
+    where: { id, tenantId },
+    select: {
+      status: true,
+      listings: {
+        select: {
+          status: true,
+          activePublishAttemptId: true,
+          publishJobs: {
+            select: { status: true },
+          },
+        },
+      },
+    },
+  });
+  if (!draft) return null;
+  return getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+}
+
+export async function assertDraftEditable(id: string, tenantId: string) {
+  const access = await getDraftAccessState(id, tenantId);
+  if (!access) throw new Error("Draft not found");
+  if (access.state !== "EDITABLE") throw new WizardDraftLockedError(access.state);
+  return access;
 }
 
 export async function listDrafts(tenantId: string) {

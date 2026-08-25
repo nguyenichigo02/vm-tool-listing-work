@@ -51,12 +51,11 @@ export async function DELETE(
   const context = await loadContext(session.tenantId, storeId, templateId, itemId);
   if (!context) return NextResponse.json({ error: "Template mockup item not found" }, { status: 404 });
 
-  const references = await prisma.wizardDraftMockupLibraryPick.count({ where: { templateMockupItemId: itemId } });
-  if (references > 0) {
-    return NextResponse.json({ error: "Mockup attachment is used by drafts", references }, { status: 409 });
-  }
-  await prisma.templateMockupItem.delete({ where: { id: itemId } });
-  return NextResponse.json({ ok: true });
+  await prisma.templateMockupItem.update({
+    where: { id: itemId },
+    data: { archivedAt: new Date(), isPrimary: false },
+  });
+  return NextResponse.json({ ok: true, archived: true });
 }
 
 async function loadContext(tenantId: string, storeId: string, templateId: string, itemId: string) {
@@ -64,6 +63,7 @@ async function loadContext(tenantId: string, storeId: string, templateId: string
     where: {
       id: itemId,
       templateId,
+      archivedAt: null,
       template: { id: templateId, storeId, defaultMockupSource: "CUSTOM", store: { tenantId, deletedAt: null } },
     },
     include: {

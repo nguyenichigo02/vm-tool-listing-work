@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getClientForStore } from "@/lib/printify/account";
+import { getWizardAccessState, WizardDraftLockedError } from "./publish-lock";
 
 export interface DeleteDraftWithCleanupDeps {
   db?: Pick<typeof prisma, "wizardDraft">;
@@ -20,11 +21,35 @@ export async function deleteDraftWithPrintifyCleanup(
     where: { id, tenantId },
     select: {
       id: true,
+      status: true,
       storeId: true,
       printifyDraftProductId: true,
+      listings: {
+        select: {
+          status: true,
+          activePublishAttemptId: true,
+          publishJobs: {
+            select: { status: true },
+          },
+        },
+      },
     },
   });
   if (!draft) throw new Error("Draft not found");
+
+  const access = getWizardAccessState({
+    draftStatus: draft.status,
+    listings: draft.listings,
+  });
+  if (access.canArchive) {
+    return db.wizardDraft.update({
+      where: { id },
+      data: { status: "ABANDONED" },
+    });
+  }
+  if (access.state !== "EDITABLE") {
+    throw new WizardDraftLockedError(access.state);
+  }
 
   if (draft.storeId && draft.printifyDraftProductId) {
     try {
