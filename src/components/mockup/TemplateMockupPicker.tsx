@@ -1,10 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
 import { ImagePlus, Loader2, Search, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { buildAssignMockupToColorOperations } from "./template-mockup-assignment";
+import {
+  buildAssignMockupToColorOperations,
+  shouldDeferTemplateMockupAssignment,
+} from "./template-mockup-assignment";
 
 interface StoreColor {
   id: string;
@@ -92,9 +95,10 @@ export function TemplateMockupPicker({
 
   // ===== Resolve assignment for a color =====
   function getAssignmentForColor(colorId: string): PendingAssignment | null {
-    if (isCreate && pendingAssignments) {
-      return pendingAssignments.get(colorId) ?? null;
-    }
+    const pendingAssignment = pendingAssignments?.get(colorId);
+    if (pendingAssignment) return pendingAssignment;
+    if (shouldDeferTemplateMockupAssignment(templateId, colorId)) return null;
+
     // Edit mode: find exact match from attached items
     const exact = attachedItems.find(
       (item) => item.appliesToColorIds.length > 0 && item.appliesToColorIds.includes(colorId),
@@ -158,16 +162,15 @@ export function TemplateMockupPicker({
     await loadAttached();
   }
 
-  // ===== Create mode: assign =====
-  function createAssign(colorId: string, assignment: PendingAssignment) {
+  // ===== Pending assignment for create mode or unsaved edit colors =====
+  function setPendingAssignment(colorId: string, assignment: PendingAssignment) {
     if (!onAssignmentsChange) return;
     const next = new Map(pendingAssignments ?? []);
     next.set(colorId, assignment);
     onAssignmentsChange(next);
   }
 
-  // ===== Create mode: remove =====
-  function createRemove(colorId: string) {
+  function removePendingAssignment(colorId: string) {
     if (!onAssignmentsChange) return;
     const next = new Map(pendingAssignments ?? []);
     next.delete(colorId);
@@ -201,8 +204,8 @@ export function TemplateMockupPicker({
       mockupImageUrl: uploadData.imageUrl ?? null,
     };
 
-    if (isCreate) {
-      createAssign(colorId, assignment);
+    if (shouldDeferTemplateMockupAssignment(templateId, colorId)) {
+      setPendingAssignment(colorId, assignment);
     } else {
       await assignMockupToColor(uploadData.id, colorId);
     }
@@ -234,8 +237,8 @@ export function TemplateMockupPicker({
     const colorId = pickerState?.colorId;
     if (!colorId) return;
 
-    if (isCreate) {
-      createAssign(colorId, assignment);
+    if (shouldDeferTemplateMockupAssignment(templateId, colorId)) {
+      setPendingAssignment(colorId, assignment);
       setPickerState(null);
     } else {
       void assignMockupToColor(mockup.id, colorId).then((ok) => {
@@ -282,8 +285,8 @@ export function TemplateMockupPicker({
                       className="btn btn-secondary btn-sm"
                       type="button"
                       onClick={() => {
-                        if (isCreate) {
-                          createRemove(color.id);
+                        if (pendingAssignments?.has(color.id)) {
+                          removePendingAssignment(color.id);
                         } else {
                           const item = attachedItems.find(
                             (i) => i.appliesToColorIds.length > 0 && i.appliesToColorIds.includes(color.id),

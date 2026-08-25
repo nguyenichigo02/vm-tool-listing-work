@@ -29,6 +29,11 @@ import { useParams, useSearchParams } from "next/navigation";
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { type PendingAssignment, TemplateMockupPicker } from "@/components/mockup/TemplateMockupPicker";
+import {
+  buildAssignMockupsToColorsOperations,
+  buildTemplateColorSelection,
+  type TemplateMockupAssignmentItem,
+} from "@/components/mockup/template-mockup-assignment";
 import { MultiViewPlacementEditor } from "@/components/placement/MultiViewPlacementEditor";
 import type { PlacementData, ViewKey } from "@/lib/placement/types";
 import {
@@ -1262,9 +1267,12 @@ function TemplatesSection({
         const savedTemplate = await res.json().catch(() => null);
         const savedTemplateId = savedTemplate?.id || (isNew ? null : tempTemplateData.id);
 
-        // After creating a CUSTOM template, attach mockups from pending assignments
-        if (isNew && savedTemplateId && tempTemplateData.defaultMockupSource === "CUSTOM") {
-          await attachPendingMockupsAfterCreate(savedTemplateId, colorIdByPendingKey);
+        if (savedTemplateId && tempTemplateData.defaultMockupSource === "CUSTOM") {
+          if (isNew) {
+            await attachPendingMockupsAfterCreate(savedTemplateId, colorIdByPendingKey);
+          } else {
+            await attachPendingMockupsAfterEdit(savedTemplateId, colorIdByPendingKey, colorIds);
+          }
         }
 
         toast.success(isNew ? "Đã tạo template thành công!" : "Đã cập nhật template thành công!");
@@ -1303,6 +1311,69 @@ function TemplatesSection({
         });
       } catch (err) {
         console.error("Failed to attach mockup for colors:", colorIds, err);
+      }
+    }
+
+    resetPendingAssignments();
+  }
+
+  async function attachPendingMockupsAfterEdit(
+    savedTemplateId: string,
+    colorIdByPendingKey: Map<string, string>,
+    savedColorIds: string[],
+  ) {
+    if (pendingAssignments.size === 0) return;
+
+    const attachUrl = `/api/stores/${store.id}/mockup-templates/${savedTemplateId}/mockups`;
+    const attachedRes = await fetch(attachUrl);
+    const attachedData = (await attachedRes.json().catch(() => ({}))) as {
+      error?: string;
+      items?: TemplateMockupAssignmentItem[];
+    };
+    if (!attachedRes.ok) {
+      throw new Error(attachedData.error || "Template đã lưu nhưng không tải được mockup hiện tại");
+    }
+
+    const savedColorIdSet = new Set(savedColorIds);
+    const assignments = Array.from(pendingAssignments.entries())
+      .map(([pendingColorId, assignment]) => ({
+        mockupId: assignment.mockupId,
+        colorId: colorIdByPendingKey.get(pendingColorId) ?? pendingColorId,
+      }))
+      .filter((assignment) => savedColorIdSet.has(assignment.colorId));
+    const attachedItems = attachedData.items ?? [];
+    const operations = buildAssignMockupsToColorsOperations(attachedItems, assignments);
+    let nextSortOrder = attachedItems.length;
+
+    for (const operation of operations) {
+      let operationRes: Response;
+      if (operation.type === "delete") {
+        operationRes = await fetch(`${attachUrl}/${operation.itemId}`, { method: "DELETE" });
+      } else if (operation.type === "patch") {
+        operationRes = await fetch(`${attachUrl}/${operation.itemId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ appliesToColorIds: operation.appliesToColorIds }),
+        });
+      } else {
+        operationRes = await fetch(attachUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mockupId: operation.mockupId,
+            appliesToColorIds: operation.appliesToColorIds,
+            isPrimary: attachedItems.length === 0 && nextSortOrder === 0,
+            sortOrder: nextSortOrder,
+          }),
+        });
+        nextSortOrder += 1;
+      }
+
+      if (!operationRes.ok) {
+        const operationData = await operationRes.json().catch(() => ({}));
+        throw new Error(
+          operationData.error || "Template đã lưu nhưng không gắn được mockup cho màu mới",
+        );
       }
     }
 
@@ -1794,8 +1865,8 @@ function TemplatesSection({
               name: entry.color.name,
               hex: entry.color.hex,
             }))}
-          pendingAssignments={tempTemplateData.id === "new" ? pendingAssignments : undefined}
-          onAssignmentsChange={tempTemplateData.id === "new" ? setPendingAssignments : undefined}
+          pendingAssignments={pendingAssignments}
+          onAssignmentsChange={setPendingAssignments}
         />
       )}
 
@@ -2427,18 +2498,12 @@ function EditorVariantsStep({
   // Propagate changes when colors or per-color sizes toggled
   const propagateChanges = useCallback((nextColorsSet: Set<string>, nextSizesByColor: Map<string, Set<string>>) => {
     // 1. Calculate color records list for state
-    const nextColors = Array.from(nextColorsSet).map((colorName) => {
-      const gp = variantGroups.find((g) => g.color === colorName);
-      return {
-        id: "",
-        templateId: value.id,
-        colorId: "",
-        color: {
-          id: "",
-          name: colorName,
-          hex: gp?.colorHex || "#EEEEEE",
-        },
-      };
+    const nextColors = buildTemplateColorSelection({
+      selectedColorNames: Array.from(nextColorsSet),
+      currentColors: value.colors,
+      storeColors: store.colors,
+      catalogColors: variantGroups,
+      templateId: value.id,
     });
 
     // 2. Calculate enabledVariantIds — per-color size intersection
@@ -2468,7 +2533,7 @@ function EditorVariantsStep({
       enabledSizesByColor: nextColorsSet.size > 0 ? sizesByColorObj : null,
       enabledVariantIds: nextVariantIds,
     });
-  }, [value.id, variantGroups, onChange]);
+  }, [value.id, value.colors, store.colors, variantGroups, onChange]);
 
   function toggleColor(color: string) {
     const nextColors = new Set(selectedColors);
