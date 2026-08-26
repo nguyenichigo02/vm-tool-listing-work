@@ -1173,10 +1173,9 @@ export async function runPrintifyStage(
         : defaultPlacementData());
 
     const printifyPlacementData = targetDesign
-      ? (buildPrintifyPlacementData({
-          printArea: printAreaForView(printAreaByView, "front"),
-          design: { widthPx: targetDesign.width, heightPx: targetDesign.height },
-          product: {
+        ? (buildPrintifyPlacementData({
+            printArea: printAreaForView(printAreaByView, "front"),
+            product: {
             productType: draft.productType,
             blueprintTitle: template?.blueprintTitle,
             blueprintBrand: template?.blueprintBrand,
@@ -2603,9 +2602,6 @@ async function resolvePrintifyProductPublishInput(input: {
   const placementData =
     buildPrintifyPlacementData({
       printArea: printAreaForView(printAreaByView, "front"),
-      design: targetDesign
-        ? { widthPx: targetDesign.width, heightPx: targetDesign.height }
-        : { widthPx: 14, heightPx: 16 },
       product: {
         productType: input.draft.productType,
         blueprintTitle: template.blueprintTitle,
