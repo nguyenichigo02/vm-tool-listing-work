@@ -119,7 +119,7 @@ test("normalizes the production-shaped padded design to a 4200 x 4800 canvas", a
 test("centers narrow visible artwork without stretching it", async () => {
   const source = await buildFixture({
     canvas: { width: 4500, height: 5400 },
-    content: { left: 1000, top: 300, width: 2000, height: 3000 },
+    content: { left: 600, top: 200, width: 3300, height: 4950 },
   });
 
   const result = await normalizePrintifyArtwork(source);
@@ -134,17 +134,17 @@ test("centers narrow visible artwork without stretching it", async () => {
 test("ignores alpha noise below the configured threshold", async () => {
   const source = await buildFixture({
     canvas: { width: 4500, height: 5400 },
-    content: { left: 500, top: 400, width: 3000, height: 2000 },
+    content: { left: 150, top: 400, width: 4200, height: 2800 },
     noise: { left: 0, top: 0, alpha: PRINTIFY_ALPHA_THRESHOLD - 1 },
   });
 
   const result = await normalizePrintifyArtwork(source);
 
   assert.deepEqual(result.contentBounds, {
-    left: 500,
+    left: 150,
     top: 400,
-    width: 3000,
-    height: 2000,
+    width: 4200,
+    height: 2800,
   });
 });
 
@@ -157,4 +157,16 @@ test("rejects empty and undersized source images", async () => {
 
   await assert.rejects(() => normalizePrintifyArtwork(empty), /no visible artwork/i);
   await assert.rejects(() => normalizePrintifyArtwork(undersized), /at least 4200 x 4800/i);
+});
+
+test("rejects visible artwork that would need upscaling to reach 300 DPI", async () => {
+  const lowResolutionContent = await buildFixture({
+    canvas: { width: 4500, height: 5400 },
+    content: { left: 1000, top: 1000, width: 2000, height: 2000 },
+  });
+
+  await assert.rejects(
+    () => normalizePrintifyArtwork(lowResolutionContent),
+    /visible artwork.*resolution.*300 DPI/i,
+  );
 });

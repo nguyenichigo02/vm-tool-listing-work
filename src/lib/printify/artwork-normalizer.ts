@@ -67,6 +67,17 @@ export async function normalizePrintifyArtwork(source: Buffer): Promise<Normaliz
     width: maxX - minX + 1,
     height: maxY - minY + 1,
   };
+  const resizeScale = Math.min(
+    PRINTIFY_ARTWORK_WIDTH_PX / contentBounds.width,
+    PRINTIFY_ARTWORK_HEIGHT_PX / contentBounds.height,
+  );
+  if (resizeScale > 1) {
+    const effectiveDpi = Math.floor(PRINTIFY_ARTWORK_DENSITY_DPI / resizeScale);
+    throw new PrintifyArtworkValidationError(
+      `Printify visible artwork resolution is insufficient: approximately ${effectiveDpi} DPI available; ${PRINTIFY_ARTWORK_DENSITY_DPI} DPI required.`,
+    );
+  }
+
   const resized = await sharp(source)
     .ensureAlpha()
     .extract(contentBounds)

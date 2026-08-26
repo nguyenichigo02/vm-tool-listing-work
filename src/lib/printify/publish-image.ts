@@ -26,7 +26,7 @@ export interface EnsureVersionedPrintifyImageInput {
 export async function ensureVersionedPrintifyImage(
   input: EnsureVersionedPrintifyImageInput,
 ): Promise<ResolvedPrintifyImage> {
-  const normalizedStoragePath = `printify/normalized/v${PRINTIFY_ASSET_VERSION}/${input.designId}.png`;
+  const normalizedStoragePath = `printify/normalized/v${PRINTIFY_ASSET_VERSION}/${input.designId}.v${PRINTIFY_ASSET_VERSION}.png`;
 
   if (input.cachedImageId && input.cachedAssetVersion === PRINTIFY_ASSET_VERSION) {
     return {

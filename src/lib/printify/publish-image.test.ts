@@ -62,13 +62,13 @@ function clientWithUploads(input: {
   error?: Error;
 }): PrintifyClient {
   return {
-    uploadImageUrl: async ({ url }: { fileName: string; url: string }) => {
-      input.calls.push(`upload-url:${url}`);
+    uploadImageUrl: async ({ fileName, url }: { fileName: string; url: string }) => {
+      input.calls.push(`upload-url:${fileName}:${url}`);
       if (input.error) throw input.error;
       return { id: input.imageId ?? "uploaded-image" };
     },
-    uploadImageBase64: async () => {
-      input.calls.push("upload-base64");
+    uploadImageBase64: async ({ fileName }: { fileName: string }) => {
+      input.calls.push(`upload-base64:${fileName}`);
       if (input.error) throw input.error;
       return { id: input.imageId ?? "uploaded-image" };
     },
@@ -91,7 +91,7 @@ test("reuses a current normalized image without reading storage or uploading", a
   assert.deepEqual(result, {
     imageId: "printify-image-1",
     assetVersion: 1,
-    normalizedStoragePath: "printify/normalized/v1/design-1.png",
+    normalizedStoragePath: "printify/normalized/v1/design-1.v1.png",
     reused: true,
   });
   assert.deepEqual(storage.calls, []);
@@ -116,18 +116,18 @@ test("normalizes and uploads again when the cached image is legacy version zero"
   assert.deepEqual(result, {
     imageId: "normalized-image-1",
     assetVersion: 1,
-    normalizedStoragePath: "printify/normalized/v1/design-1.png",
+    normalizedStoragePath: "printify/normalized/v1/design-1.v1.png",
     reused: false,
   });
   assert.deepEqual(storage.calls, [
     "read:originals/design-1.png",
-    "write:printify/normalized/v1/design-1.png",
+    "write:printify/normalized/v1/design-1.v1.png",
   ]);
   assert.deepEqual(uploadCalls, [
-    "upload-url:https://app.example.com/api/files/printify/normalized/v1/design-1.png",
+    "upload-url:design_design-1.v1.png:https://app.example.com/api/files/printify/normalized/v1/design-1.v1.png",
   ]);
   const normalized = await sharp(
-    storage.files.get("printify/normalized/v1/design-1.png"),
+    storage.files.get("printify/normalized/v1/design-1.v1.png"),
   ).metadata();
   assert.equal(normalized.width, 4200);
   assert.equal(normalized.height, 4800);
@@ -160,7 +160,7 @@ test("does not reuse a legacy image when normalization fails", async () => {
     /no visible artwork/i,
   );
   assert.deepEqual(uploadCalls, []);
-  assert.equal(storage.files.has("printify/normalized/v1/empty-design.png"), false);
+  assert.equal(storage.files.has("printify/normalized/v1/empty-design.v1.png"), false);
 });
 
 test("rejects an upload failure instead of returning the legacy image", async () => {
@@ -180,5 +180,5 @@ test("rejects an upload failure instead of returning the legacy image", async ()
       }),
     /upload failed/i,
   );
-  assert.deepEqual(uploadCalls, ["upload-base64"]);
+  assert.deepEqual(uploadCalls, ["upload-base64:design_design-1.v1.png"]);
 });

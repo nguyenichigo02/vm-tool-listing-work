@@ -48,12 +48,14 @@ import {
 import { getClientForStore } from "@/lib/printify/account";
 import {
   PrintifyApiError,
+  type PrintifyClient,
   PrintifyNotFoundError,
   PrintifyRateLimitError,
 } from "@/lib/printify/client";
 import { buildPrintifyPlacementData } from "@/lib/printify/placement-profile";
-import { createOrUpdatePrintifyProduct, ensurePrintifyImage } from "@/lib/printify/product";
+import { createOrUpdatePrintifyProduct } from "@/lib/printify/product";
 import { extractEnabledPrintifyVariantMatrix } from "@/lib/printify/product-matrix";
+import { ensureVersionedPrintifyImage } from "@/lib/printify/publish-image";
 import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import {
   buildShopifyVariantInputs,
@@ -74,8 +76,8 @@ import {
   MerchantAccountLockLostError,
   MerchantAccountLockUnavailableError,
 } from "@/lib/publish/merchant-account-lock";
-import { buildPairedPrintifyImageGroups } from "@/lib/publish/variant-groups";
 import { PUBLISH_PHASE_LABELS, type ShopifyPublishPhase } from "@/lib/publish/phases";
+import { buildPairedPrintifyImageGroups } from "@/lib/publish/variant-groups";
 import { ShopifyAuthError, ShopifyClient } from "@/lib/shopify/client";
 import { sseChannels } from "@/lib/sse/channel";
 import { getStorage } from "@/lib/storage/local-disk";
@@ -216,6 +218,50 @@ type StorageResolver = {
 };
 
 type PrintAreaByView = Partial<Record<ViewKey, PrintArea>>;
+
+async function resolveAndPersistVersionedPrintifyImage(input: {
+  client: PrintifyClient;
+  design: { id: string; storagePath: string };
+  draft: {
+    id: string;
+    printifyImageId?: string | null;
+    printifyAssetVersion?: number | null;
+  };
+  draftDesign?: {
+    id: string;
+    printifyImageId?: string | null;
+    printifyAssetVersion?: number | null;
+  } | null;
+}): Promise<string> {
+  const cacheOwner = input.draftDesign ?? input.draft;
+  const resolved = await ensureVersionedPrintifyImage({
+    client: input.client,
+    designId: input.design.id,
+    designStoragePath: input.design.storagePath,
+    cachedImageId: cacheOwner.printifyImageId,
+    cachedAssetVersion: cacheOwner.printifyAssetVersion,
+  });
+
+  if (!resolved.reused) {
+    const data = {
+      printifyImageId: resolved.imageId,
+      printifyAssetVersion: resolved.assetVersion,
+    };
+    if (input.draftDesign) {
+      await prisma.wizardDraftDesign.update({
+        where: { id: input.draftDesign.id },
+        data,
+      });
+    } else {
+      await prisma.wizardDraft.update({
+        where: { id: input.draft.id },
+        data,
+      });
+    }
+  }
+
+  return resolved.imageId;
+}
 
 function toPlacementPosition(view: ViewKey): string {
   return view.toUpperCase();
@@ -890,7 +936,7 @@ export async function runPrintifyStage(
   store: any,
   printifyApiKey: string,
   externalShopId: number | null,
-  storage: any,
+  _storage: any,
   isDryRun: boolean,
   channelId: string,
   draftId: string,
@@ -1014,10 +1060,7 @@ export async function runPrintifyStage(
       );
     }
 
-    const designPath =
-      !pair && targetDesign?.storagePath ? storage.resolvePath(targetDesign.storagePath) : null;
-
-    if (!pair && !designPath) {
+    if (!pair && !targetDesign?.storagePath) {
       await prisma.publishJob.update({
         where: { id: printifyJob.id },
         data: { status: "FAILED", lastError: "Design file not found", attempts: { increment: 1 } },
@@ -1035,7 +1078,6 @@ export async function runPrintifyStage(
       .filter((id: string) => id && !id.startsWith("custom:") && !id.startsWith("synthetic:"));
     const draftProductId =
       draftDesign?.printifyDraftProductId ?? draft.printifyDraftProductId ?? null;
-    const draftImageId = draftDesign?.printifyImageId ?? draft.printifyImageId ?? null;
     let template = draft.template;
     if (!template && draft.storeId) {
       template = await prisma.storeMockupTemplate.findFirst({
@@ -1082,25 +1124,18 @@ export async function runPrintifyStage(
       } = await getClientForStore(store.id);
 
       await markFirstExternalWriteStarted(publishAttemptId);
-      const lightImageId = await ensurePrintifyImage({
+      const lightImageId = await resolveAndPersistVersionedPrintifyImage({
         client: printifyClient,
-        designStoragePath: lightDraftDesign.design.storagePath,
-        cachedImageId: lightDraftDesign.printifyImageId,
-      });
-      await prisma.wizardDraftDesign.update({
-        where: { id: lightDraftDesign.id },
-        data: { printifyImageId: lightImageId },
+        design: lightDraftDesign.design,
+        draft,
+        draftDesign: lightDraftDesign,
       });
 
-      const darkImageId = await ensurePrintifyImage({
+      const darkImageId = await resolveAndPersistVersionedPrintifyImage({
         client: printifyClient,
-        designStoragePath: darkDraftDesign.design.storagePath,
-        cachedImageId: darkDraftDesign.printifyImageId,
-      });
-
-      await prisma.wizardDraftDesign.update({
-        where: { id: darkDraftDesign.id },
-        data: { printifyImageId: darkImageId },
+        design: darkDraftDesign.design,
+        draft,
+        draftDesign: darkDraftDesign,
       });
 
       // Map variant IDs to light vs dark color groups
@@ -1115,9 +1150,9 @@ export async function runPrintifyStage(
         printProviderId,
         preferredAccountId: merchantAccountId,
       });
-      const storeColorsForGrouping = (((draft.store as any)?.colors ??
+      const storeColorsForGrouping = ((draft.store as any)?.colors ??
         store.colors ??
-        []) as StoreColorForGrouping[]);
+        []) as StoreColorForGrouping[];
       const effectiveStoreColors = applyEffectivePrintifyColorHexes(
         storeColorsForGrouping,
         cachedVariants,
@@ -1172,17 +1207,16 @@ export async function runPrintifyStage(
           })
         : defaultPlacementData());
 
-    const printifyPlacementData = targetDesign
-        ? (buildPrintifyPlacementData({
-            printArea: printAreaForView(printAreaByView, "front"),
-            product: {
-            productType: draft.productType,
-            blueprintTitle: template?.blueprintTitle,
-            blueprintBrand: template?.blueprintBrand,
-          },
-          basePlacementData: placementData,
-        }) ?? placementData)
-      : placementData;
+    const printifyPlacementData =
+      buildPrintifyPlacementData({
+        printArea: printAreaForView(printAreaByView, "front"),
+        product: {
+          productType: draft.productType,
+          blueprintTitle: template?.blueprintTitle,
+          blueprintBrand: template?.blueprintBrand,
+        },
+        basePlacementData: placementData,
+      }) ?? placementData;
 
     // -- Calculate Variants Payload (Price & SKU) --
     let printifyVariantsPayload: any[] | undefined;
@@ -1259,6 +1293,21 @@ export async function runPrintifyStage(
       );
     }
 
+    if (!pair && targetDesign) {
+      const { client: printifyClient } = await getClientForStore(store.id);
+      await markFirstExternalWriteStarted(publishAttemptId);
+      const imageId = await resolveAndPersistVersionedPrintifyImage({
+        client: printifyClient,
+        design: targetDesign,
+        draft,
+        draftDesign,
+      });
+      const imageVariantIds = printifyVariantsPayload?.length
+        ? printifyVariantsPayload.map((variant) => variant.id)
+        : variantIds;
+      imageGroups = [{ imageId, variantIds: imageVariantIds }];
+    }
+
     try {
       if (draftProductId) {
         printifyResult = await retryWithBackoff(
@@ -1269,8 +1318,7 @@ export async function runPrintifyStage(
               draftId: draft.id,
               draftDesignId: draftDesign?.id ?? null,
               productId: draftProductId,
-              designStoragePath: designPath ?? "",
-              cachedImageId: draftImageId,
+              imageId: !pair ? (imageGroups?.[0]?.imageId ?? "") : "",
               title: listing.title,
               description: listing.descriptionHtml,
               blueprintId: template?.printifyBlueprintId ?? 0,
@@ -1302,7 +1350,6 @@ export async function runPrintifyStage(
               variants: printifyVariantsPayload,
               mockupPaths: [],
               selectedMockupIds,
-              designPath: designPath ?? undefined,
               placementMm: resolvePlacement(printifyPlacementData, "front") ?? undefined,
               printAreaMm: printAreaForView(printAreaByView, "front"),
               imageGroups,
@@ -2553,25 +2600,18 @@ async function resolvePrintifyProductPublishInput(input: {
       throw new Error("Pair design files not found in draft");
     }
 
-    const lightImageId = await ensurePrintifyImage({
+    const lightImageId = await resolveAndPersistVersionedPrintifyImage({
       client: input.printifyClient,
-      designStoragePath: lightDraftDesign.design.storagePath,
-      cachedImageId: lightDraftDesign.printifyImageId,
-    });
-    await prisma.wizardDraftDesign.update({
-      where: { id: lightDraftDesign.id },
-      data: { printifyImageId: lightImageId },
+      design: lightDraftDesign.design,
+      draft: input.draft,
+      draftDesign: lightDraftDesign,
     });
 
-    const darkImageId = await ensurePrintifyImage({
+    const darkImageId = await resolveAndPersistVersionedPrintifyImage({
       client: input.printifyClient,
-      designStoragePath: darkDraftDesign.design.storagePath,
-      cachedImageId: darkDraftDesign.printifyImageId,
-    });
-
-    await prisma.wizardDraftDesign.update({
-      where: { id: darkDraftDesign.id },
-      data: { printifyImageId: darkImageId },
+      design: darkDraftDesign.design,
+      draft: input.draft,
+      draftDesign: darkDraftDesign,
     });
 
     imageGroups = buildPairedPrintifyImageGroups({
@@ -2586,10 +2626,11 @@ async function resolvePrintifyProductPublishInput(input: {
       globalColorGroupOverrides: input.globalColorGroupOverrides,
     });
   } else if (targetDesign?.storagePath) {
-    imageId = await ensurePrintifyImage({
+    imageId = await resolveAndPersistVersionedPrintifyImage({
       client: input.printifyClient,
-      designStoragePath: targetDesign.storagePath,
-      cachedImageId: input.draftDesign?.printifyImageId ?? input.draft.printifyImageId,
+      design: targetDesign,
+      draft: input.draft,
+      draftDesign: input.draftDesign,
     });
   } else {
     throw new Error("Design file not found");
@@ -2630,8 +2671,7 @@ async function publishExistingPrintifyDraftProduct(input: {
   draftId: string;
   draftDesignId?: string | null;
   productId: string;
-  designStoragePath?: string;
-  cachedImageId?: string | null;
+  imageId: string;
   title: string;
   description: string;
   blueprintId: number;
@@ -2649,13 +2689,6 @@ async function publishExistingPrintifyDraftProduct(input: {
   imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
 }): Promise<{ printifyProductId: string }> {
   const { client, externalShopId } = await getClientForStore(input.storeId);
-  const imageId = input.imageGroups?.length
-    ? ""
-    : await ensurePrintifyImage({
-        client,
-        designStoragePath: input.designStoragePath!,
-        cachedImageId: input.cachedImageId,
-      });
 
   const commonPayload = {
     client,
@@ -2664,7 +2697,7 @@ async function publishExistingPrintifyDraftProduct(input: {
     printProviderId: input.printProviderId,
     variantIds: input.variantIds,
     variants: input.variants,
-    imageId,
+    imageId: input.imageId,
     placementData: input.placementData,
     printAreaByView: input.printAreaByView,
     title: input.title,
@@ -2673,7 +2706,7 @@ async function publishExistingPrintifyDraftProduct(input: {
   };
 
   console.log(
-    `[PublishWorker] PRINTIFY sending PUT update — product: ${input.productId}, shopId: ${externalShopId}, imageId: ${imageId}, variants: ${input.variants?.length ?? "fallback"}, blueprint: ${input.blueprintId}/${input.printProviderId}`,
+    `[PublishWorker] PRINTIFY sending PUT update — product: ${input.productId}, shopId: ${externalShopId}, imageId: ${input.imageId}, variants: ${input.variants?.length ?? "fallback"}, blueprint: ${input.blueprintId}/${input.printProviderId}`,
   );
 
   try {
@@ -2685,7 +2718,6 @@ async function publishExistingPrintifyDraftProduct(input: {
       await prisma.wizardDraftDesign.update({
         where: { id: input.draftDesignId },
         data: {
-          printifyImageId: imageId,
           printifyDraftProductId: product.productId,
           lastError: null,
         },
@@ -2694,7 +2726,6 @@ async function publishExistingPrintifyDraftProduct(input: {
       await prisma.wizardDraft.update({
         where: { id: input.draftId },
         data: {
-          printifyImageId: imageId,
           printifyDraftProductId: product.productId,
         },
       });
@@ -2728,7 +2759,6 @@ async function publishExistingPrintifyDraftProduct(input: {
         await prisma.wizardDraftDesign.update({
           where: { id: input.draftDesignId },
           data: {
-            printifyImageId: imageId,
             printifyDraftProductId: product.productId,
             lastError: null,
           },
@@ -2737,7 +2767,6 @@ async function publishExistingPrintifyDraftProduct(input: {
         await prisma.wizardDraft.update({
           where: { id: input.draftId },
           data: {
-            printifyImageId: imageId,
             printifyDraftProductId: product.productId,
           },
         });

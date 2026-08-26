@@ -123,7 +123,7 @@ describe("Printify Shopify-channel publish branch", () => {
     );
     const stageSource = source.slice(stageStart, stageEnd);
 
-    assert.match(stageSource, /const printifyPlacementData = targetDesign/);
+    assert.match(stageSource, /const printifyPlacementData =\s*\n?\s*buildPrintifyPlacementData\(/);
     assert.match(stageSource, /placementData:\s*printifyPlacementData/);
     assert.match(stageSource, /placementMm:\s*resolvePlacement\(printifyPlacementData, "front"\)/);
   });
@@ -154,7 +154,7 @@ describe("Printify Shopify-channel publish branch", () => {
 
     assert.match(
       stageSource,
-      /const storeColorsForGrouping = \(\(\(draft\.store as any\)\?\.colors \?\?\s*store\.colors \?\?\s*\[\]\) as StoreColorForGrouping\[\]\);/,
+      /const storeColorsForGrouping = \(\(draft\.store as any\)\?\.colors \?\?\s*store\.colors \?\?\s*\[\]\) as StoreColorForGrouping\[\];/,
     );
     assert.match(
       stageSource,
@@ -437,7 +437,10 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
       "await ensureVariantCostCache",
       writeMarkerIndex,
     );
-    const uploadIndex = resolverSource.indexOf("await ensurePrintifyImage", writeMarkerIndex);
+    const uploadIndex = resolverSource.indexOf(
+      "await resolveAndPersistVersionedPrintifyImage",
+      writeMarkerIndex,
+    );
 
     assert.ok(limitIndex > -1, "variant limit assertion should exist");
     assert.ok(writeMarkerIndex > limitIndex, "write marker must follow the limit assertion");
@@ -452,32 +455,19 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
     assert.match(channelSource, /if \(err instanceof PrintifyVariantLimitError\) throw err;/);
   });
 
-  it("persists each paired Printify image id immediately after its own upload", () => {
-    const uploadPattern = /const lightImageId = await ensurePrintifyImage/;
-    const uploadMatches = [...source.matchAll(new RegExp(uploadPattern.source, "g"))];
-    assert.ok(uploadMatches.length >= 2, "both pair upload branches should be covered");
+  it("routes single and paired Printify artwork through the versioned normalizer", () => {
+    assert.match(source, /import \{ ensureVersionedPrintifyImage \} from/);
+    const resolverCalls = [...source.matchAll(/await resolveAndPersistVersionedPrintifyImage\(/g)];
+    assert.ok(resolverCalls.length >= 6, "both publish paths should normalize single and pair art");
+    assert.doesNotMatch(source, /await ensurePrintifyImage\(/);
+  });
 
-    for (const match of uploadMatches) {
-      const branch = source.slice(match.index ?? 0, (match.index ?? 0) + 1400);
-      const lightUploadIndex = branch.indexOf("const lightImageId = await ensurePrintifyImage");
-      const lightPersistIndex = branch.indexOf("data: { printifyImageId: lightImageId }");
-      const darkUploadIndex = branch.indexOf("const darkImageId = await ensurePrintifyImage");
-      const darkPersistIndex = branch.indexOf("data: { printifyImageId: darkImageId }");
-
-      assert.ok(lightUploadIndex > -1, "light upload should exist");
-      assert.ok(
-        lightPersistIndex > lightUploadIndex,
-        "light image id should persist after light upload",
-      );
-      assert.ok(
-        lightPersistIndex < darkUploadIndex,
-        "light image id should persist before dark upload starts",
-      );
-      assert.ok(
-        darkPersistIndex > darkUploadIndex,
-        "dark image id should persist after dark upload",
-      );
-    }
+  it("persists the Printify image id and normalized asset version together", () => {
+    assert.match(source, /cachedAssetVersion:\s*cacheOwner\.printifyAssetVersion/);
+    assert.match(
+      source,
+      /printifyImageId:\s*resolved\.imageId,\s*printifyAssetVersion:\s*resolved\.assetVersion/,
+    );
   });
 
   it("uses garment-specific Printify placement for Shopify-channel products", () => {
