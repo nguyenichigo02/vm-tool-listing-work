@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { EnabledPrintifyVariantMatrixRow } from "@/lib/printify/product-matrix";
+import type { ShopifyGraphqlCost } from "@/lib/shopify/client";
+import { ShopifyApiError } from "@/lib/shopify/client";
 import {
+  buildTargetedVariantSearchQuery,
+  computeTargetedSearchJitterMs,
+  computeThrottleBackoffMs,
   extractExternalProductIds,
+  fetchTargetedShopifyProductCandidates,
+  isTargetedSearchDue,
   ShopifySyncTimeoutError,
+  selectSentinelSku,
   selectShopifyProductCandidate,
   toShopifyProductGid,
   waitForPrintifyShopifySync,
@@ -30,6 +38,179 @@ const printifyRows: EnabledPrintifyVariantMatrixRow[] = [
     priceCents: 3299,
   },
 ];
+
+describe("targeted Shopify sync policy", () => {
+  it("selects the first stable non-empty SKU", () => {
+    const rows = [
+      { sku: "", printifyVariantId: 1 },
+      { sku: "APP-XS-WHITE", printifyVariantId: 2 },
+      { sku: "APP-S-WHITE", printifyVariantId: 3 },
+    ] as EnabledPrintifyVariantMatrixRow[];
+
+    assert.equal(selectSentinelSku(rows), "APP-XS-WHITE");
+  });
+
+  it("builds an exact escaped SKU and sync-window query", () => {
+    assert.equal(
+      buildTargetedVariantSearchQuery("APP-XS-WHITE", "2026-08-27T08:15:40.185Z"),
+      'sku:"APP-XS-WHITE" AND updated_at:>=\'2026-08-27T08:15:40.185Z\'',
+    );
+    assert.equal(
+      buildTargetedVariantSearchQuery('APP"XS\\WHITE', "2026-08-27T08:15:40.185Z"),
+      'sku:"APP\\"XS\\\\WHITE" AND updated_at:>=\'2026-08-27T08:15:40.185Z\'',
+    );
+  });
+
+  it("waits one minute between targeted searches with stable jitter", () => {
+    const jitterMs = computeTargetedSearchJitterMs("listing-a");
+
+    assert.ok(jitterMs >= 0 && jitterMs <= 10_000);
+    assert.equal(computeTargetedSearchJitterMs("listing-a"), jitterMs);
+    assert.equal(isTargetedSearchDue(59_999 + jitterMs, 0, null, jitterMs), false);
+    assert.equal(isTargetedSearchDue(60_000 + jitterMs, 0, null, jitterMs), true);
+    assert.equal(
+      isTargetedSearchDue(119_999 + jitterMs, 0, 60_000 + jitterMs, jitterMs),
+      false,
+    );
+    assert.equal(
+      isTargetedSearchDue(120_000 + jitterMs, 0, 60_000 + jitterMs, jitterMs),
+      true,
+    );
+  });
+
+  it("computes bounded throttle backoff from available capacity", () => {
+    const floorCost: ShopifyGraphqlCost = {
+      requestedQueryCost: 29,
+      actualQueryCost: null,
+      throttleStatus: {
+        maximumAvailable: 2000,
+        currentlyAvailable: 4,
+        restoreRate: 100,
+      },
+    };
+    const ceilingCost: ShopifyGraphqlCost = {
+      requestedQueryCost: 200,
+      actualQueryCost: null,
+      throttleStatus: {
+        maximumAvailable: 2000,
+        currentlyAvailable: 0,
+        restoreRate: 1,
+      },
+    };
+
+    assert.equal(computeThrottleBackoffMs(floorCost), 15_000);
+    assert.equal(computeThrottleBackoffMs(ceilingCost), 120_000);
+    assert.equal(computeThrottleBackoffMs(null), 0);
+  });
+
+  it("uses one page and an exact SKU/time filter for targeted discovery", async () => {
+    const calls: Array<Record<string, unknown> | undefined> = [];
+    const queries: string[] = [];
+    const client = {
+      graphqlWithMetadata: async <T>(
+        query: string,
+        variables?: Record<string, unknown>,
+      ) => {
+        queries.push(query);
+        calls.push(variables);
+        return {
+          data: {
+            products: {
+              nodes: [
+                {
+                  id: "gid://shopify/Product/1",
+                  title: "Example T-shirt",
+                  handle: "example-t-shirt",
+                  createdAt: "2026-08-27T08:44:51Z",
+                  updatedAt: "2026-08-27T08:44:56Z",
+                },
+              ],
+            },
+          },
+          cost: null,
+        } as { data: T; cost: null };
+      },
+    };
+
+    const result = await fetchTargetedShopifyProductCandidates({
+      client,
+      sentinelSku: "APP-XS-WHITE",
+      syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+    });
+
+    assert.equal(result.products.length, 1);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], {
+      first: 3,
+      query: 'sku:"APP-XS-WHITE" AND updated_at:>=\'2026-08-27T08:15:40.185Z\'',
+    });
+    assert.match(queries[0], /products\(first: \$first, query: \$query, sortKey: UPDATED_AT, reverse: true\)/);
+  });
+
+  it("caps targeted discovery at three ranked product IDs", async () => {
+    const nodes = Array.from({ length: 4 }, (_, index) => ({
+      id: `gid://shopify/Product/${index + 1}`,
+      title: index === 2 ? "Target listing" : "Other listing",
+      updatedAt: `2026-08-27T08:4${index}:00Z`,
+    }));
+    const client = {
+      graphqlWithMetadata: async <T>() =>
+        ({
+          data: {
+            products: {
+              nodes,
+            },
+          },
+          cost: null,
+        }) as { data: T; cost: null },
+    };
+
+    const result = await fetchTargetedShopifyProductCandidates({
+      client,
+      sentinelSku: "APP-XS-WHITE",
+      syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+      listingTitle: "Target listing",
+    });
+
+    assert.deepEqual(
+      result.products.map((product) => product.id),
+      [
+        "gid://shopify/Product/3",
+        "gid://shopify/Product/2",
+        "gid://shopify/Product/1",
+      ],
+    );
+  });
+
+  it("propagates a structured Shopify throttle error", async () => {
+    const cost: ShopifyGraphqlCost = {
+      requestedQueryCost: 29,
+      actualQueryCost: null,
+      throttleStatus: {
+        maximumAvailable: 2000,
+        currentlyAvailable: 4,
+        restoreRate: 100,
+      },
+    };
+    const client = {
+      graphqlWithMetadata: async () => {
+        throw new ShopifyApiError("Throttled", "THROTTLED", cost);
+      },
+    };
+
+    await assert.rejects(
+      fetchTargetedShopifyProductCandidates({
+        client,
+        sentinelSku: "APP-XS-WHITE",
+        syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+      }),
+      (error: unknown) =>
+        error instanceof ShopifyApiError &&
+        error.code === "THROTTLED" &&
+        error.cost === cost,
+    );
+  });
+});
 
 describe("selectShopifyProductCandidate", () => {
   it("matches one Shopify product by exact SKU set", () => {
@@ -122,6 +303,76 @@ describe("selectShopifyProductCandidate", () => {
       null,
     );
   });
+
+  it("rejects duplicate or empty SKU sets", () => {
+    assert.equal(
+      selectShopifyProductCandidate(
+        [
+          ...printifyRows,
+          { ...printifyRows[0] },
+        ],
+        [
+          {
+            id: "gid://shopify/ProductVariant/1",
+            sku: "BLACK-S",
+            selectedOptions: [],
+            product: {
+              id: "gid://shopify/Product/10",
+              title: "Product",
+              updatedAt: "2026-07-07T00:00:00Z",
+            },
+          },
+          {
+            id: "gid://shopify/ProductVariant/2",
+            sku: "BLACK-M",
+            selectedOptions: [],
+            product: {
+              id: "gid://shopify/Product/10",
+              title: "Product",
+              updatedAt: "2026-07-07T00:00:00Z",
+            },
+          },
+        ],
+      ),
+      null,
+    );
+
+    assert.equal(
+      selectShopifyProductCandidate(printifyRows, [
+        {
+          id: "gid://shopify/ProductVariant/1",
+          sku: "BLACK-S",
+          selectedOptions: [],
+          product: {
+            id: "gid://shopify/Product/10",
+            title: "Product",
+            updatedAt: "2026-07-07T00:00:00Z",
+          },
+        },
+        {
+          id: "gid://shopify/ProductVariant/2",
+          sku: "BLACK-S",
+          selectedOptions: [],
+          product: {
+            id: "gid://shopify/Product/10",
+            title: "Product",
+            updatedAt: "2026-07-07T00:00:00Z",
+          },
+        },
+        {
+          id: "gid://shopify/ProductVariant/3",
+          sku: "BLACK-M",
+          selectedOptions: [],
+          product: {
+            id: "gid://shopify/Product/10",
+            title: "Product",
+            updatedAt: "2026-07-07T00:00:00Z",
+          },
+        },
+      ]),
+      null,
+    );
+  });
 });
 
 describe("waitForShopifyProductSync", () => {
@@ -188,6 +439,552 @@ describe("waitForShopifyProductSync", () => {
 });
 
 describe("Printify external Shopify sync", () => {
+  it("keeps ten-minute fallback discovery bounded and filtered", async () => {
+    let nowMs = 0;
+    const graphqlVariables: Array<Record<string, unknown> | undefined> = [];
+    const printifyClient = {
+      getProduct: async () => ({ external: null, variants: [] }) as any,
+    };
+    const shopifyClient = {
+      graphql: async <T>(_query: string, variables?: Record<string, unknown>) => {
+        graphqlVariables.push(variables);
+        return {
+          productVariants: {
+            nodes: [],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        } as T;
+      },
+      graphqlWithMetadata: async <T>(_query: string, variables?: Record<string, unknown>) => {
+        graphqlVariables.push(variables);
+        return {
+          data: {
+            products: {
+              nodes: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+          cost: null,
+        } as { data: T; cost: null };
+      },
+    };
+
+    await assert.rejects(
+      waitForPrintifyShopifySync({
+        listingId: "listing-budget",
+        printifyRows: [
+          {
+            printifyVariantId: 1,
+            sku: "APP-XS-WHITE",
+            colorName: "White",
+            size: "XS",
+          },
+        ] as EnabledPrintifyVariantMatrixRow[],
+        printifyShopId: 19_831_287,
+        printifyProductId: "printify-1",
+        printifyClient,
+        shopifyClient,
+        syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+        timeoutMs: 600_000,
+        intervalMs: 5_000,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+      }),
+      ShopifySyncTimeoutError,
+    );
+
+    assert.ok(graphqlVariables.length <= 10);
+    assert.ok(graphqlVariables.every((value) => value?.first === 3));
+    assert.ok(
+      graphqlVariables.every(
+        (value) => typeof value?.query === "string" && value.query.length > 0,
+      ),
+    );
+  });
+
+  it("returns from a complete Printify external product without targeted search", async () => {
+    const graphqlCalls: Array<Record<string, unknown> | undefined> = [];
+    const result = await waitForPrintifyShopifySync({
+      listingId: "listing-external",
+      printifyRows,
+      printifyShopId: 1,
+      printifyProductId: "printify-product",
+      printifyClient: {
+        getProduct: async () => ({ external: [{ id: "10" }], variants: [] }) as any,
+      },
+      shopifyClient: {
+        graphql: async <T>(_query: string, variables?: Record<string, unknown>) => {
+          graphqlCalls.push(variables);
+          return {
+            product: {
+              id: "gid://shopify/Product/10",
+              title: "Product",
+              updatedAt: "2026-08-27T08:15:45Z",
+              variants: {
+                nodes: printifyRows.map((row, index) => ({
+                  id: `gid://shopify/ProductVariant/${index + 1}`,
+                  sku: row.sku,
+                  selectedOptions: [],
+                })),
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          } as T;
+        },
+        graphqlWithMetadata: async <T>() =>
+          ({
+            data: {
+              products: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+            cost: null,
+          }) as { data: T; cost: null },
+      },
+      syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+      timeoutMs: 60_000,
+      intervalMs: 5_000,
+      now: () => 0,
+      sleep: async () => {},
+    });
+
+    assert.equal(result.shopifyProductId, "gid://shopify/Product/10");
+    assert.deepEqual(graphqlCalls, [{ id: "gid://shopify/Product/10", first: 100, after: null }]);
+  });
+
+  it("revalidates an unchanged incomplete external ID no more often than 15 seconds", async () => {
+    let nowMs = 0;
+    const validationTimes: number[] = [];
+    const foundProducts: string[] = [];
+
+    await assert.rejects(
+      waitForPrintifyShopifySync({
+        listingId: "listing-incomplete",
+        printifyRows,
+        printifyShopId: 1,
+        printifyProductId: "printify-product",
+        printifyClient: {
+          getProduct: async () => ({ external: [{ id: "10" }], variants: [] }) as any,
+        },
+        shopifyClient: {
+          graphql: async <T>(_query: string, variables?: Record<string, unknown>) => {
+            if (variables?.id) validationTimes.push(nowMs);
+            return {
+              product: {
+                id: "gid://shopify/Product/10",
+                title: "Product",
+                updatedAt: "2026-08-27T08:15:45Z",
+                variants: {
+                  nodes: [
+                    {
+                      id: "gid://shopify/ProductVariant/1",
+                      sku: "BLACK-S",
+                      selectedOptions: [],
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            } as T;
+          },
+          graphqlWithMetadata: async <T>() =>
+            ({
+              data: {
+                products: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+              cost: null,
+            }) as { data: T; cost: null },
+        },
+        syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+        timeoutMs: 45_000,
+        intervalMs: 5_000,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+        onShopifyProductFound: async ({ shopifyProductId }) => {
+          foundProducts.push(shopifyProductId);
+        },
+      }),
+      ShopifySyncTimeoutError,
+    );
+
+    assert.deepEqual(foundProducts, []);
+    assert.ok(validationTimes.length >= 2);
+    for (let index = 1; index < validationTimes.length; index += 1) {
+      assert.ok(validationTimes[index] - validationTimes[index - 1] >= 15_000);
+    }
+  });
+
+  it("validates a changed external ID immediately", async () => {
+    let nowMs = 0;
+    let printifyPolls = 0;
+    const validatedIds: string[] = [];
+    const externalIdLogs: string[][] = [];
+
+    await assert.rejects(
+      waitForPrintifyShopifySync({
+        listingId: "listing-changed-external",
+        printifyRows,
+        printifyShopId: 1,
+        printifyProductId: "printify-product",
+        printifyClient: {
+          getProduct: async () => {
+            printifyPolls += 1;
+            return {
+              external: [{ id: printifyPolls === 1 ? "10" : "11" }],
+              variants: [],
+            } as any;
+          },
+        },
+        shopifyClient: {
+          graphql: async <T>(_query: string, variables?: Record<string, unknown>) => {
+            if (variables?.id) validatedIds.push(String(variables.id));
+            return {
+              product: null,
+            } as T;
+          },
+          graphqlWithMetadata: async <T>() =>
+            ({
+              data: {
+                products: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+              cost: null,
+            }) as { data: T; cost: null },
+        },
+        syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+        timeoutMs: 20_000,
+        intervalMs: 5_000,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+        log: (message, data) => {
+          if (message.includes("external IDs changed")) {
+            externalIdLogs.push((data?.externalIds as string[]) ?? []);
+          }
+        },
+      }),
+      ShopifySyncTimeoutError,
+    );
+
+    assert.deepEqual(validatedIds.slice(0, 2), [
+      "gid://shopify/Product/10",
+      "gid://shopify/Product/11",
+    ]);
+    assert.deepEqual(externalIdLogs, [["10"], ["11"]]);
+  });
+
+  it("checks a persisted Shopify product before targeted discovery", async () => {
+    let targetedSearches = 0;
+    const result = await waitForPrintifyShopifySync({
+      listingId: "listing-persisted",
+      printifyRows,
+      printifyShopId: 1,
+      printifyProductId: "printify-product",
+      existingShopifyProductId: "gid://shopify/Product/99",
+      printifyClient: {
+        getProduct: async () => ({ external: [], variants: [] }) as any,
+      },
+      shopifyClient: {
+        graphql: async <T>(_query: string, variables?: Record<string, unknown>) =>
+          ({
+            product: variables?.id
+              ? {
+                  id: "gid://shopify/Product/99",
+                  title: "Product",
+                  updatedAt: "2026-08-27T08:15:45Z",
+                  variants: {
+                    nodes: printifyRows.map((row, index) => ({
+                      id: `gid://shopify/ProductVariant/${index + 1}`,
+                      sku: row.sku,
+                      selectedOptions: [],
+                    })),
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                }
+              : null,
+          }) as T,
+        graphqlWithMetadata: async <T>() => {
+          targetedSearches += 1;
+          return {
+            data: {
+              products: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+            cost: null,
+          } as { data: T; cost: null };
+        },
+      },
+      syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+      timeoutMs: 60_000,
+      intervalMs: 5_000,
+      now: () => 0,
+      sleep: async () => {},
+    });
+
+    assert.equal(result.shopifyProductId, "gid://shopify/Product/99");
+    assert.equal(targetedSearches, 0);
+  });
+
+  it("requires complete exact SKU matching for targeted candidates", async () => {
+    let nowMs = 0;
+    let targetedSearches = 0;
+    const result = await waitForPrintifyShopifySync({
+      listingId: "listing-targeted-match",
+      printifyRows,
+      printifyShopId: 1,
+      printifyProductId: "printify-product",
+      printifyClient: {
+        getProduct: async () => ({ external: [], variants: [] }) as any,
+      },
+      shopifyClient: {
+        graphql: async <T>(_query: string, variables?: Record<string, unknown>) => {
+          assert.ok(variables?.id);
+          return {
+            product: {
+              id: "gid://shopify/Product/42",
+              title: "Product",
+              updatedAt: "2026-08-27T08:15:45Z",
+              variants: {
+                nodes: printifyRows.map((row, index) => ({
+                  id: `gid://shopify/ProductVariant/${index + 10}`,
+                  sku: row.sku,
+                  selectedOptions: [],
+                })),
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          } as T;
+        },
+        graphqlWithMetadata: async <T>() => {
+          targetedSearches += 1;
+          return {
+            data: {
+              products: {
+                nodes: [
+                  {
+                    id: "gid://shopify/Product/42",
+                    title: "Product",
+                    updatedAt: "2026-08-27T08:15:45Z",
+                  },
+                ],
+              },
+            },
+            cost: null,
+          } as { data: T; cost: null };
+        },
+      },
+      syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+      timeoutMs: 180_000,
+      intervalMs: 5_000,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        nowMs += ms;
+      },
+    });
+
+    assert.equal(result.shopifyProductId, "gid://shopify/Product/42");
+    assert.equal(targetedSearches, 1);
+  });
+
+  it("does not choose between multiple exact targeted candidates", async () => {
+    let nowMs = 0;
+    const foundProducts: string[] = [];
+
+    await assert.rejects(
+      waitForPrintifyShopifySync({
+        listingId: "listing-targeted-ambiguous",
+        printifyRows,
+        printifyShopId: 1,
+        printifyProductId: "printify-product",
+        printifyClient: {
+          getProduct: async () => ({ external: [], variants: [] }) as any,
+        },
+        shopifyClient: {
+          graphql: async <T>(_query: string, variables?: Record<string, unknown>) => ({
+            product: {
+              id: String(variables?.id),
+              title: "Product",
+              updatedAt: "2026-08-27T08:15:45Z",
+              variants: {
+                nodes: printifyRows.map((row, index) => ({
+                  id: `${String(variables?.id)}-variant-${index}`,
+                  sku: row.sku,
+                  selectedOptions: [],
+                })),
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          }) as T,
+          graphqlWithMetadata: async <T>() =>
+            ({
+              data: {
+                products: {
+                  nodes: [
+                    {
+                      id: "gid://shopify/Product/42",
+                      title: "Product",
+                      updatedAt: "2026-08-27T08:15:45Z",
+                    },
+                    {
+                      id: "gid://shopify/Product/43",
+                      title: "Product",
+                      updatedAt: "2026-08-27T08:15:44Z",
+                    },
+                  ],
+                },
+              },
+              cost: null,
+            }) as { data: T; cost: null },
+        },
+        syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+        timeoutMs: 180_000,
+        intervalMs: 5_000,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+        onShopifyProductFound: async ({ shopifyProductId }) => {
+          foundProducts.push(shopifyProductId);
+        },
+      }),
+      ShopifySyncTimeoutError,
+    );
+
+    assert.deepEqual(foundProducts, []);
+  });
+
+  it("reports bounded Shopify discovery counters in poll snapshots", async () => {
+    let nowMs = 0;
+    const snapshots: Array<Record<string, unknown>> = [];
+
+    await assert.rejects(
+      waitForPrintifyShopifySync({
+        listingId: "listing-progress",
+        printifyRows,
+        printifyShopId: 1,
+        printifyProductId: "printify-product",
+        printifyClient: {
+          getProduct: async () => ({ external: [], variants: [] }) as any,
+        },
+        shopifyClient: {
+          graphql: async <T>() => ({ product: null }) as T,
+          graphqlWithMetadata: async <T>() =>
+            ({
+              data: {
+                products: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+              cost: null,
+            }) as { data: T; cost: null },
+        },
+        syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+        timeoutMs: 20_000,
+        intervalMs: 1_000,
+        targetedSearchIntervalMs: 1_000,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+        onPoll: async (snapshot) => {
+          snapshots.push(snapshot as unknown as Record<string, unknown>);
+        },
+      }),
+      ShopifySyncTimeoutError,
+    );
+
+    const targetedSnapshot = snapshots.find(
+      (snapshot) => snapshot.shopifyDiscoveryMode === "targeted_sku",
+    );
+    assert.ok(targetedSnapshot);
+    assert.equal(typeof targetedSnapshot.shopifyRequestCount, "number");
+    assert.equal(typeof targetedSnapshot.targetedSearchCount, "number");
+    assert.equal(typeof targetedSnapshot.externalValidationCount, "number");
+    assert.equal(typeof targetedSnapshot.nextTargetedSearchAt, "string");
+  });
+
+  it("continues Printify polling while targeted search is throttled", async () => {
+    let nowMs = 0;
+    let printifyPolls = 0;
+    const targetedTimes: number[] = [];
+    const throttleLogs: Array<Record<string, unknown>> = [];
+    const throttleCost: ShopifyGraphqlCost = {
+      requestedQueryCost: 200,
+      actualQueryCost: null,
+      throttleStatus: {
+        maximumAvailable: 2000,
+        currentlyAvailable: 0,
+        restoreRate: 1,
+      },
+    };
+
+    await assert.rejects(
+      waitForPrintifyShopifySync({
+        listingId: "listing-throttled",
+        printifyRows,
+        printifyShopId: 1,
+        printifyProductId: "printify-product",
+        printifyClient: {
+          getProduct: async () => {
+            printifyPolls += 1;
+            return { external: [], variants: [] } as any;
+          },
+        },
+        shopifyClient: {
+          graphql: async <T>() => ({ product: null }) as T,
+          graphqlWithMetadata: async <T>() => {
+            targetedTimes.push(nowMs);
+            if (targetedTimes.length === 1) {
+              throw new ShopifyApiError("Throttled", "THROTTLED", throttleCost);
+            }
+            return {
+              data: {
+                products: {
+                  nodes: [],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+              cost: null,
+            } as { data: T; cost: null };
+          },
+        },
+        syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
+        timeoutMs: 150_000,
+        intervalMs: 1_000,
+        targetedSearchIntervalMs: 1_000,
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+        log: (_message, data) => {
+          if (data?.throttleBackoffMs) throttleLogs.push(data);
+        },
+      }),
+      ShopifySyncTimeoutError,
+    );
+
+    assert.ok(targetedTimes.length >= 2);
+    assert.ok(targetedTimes[1] - targetedTimes[0] >= 120_000);
+    assert.ok(printifyPolls > targetedTimes.length);
+    assert.equal(throttleLogs[0]?.currentlyAvailable, 0);
+    assert.equal(throttleLogs[0]?.restoreRate, 1);
+    assert.equal(throttleLogs[0]?.throttleBackoffMs, 120_000);
+  });
+
   it("normalizes Printify external product references", () => {
     assert.deepEqual(
       extractExternalProductIds({ external: { id: "123", handle: "/products/a" } }),
@@ -211,10 +1008,11 @@ describe("Printify external Shopify sync", () => {
     let productPolls = 0;
     const foundProducts: Array<{ shopifyProductId: string; source: string }> = [];
     const result = await waitForPrintifyShopifySync({
+      listingId: "listing-external-fallback",
       printifyRows,
       printifyShopId: 1,
       printifyProductId: "printify-product",
-      updatedAfterIso: "2026-07-07T00:00:00Z",
+      syncWindowStartedAt: "2026-07-07T00:00:00Z",
       timeoutMs: 100,
       intervalMs: 5,
       now: () => now,
@@ -255,6 +1053,16 @@ describe("Printify external Shopify sync", () => {
             },
           } as any;
         },
+        graphqlWithMetadata: async <T>() =>
+          ({
+            data: {
+              products: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+            cost: null,
+          }) as { data: T; cost: null },
       },
       onShopifyProductFound: async (product) => {
         foundProducts.push(product);
@@ -268,19 +1076,22 @@ describe("Printify external Shopify sync", () => {
     ]);
   });
 
-  it("notifies product found only once while waiting for full SKU sync", async () => {
+  it("notifies product found only after full SKU sync", async () => {
     let now = 0;
     let productPolls = 0;
     let shopifyProductFetches = 0;
     const foundProducts: Array<{ shopifyProductId: string; source: string }> = [];
+    const foundAtFetchCounts: number[] = [];
 
     const result = await waitForPrintifyShopifySync({
+      listingId: "listing-incomplete-notification",
       printifyRows,
       printifyShopId: 1,
       printifyProductId: "printify-product",
-      updatedAfterIso: "2026-07-07T00:00:00Z",
+      syncWindowStartedAt: "2026-07-07T00:00:00Z",
       timeoutMs: 100,
       intervalMs: 5,
+      externalValidationIntervalMs: 5,
       now: () => now,
       sleep: async (ms) => {
         now += ms;
@@ -334,9 +1145,20 @@ describe("Printify external Shopify sync", () => {
             },
           } as any;
         },
+        graphqlWithMetadata: async <T>() =>
+          ({
+            data: {
+              products: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+            cost: null,
+          }) as { data: T; cost: null },
       },
       onShopifyProductFound: async (product) => {
         foundProducts.push(product);
+        foundAtFetchCounts.push(shopifyProductFetches);
       },
     });
 
@@ -345,5 +1167,6 @@ describe("Printify external Shopify sync", () => {
     assert.deepEqual(foundProducts, [
       { shopifyProductId: "gid://shopify/Product/10", source: "printify_external" },
     ]);
+    assert.deepEqual(foundAtFetchCounts, [3]);
   });
 });
