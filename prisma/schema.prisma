@@ -595,6 +595,8 @@ model WizardDraft {
   priceBySizeOverride       Json?                  @map("price_by_size_override")
   printifyDraftProductId    String?                @map("printify_draft_product_id")
   printifyImageId           String?                @map("printify_image_id")
+  printifyPublishImageId     String?                @map("printify_publish_image_id")
+  printifyPublishAssetVersion Int                   @default(0) @map("printify_publish_asset_version")
   // Custom mockup source mode
   mockupSourceMode          WizardMockupSourceMode @default(AUTO) @map("mockup_source_mode")
   updatedAt                 DateTime               @updatedAt @map("updated_at")
@@ -620,6 +622,8 @@ model WizardDraftDesign {
   designId               String   @map("design_id")
   sortOrder              Int      @default(0) @map("sort_order")
   printifyImageId        String?  @map("printify_image_id")
+  printifyPublishImageId     String? @map("printify_publish_image_id")
+  printifyPublishAssetVersion Int    @default(0) @map("printify_publish_asset_version")
   printifyDraftProductId String?  @map("printify_draft_product_id")
   lastError              String?  @map("last_error")
   createdAt              DateTime @default(now()) @map("created_at")

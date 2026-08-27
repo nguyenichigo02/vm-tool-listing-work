@@ -58,6 +58,8 @@ export async function cleanupOrphanPrintifyProducts(options: {
         data: {
           printifyDraftProductId: null,
           printifyImageId: null,
+          printifyPublishImageId: null,
+          printifyPublishAssetVersion: 0,
         },
       });
       cleanedCount++;
