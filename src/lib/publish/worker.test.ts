@@ -137,7 +137,7 @@ describe("Printify Shopify-channel publish branch", () => {
     const stageSource = source.slice(stageStart, stageEnd);
 
     assert.match(source, /buildPairedPrintifyImageGroups/);
-    assert.match(stageSource, /imageGroups = buildPairedPrintifyImageGroups\(/);
+    assert.match(stageSource, /(?:imageGroups =|return) buildPairedPrintifyImageGroups\(/);
     assert.match(stageSource, /storeColors:\s*effectiveStoreColors/);
     assert.doesNotMatch(stageSource, /resolveColorGroups/);
     assert.doesNotMatch(stageSource, /classifyColorHex/);
@@ -463,11 +463,12 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
   });
 
   it("persists the Printify image id and normalized asset version together", () => {
-    assert.match(source, /cachedAssetVersion:\s*cacheOwner\.printifyAssetVersion/);
+    assert.match(source, /cachedAssetVersion:\s*cacheOwner\.printifyPublishAssetVersion/);
     assert.match(
       source,
-      /printifyImageId:\s*resolved\.imageId,\s*printifyAssetVersion:\s*resolved\.assetVersion/,
+      /printifyPublishImageId:\s*resolved\.imageId,\s*printifyPublishAssetVersion:\s*resolved\.assetVersion/,
     );
+    assert.doesNotMatch(source, /data:\s*\{[^}]*printifyImageId:\s*resolved\.imageId/s);
   });
 
   it("uses garment-specific Printify placement for Shopify-channel products", () => {

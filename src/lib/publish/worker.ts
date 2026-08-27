@@ -224,13 +224,13 @@ async function resolveAndPersistVersionedPrintifyImage(input: {
   design: { id: string; storagePath: string };
   draft: {
     id: string;
-    printifyImageId?: string | null;
-    printifyAssetVersion?: number | null;
+    printifyPublishImageId?: string | null;
+    printifyPublishAssetVersion?: number | null;
   };
   draftDesign?: {
     id: string;
-    printifyImageId?: string | null;
-    printifyAssetVersion?: number | null;
+    printifyPublishImageId?: string | null;
+    printifyPublishAssetVersion?: number | null;
   } | null;
 }): Promise<string> {
   const cacheOwner = input.draftDesign ?? input.draft;
@@ -238,14 +238,14 @@ async function resolveAndPersistVersionedPrintifyImage(input: {
     client: input.client,
     designId: input.design.id,
     designStoragePath: input.design.storagePath,
-    cachedImageId: cacheOwner.printifyImageId,
-    cachedAssetVersion: cacheOwner.printifyAssetVersion,
+    cachedImageId: cacheOwner.printifyPublishImageId,
+    cachedAssetVersion: cacheOwner.printifyPublishAssetVersion,
   });
 
   if (!resolved.reused) {
     const data = {
-      printifyImageId: resolved.imageId,
-      printifyAssetVersion: resolved.assetVersion,
+      printifyPublishImageId: resolved.imageId,
+      printifyPublishAssetVersion: resolved.assetVersion,
     };
     if (input.draftDesign) {
       await prisma.wizardDraftDesign.update({
@@ -1123,53 +1123,73 @@ export async function runPrintifyStage(
         merchantAccountId,
       } = await getClientForStore(store.id);
 
-      await markFirstExternalWriteStarted(publishAttemptId);
-      const lightImageId = await resolveAndPersistVersionedPrintifyImage({
-        client: printifyClient,
-        design: lightDraftDesign.design,
-        draft,
-        draftDesign: lightDraftDesign,
-      });
+      const resolvedPairImageGroups = await retryWithBackoff(
+        async () => {
+          await markFirstExternalWriteStarted(publishAttemptId);
+          const lightImageId = await resolveAndPersistVersionedPrintifyImage({
+            client: printifyClient,
+            design: lightDraftDesign.design,
+            draft,
+            draftDesign: lightDraftDesign,
+          });
 
-      const darkImageId = await resolveAndPersistVersionedPrintifyImage({
-        client: printifyClient,
-        design: darkDraftDesign.design,
-        draft,
-        draftDesign: darkDraftDesign,
-      });
+          const darkImageId = await resolveAndPersistVersionedPrintifyImage({
+            client: printifyClient,
+            design: darkDraftDesign.design,
+            draft,
+            draftDesign: darkDraftDesign,
+          });
 
-      // Map variant IDs to light vs dark color groups
-      const blueprintId = template?.printifyBlueprintId ?? 0;
-      const printProviderId = template?.printifyPrintProviderId ?? 0;
-      const cachedVariants = await ensureVariantCostCache({
-        client: printifyClient,
-        printifyShopId,
-        externalShopId: pairExternalShopId,
-        tenantId,
-        blueprintId,
-        printProviderId,
-        preferredAccountId: merchantAccountId,
-      });
-      const storeColorsForGrouping = ((draft.store as any)?.colors ??
-        store.colors ??
-        []) as StoreColorForGrouping[];
-      const effectiveStoreColors = applyEffectivePrintifyColorHexes(
-        storeColorsForGrouping,
-        cachedVariants,
+          // Map variant IDs to light vs dark color groups
+          const blueprintId = template?.printifyBlueprintId ?? 0;
+          const printProviderId = template?.printifyPrintProviderId ?? 0;
+          const cachedVariants = await ensureVariantCostCache({
+            client: printifyClient,
+            printifyShopId,
+            externalShopId: pairExternalShopId,
+            tenantId,
+            blueprintId,
+            printProviderId,
+            preferredAccountId: merchantAccountId,
+          });
+          const storeColorsForGrouping = ((draft.store as any)?.colors ??
+            store.colors ??
+            []) as StoreColorForGrouping[];
+          const effectiveStoreColors = applyEffectivePrintifyColorHexes(
+            storeColorsForGrouping,
+            cachedVariants,
+          );
+
+          const globalColorGroupOverrides = await loadColorGroupOverrideMap(store.tenantId);
+          return buildPairedPrintifyImageGroups({
+            lightImageId,
+            darkImageId,
+            variants: cachedVariants.map((variant) => ({
+              id: variant.variantId,
+              colorName: variant.colorName,
+              colorHex: variant.colorHex,
+            })),
+            storeColors: effectiveStoreColors,
+            globalColorGroupOverrides,
+          });
+        },
+        printifyJob.id,
+        "PRINTIFY",
+        undefined,
+        retryOwner,
       );
-
-      const globalColorGroupOverrides = await loadColorGroupOverrideMap(store.tenantId);
-      imageGroups = buildPairedPrintifyImageGroups({
-        lightImageId,
-        darkImageId,
-        variants: cachedVariants.map((variant) => ({
-          id: variant.variantId,
-          colorName: variant.colorName,
-          colorHex: variant.colorHex,
-        })),
-        storeColors: effectiveStoreColors,
-        globalColorGroupOverrides,
-      });
+      if (!resolvedPairImageGroups) {
+        await prisma.listing.update({
+          where: { id: listingId },
+          data: { status: "PARTIAL_FAILURE" },
+        });
+        emitEvent("publish.complete", {
+          status: "PARTIAL_FAILURE",
+          reason: "Printify artwork normalization/upload failed after retries",
+        });
+        return;
+      }
+      imageGroups = resolvedPairImageGroups;
     }
 
     const blueprintIdForPlacement = template?.printifyBlueprintId ?? 0;
@@ -1294,18 +1314,38 @@ export async function runPrintifyStage(
     }
 
     if (!pair && targetDesign) {
-      const { client: printifyClient } = await getClientForStore(store.id);
-      await markFirstExternalWriteStarted(publishAttemptId);
-      const imageId = await resolveAndPersistVersionedPrintifyImage({
-        client: printifyClient,
-        design: targetDesign,
-        draft,
-        draftDesign,
-      });
-      const imageVariantIds = printifyVariantsPayload?.length
-        ? printifyVariantsPayload.map((variant) => variant.id)
-        : variantIds;
-      imageGroups = [{ imageId, variantIds: imageVariantIds }];
+      const resolvedSingleImageGroups = await retryWithBackoff(
+        async () => {
+          const { client: printifyClient } = await getClientForStore(store.id);
+          await markFirstExternalWriteStarted(publishAttemptId);
+          const imageId = await resolveAndPersistVersionedPrintifyImage({
+            client: printifyClient,
+            design: targetDesign,
+            draft,
+            draftDesign,
+          });
+          const imageVariantIds = printifyVariantsPayload?.length
+            ? printifyVariantsPayload.map((variant) => variant.id)
+            : variantIds;
+          return [{ imageId, variantIds: imageVariantIds }];
+        },
+        printifyJob.id,
+        "PRINTIFY",
+        undefined,
+        retryOwner,
+      );
+      if (!resolvedSingleImageGroups) {
+        await prisma.listing.update({
+          where: { id: listingId },
+          data: { status: "PARTIAL_FAILURE" },
+        });
+        emitEvent("publish.complete", {
+          status: "PARTIAL_FAILURE",
+          reason: "Printify artwork normalization/upload failed after retries",
+        });
+        return;
+      }
+      imageGroups = resolvedSingleImageGroups;
     }
 
     try {
@@ -1517,29 +1557,35 @@ async function runPrintifyShopifyChannelPublish(input: {
       await withPrintifyMerchantLock(merchantAccountId, async (assertLock) => {
         const publishInput = resumeExistingPrintify
           ? null
-          : await (async () => {
-              assertLock();
-              return resolvePrintifyProductPublishInput({
-                listing,
-                draft,
-                draftDesign,
-                printifyClient,
-                externalShopId,
-                printifyShopId: printifyClientContext.printifyShopId,
-                tenantId: printifyClientContext.tenantId,
-                preferredAccountId: printifyClientContext.merchantAccountId,
-                productId:
-                  listing.printifyProductId ??
-                  draftDesign?.printifyDraftProductId ??
-                  draft.printifyDraftProductId ??
-                  null,
-                globalColorGroupOverrides,
-                beforeExternalWrite: async () => {
-                  assertLock();
-                  await markFirstExternalWriteStarted(publishAttemptId);
-                },
-              });
-            })();
+          : await retryWithBackoff(
+              async () => {
+                assertLock();
+                return resolvePrintifyProductPublishInput({
+                  listing,
+                  draft,
+                  draftDesign,
+                  printifyClient,
+                  externalShopId,
+                  printifyShopId: printifyClientContext.printifyShopId,
+                  tenantId: printifyClientContext.tenantId,
+                  preferredAccountId: printifyClientContext.merchantAccountId,
+                  productId:
+                    listing.printifyProductId ??
+                    draftDesign?.printifyDraftProductId ??
+                    draft.printifyDraftProductId ??
+                    null,
+                  globalColorGroupOverrides,
+                  beforeExternalWrite: async () => {
+                    assertLock();
+                    await markFirstExternalWriteStarted(publishAttemptId);
+                  },
+                });
+              },
+              printifyJob.id,
+              "PRINTIFY",
+              undefined,
+              retryOwner,
+            );
         const printifyRecoveryData = publishInput ? buildPrintifyRecoveryData(publishInput) : null;
         if (printifyRecoveryData) {
           await prisma.publishJob.update({

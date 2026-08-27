@@ -148,7 +148,7 @@ test("ignores alpha noise below the configured threshold", async () => {
   });
 });
 
-test("rejects empty and undersized source images", async () => {
+test("rejects empty and insufficient-resolution source images", async () => {
   const empty = await buildFixture({ canvas: { width: 4500, height: 5400 } });
   const undersized = await buildFixture({
     canvas: { width: 2100, height: 2400 },
@@ -156,7 +156,26 @@ test("rejects empty and undersized source images", async () => {
   });
 
   await assert.rejects(() => normalizePrintifyArtwork(empty), /no visible artwork/i);
-  await assert.rejects(() => normalizePrintifyArtwork(undersized), /at least 4200 x 4800/i);
+  await assert.rejects(
+    () => normalizePrintifyArtwork(undersized),
+    /visible artwork.*resolution.*300 DPI/i,
+  );
+});
+
+test("accepts a 4200 x 5000 source when its effective placement resolution is sufficient", async () => {
+  const source = await buildFixture({
+    canvas: { width: 4200, height: 5000 },
+    content: { left: 0, top: 0, width: 4200, height: 5000 },
+  });
+
+  const result = await normalizePrintifyArtwork(source);
+  const outputBounds = await readVisibleBounds(result.buffer, PRINTIFY_ALPHA_THRESHOLD);
+
+  assert.ok(outputBounds);
+  assert.equal(outputBounds?.top, 0);
+  assert.equal(outputBounds?.width, 4032);
+  assert.equal(outputBounds?.height, 4800);
+  assert.equal(outputBounds?.left, 84);
 });
 
 test("rejects visible artwork that would need upscaling to reach 300 DPI", async () => {

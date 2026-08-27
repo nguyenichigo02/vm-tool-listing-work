@@ -4,6 +4,7 @@ export const PRINTIFY_ARTWORK_WIDTH_PX = 4200;
 export const PRINTIFY_ARTWORK_HEIGHT_PX = 4800;
 export const PRINTIFY_ARTWORK_DENSITY_DPI = 300;
 export const PRINTIFY_ALPHA_THRESHOLD = 8;
+export const PRINTIFY_MAX_APPROVED_PLACEMENT_SCALE = 0.86;
 
 export interface NormalizedPrintifyArtwork {
   buffer: Buffer;
@@ -31,12 +32,6 @@ export async function normalizePrintifyArtwork(source: Buffer): Promise<Normaliz
     sourceHeight = metadata.height ?? 0;
   } catch {
     throw new PrintifyArtworkValidationError("Printify artwork source is unreadable.");
-  }
-
-  if (sourceWidth < PRINTIFY_ARTWORK_WIDTH_PX || sourceHeight < PRINTIFY_ARTWORK_HEIGHT_PX) {
-    throw new PrintifyArtworkValidationError(
-      `Printify artwork source must be at least ${PRINTIFY_ARTWORK_WIDTH_PX} x ${PRINTIFY_ARTWORK_HEIGHT_PX} pixels.`,
-    );
   }
 
   const { data, info } = await sharp(source).ensureAlpha().raw().toBuffer({
@@ -71,8 +66,10 @@ export async function normalizePrintifyArtwork(source: Buffer): Promise<Normaliz
     PRINTIFY_ARTWORK_WIDTH_PX / contentBounds.width,
     PRINTIFY_ARTWORK_HEIGHT_PX / contentBounds.height,
   );
-  if (resizeScale > 1) {
-    const effectiveDpi = Math.floor(PRINTIFY_ARTWORK_DENSITY_DPI / resizeScale);
+  const effectiveDpi = Math.floor(
+    PRINTIFY_ARTWORK_DENSITY_DPI / (resizeScale * PRINTIFY_MAX_APPROVED_PLACEMENT_SCALE),
+  );
+  if (effectiveDpi < PRINTIFY_ARTWORK_DENSITY_DPI) {
     throw new PrintifyArtworkValidationError(
       `Printify visible artwork resolution is insufficient: approximately ${effectiveDpi} DPI available; ${PRINTIFY_ARTWORK_DENSITY_DPI} DPI required.`,
     );
