@@ -6,6 +6,32 @@ import type { ShopInfo } from "./types";
 
 const DEFAULT_SHOPIFY_API_VERSION = "2025-04";
 
+export type ShopifyGraphqlThrottleStatus = {
+  maximumAvailable: number;
+  currentlyAvailable: number;
+  restoreRate: number;
+};
+
+export type ShopifyGraphqlCost = {
+  requestedQueryCost: number;
+  actualQueryCost: number | null;
+  throttleStatus: ShopifyGraphqlThrottleStatus;
+};
+
+export type ShopifyGraphqlResult<T> = {
+  data: T;
+  cost: ShopifyGraphqlCost | null;
+};
+
+type ShopifyGraphqlResponse<T> = {
+  data?: T;
+  errors?: Array<{
+    message: string;
+    extensions?: { code?: unknown };
+  }>;
+  extensions?: { cost?: unknown };
+};
+
 export class ShopifyClient {
   private domain: string;
   private accessToken: string;
@@ -25,6 +51,14 @@ export class ShopifyClient {
    * Execute GraphQL query/mutation
    */
   async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+    const result = await this.graphqlWithMetadata<T>(query, variables);
+    return result.data;
+  }
+
+  async graphqlWithMetadata<T>(
+    query: string,
+    variables?: Record<string, unknown>,
+  ): Promise<ShopifyGraphqlResult<T>> {
     const response = await fetch(this.graphqlUrl, {
       method: "POST",
       headers: {
@@ -43,17 +77,25 @@ export class ShopifyClient {
       throw new ShopifyApiError(`Shopify API error (${response.status}): ${text}`);
     }
 
-    const json = (await response.json()) as { data?: T; errors?: Array<{ message: string }> };
+    const json = (await response.json()) as ShopifyGraphqlResponse<T>;
+    const cost = parseShopifyGraphqlCost(json.extensions?.cost);
 
     if (json.errors && json.errors.length > 0) {
-      throw new ShopifyApiError(json.errors.map((e) => e.message).join("; "));
+      const code = json.errors.find(
+        (error) => typeof error.extensions?.code === "string",
+      )?.extensions?.code;
+      throw new ShopifyApiError(
+        json.errors.map((error) => error.message).join("; "),
+        typeof code === "string" ? code : undefined,
+        cost,
+      );
     }
 
     if (!json.data) {
-      throw new ShopifyApiError("No data in Shopify response");
+      throw new ShopifyApiError("No data in Shopify response", undefined, cost);
     }
 
-    return json.data;
+    return { data: json.data, cost };
   }
 
   /**
@@ -104,8 +146,56 @@ export class ShopifyAuthError extends Error {
 }
 
 export class ShopifyApiError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    public readonly code?: string,
+    public readonly cost?: ShopifyGraphqlCost | null,
+  ) {
     super(message);
     this.name = "ShopifyApiError";
   }
+}
+
+function parseShopifyGraphqlCost(value: unknown): ShopifyGraphqlCost | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const cost = value as Record<string, unknown>;
+  const throttleStatus = cost.throttleStatus;
+  if (
+    !throttleStatus ||
+    typeof throttleStatus !== "object" ||
+    Array.isArray(throttleStatus)
+  ) {
+    return null;
+  }
+
+  const status = throttleStatus as Record<string, unknown>;
+  const requestedQueryCost = cost.requestedQueryCost;
+  const actualQueryCost = cost.actualQueryCost;
+  const maximumAvailable = status.maximumAvailable;
+  const currentlyAvailable = status.currentlyAvailable;
+  const restoreRate = status.restoreRate;
+
+  if (
+    !isFiniteNumber(requestedQueryCost) ||
+    !(actualQueryCost === null || isFiniteNumber(actualQueryCost)) ||
+    !isFiniteNumber(maximumAvailable) ||
+    !isFiniteNumber(currentlyAvailable) ||
+    !isFiniteNumber(restoreRate)
+  ) {
+    return null;
+  }
+
+  return {
+    requestedQueryCost,
+    actualQueryCost,
+    throttleStatus: {
+      maximumAvailable,
+      currentlyAvailable,
+      restoreRate,
+    },
+  };
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }

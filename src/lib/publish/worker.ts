@@ -99,8 +99,8 @@ import {
   repairAndVerifyShopifyPostSync,
 } from "./shopify-post-sync";
 import {
-  ShopifySyncTimeoutError,
   type ShopifySyncMatch,
+  ShopifySyncTimeoutError,
   waitForPrintifyShopifySync,
 } from "./shopify-sync";
 import { resolvePublishStrategy } from "./strategy";
@@ -169,6 +169,78 @@ async function markFirstExternalWriteStarted(publishAttemptId: string | null | u
       firstExternalWriteStartedAt: new Date(),
     },
   });
+}
+
+export function resolveShopifySyncWindowStartedAt(input: {
+  attemptLineage: Array<{
+    firstExternalWriteStartedAt?: string | Date | null;
+    startedAt?: string | Date | null;
+  }>;
+  listingCreatedAt?: string | Date | null;
+  currentWorkerStartedAt: string | Date;
+}): string {
+  return (
+    earliestIso(input.attemptLineage.map((attempt) => attempt.firstExternalWriteStartedAt)) ??
+    earliestIso(input.attemptLineage.map((attempt) => attempt.startedAt)) ??
+    earliestIso([input.listingCreatedAt]) ??
+    toIso(input.currentWorkerStartedAt)
+  );
+}
+
+function earliestIso(values: Array<string | Date | null | undefined>): string | null {
+  let earliest: { timestamp: number; iso: string } | null = null;
+  for (const value of values) {
+    if (value === null || value === undefined) continue;
+    const date = value instanceof Date ? value : new Date(value);
+    const timestamp = date.getTime();
+    if (!Number.isFinite(timestamp)) continue;
+    const iso = date.toISOString();
+    if (!earliest || timestamp < earliest.timestamp) {
+      earliest = { timestamp, iso };
+    }
+  }
+  return earliest?.iso ?? null;
+}
+
+function toIso(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function resolvePublishAttemptLineage(
+  attempts: Array<{
+    id: string;
+    resumeFromAttemptId: string | null;
+    firstExternalWriteStartedAt: Date | null;
+    startedAt: Date | null;
+    createdAt: Date;
+  }>,
+  currentAttemptId: string | null | undefined,
+): Array<{
+  firstExternalWriteStartedAt: Date | null;
+  startedAt: Date | null;
+}> {
+  const byId = new Map(attempts.map((attempt) => [attempt.id, attempt]));
+  let current = currentAttemptId ? byId.get(currentAttemptId) : undefined;
+  if (!current) {
+    current = [...attempts].sort(
+      (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
+    )[0];
+  }
+
+  const lineage: Array<{
+    firstExternalWriteStartedAt: Date | null;
+    startedAt: Date | null;
+  }> = [];
+  const visited = new Set<string>();
+  while (current && !visited.has(current.id)) {
+    visited.add(current.id);
+    lineage.push({
+      firstExternalWriteStartedAt: current.firstExternalWriteStartedAt,
+      startedAt: current.startedAt,
+    });
+    current = current.resumeFromAttemptId ? byId.get(current.resumeFromAttemptId) : undefined;
+  }
+  return lineage;
 }
 
 export function generateIdempotencyKey(draftId: string, tenantId: string, scope = ""): string {
@@ -479,6 +551,15 @@ export async function runPublishWorker(
       where: { id: listingId },
       include: {
         variants: true,
+        publishAttempts: {
+          select: {
+            id: true,
+            resumeFromAttemptId: true,
+            firstExternalWriteStartedAt: true,
+            startedAt: true,
+            createdAt: true,
+          },
+        },
         publishJobs: options.publishAttemptId
           ? { where: { publishAttemptId: options.publishAttemptId } }
           : true,
@@ -1552,7 +1633,15 @@ async function runPrintifyShopifyChannelPublish(input: {
     return;
   }
 
-  const startedAtIso = new Date().toISOString();
+  const currentWorkerStartedAt = new Date().toISOString();
+  const syncWindowStartedAt = resolveShopifySyncWindowStartedAt({
+    attemptLineage: resolvePublishAttemptLineage(
+      Array.isArray(listing.publishAttempts) ? listing.publishAttempts : [],
+      publishAttemptId ?? listing.activePublishAttemptId,
+    ),
+    listingCreatedAt: listing.createdAt,
+    currentWorkerStartedAt,
+  });
   const printifyClientContext = await getClientForStore(store.id);
   const {
     client: printifyClient,
@@ -1865,31 +1954,44 @@ async function runPrintifyShopifyChannelPublish(input: {
     });
 
     let syncMatch: ShopifySyncMatch;
+    let latestShopifySyncProgress: Prisma.InputJsonObject | null = null;
     try {
       syncMatch = await waitForPrintifyShopifySync({
+        listingId,
         printifyClient,
         printifyShopId: externalShopId,
         printifyProductId: resolvedPrintifyProductResult.productId,
         existingShopifyProductId: listing.shopifyProductId,
         shopifyClient: new ShopifyClient(store.shopifyDomain!, shopifyAccessToken),
         printifyRows: resolvedPrintifyRows,
-        updatedAfterIso: startedAtIso,
+        syncWindowStartedAt,
         title: listing.title,
         timeoutMs: 600_000,
         intervalMs: 5_000,
         onPoll: async (snapshot) => {
+          const shopifySync = {
+            elapsedMs: snapshot.elapsedMs,
+            externalCount: snapshot.externalCount,
+            candidateCount: snapshot.candidateCount,
+            bestOverlap: snapshot.bestOverlap,
+            bestCandidate: snapshot.bestCandidate,
+            shopifyDiscoveryMode: snapshot.shopifyDiscoveryMode,
+            shopifyRequestCount: snapshot.shopifyRequestCount,
+            targetedSearchCount: snapshot.targetedSearchCount,
+            externalValidationCount: snapshot.externalValidationCount,
+            lastTargetedSearchAt: snapshot.lastTargetedSearchAt,
+            nextTargetedSearchAt: snapshot.nextTargetedSearchAt,
+            requestedQueryCost: snapshot.requestedQueryCost,
+            currentlyAvailable: snapshot.currentlyAvailable,
+            throttleBackoffMs: snapshot.throttleBackoffMs,
+          };
+          latestShopifySyncProgress = shopifySync;
           await prisma.publishJob.update({
             where: { id: shopifyJob.id },
             data: {
-              progressData: {
-                shopifySync: {
-                  elapsedMs: snapshot.elapsedMs,
-                  externalCount: snapshot.externalCount,
-                  candidateCount: snapshot.candidateCount,
-                  bestOverlap: snapshot.bestOverlap,
-                  bestCandidate: snapshot.bestCandidate,
-                },
-              },
+              progressData: mergeProgressData(shopifyJob.progressData, {
+                shopifySync,
+              }),
             },
           });
         },
@@ -1920,7 +2022,15 @@ async function runPrintifyShopifyChannelPublish(input: {
           status: "FAILED",
           lastError: message,
           lastErrorCode,
-          progressData: technicalError ? { technicalError } : Prisma.DbNull,
+          progressData:
+            latestShopifySyncProgress || technicalError
+              ? mergeProgressData(shopifyJob.progressData, {
+                  ...(latestShopifySyncProgress
+                    ? { shopifySync: latestShopifySyncProgress }
+                    : {}),
+                  ...(technicalError ? { technicalError } : {}),
+                })
+              : Prisma.DbNull,
           completedAt: new Date(),
         },
       });

@@ -11,9 +11,61 @@ import {
   resolvePrintifyTagsForShopify,
   resolvePublishVariantIds,
   resolveShopifyMockupMedia,
+  resolveShopifySyncWindowStartedAt,
   selectTagsForShopify,
   validateVariantSkus,
 } from "./worker";
+
+describe("Shopify sync window lineage", () => {
+  it("uses the earliest external-write timestamp across a retry lineage", () => {
+    const value = resolveShopifySyncWindowStartedAt({
+      listingCreatedAt: "2026-08-27T08:14:19.183Z",
+      currentWorkerStartedAt: "2026-08-27T08:52:40.326Z",
+      attemptLineage: [
+        {
+          firstExternalWriteStartedAt: "2026-08-27T08:15:40.185Z",
+          startedAt: "2026-08-27T08:15:40.059Z",
+        },
+        {
+          firstExternalWriteStartedAt: null,
+          startedAt: "2026-08-27T08:52:40.326Z",
+        },
+      ],
+    });
+
+    assert.equal(value, "2026-08-27T08:15:40.185Z");
+  });
+
+  it("falls back from attempt starts to listing and worker timestamps", () => {
+    assert.equal(
+      resolveShopifySyncWindowStartedAt({
+        listingCreatedAt: "2026-08-27T08:14:19.183Z",
+        currentWorkerStartedAt: "2026-08-27T08:52:40.326Z",
+        attemptLineage: [
+          { firstExternalWriteStartedAt: null, startedAt: "2026-08-27T08:30:00.000Z" },
+          { firstExternalWriteStartedAt: null, startedAt: "2026-08-27T08:20:00.000Z" },
+        ],
+      }),
+      "2026-08-27T08:20:00.000Z",
+    );
+    assert.equal(
+      resolveShopifySyncWindowStartedAt({
+        listingCreatedAt: "2026-08-27T08:14:19.183Z",
+        currentWorkerStartedAt: "2026-08-27T08:52:40.326Z",
+        attemptLineage: [],
+      }),
+      "2026-08-27T08:14:19.183Z",
+    );
+    assert.equal(
+      resolveShopifySyncWindowStartedAt({
+        listingCreatedAt: null,
+        currentWorkerStartedAt: "2026-08-27T08:52:40.326Z",
+        attemptLineage: [],
+      }),
+      "2026-08-27T08:52:40.326Z",
+    );
+  });
+});
 
 describe("runPublishWorker organization collections source", () => {
   const source = readFileSync(new URL("./worker.ts", import.meta.url), "utf8");
@@ -185,6 +237,49 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
     assert.match(source, /timeoutMs:\s*600_000/);
   });
 
+  it("passes the lineage-derived Shopify sync window to the optimized poller", () => {
+    assert.match(
+      source,
+      /publishAttempts:\s*\{\s*select:\s*\{[\s\S]*?resumeFromAttemptId:\s*true,[\s\S]*?firstExternalWriteStartedAt:\s*true,/,
+    );
+    assert.match(
+      channelSource,
+      /const syncWindowStartedAt = resolveShopifySyncWindowStartedAt\([\s\S]*?resolvePublishAttemptLineage\(/,
+    );
+    assert.match(
+      channelSource,
+      /await waitForPrintifyShopifySync\(\{[\s\S]*?listingId,[\s\S]*?syncWindowStartedAt,/,
+    );
+    assert.doesNotMatch(channelSource, /updatedAfterIso:/);
+  });
+
+  it("retains the latest Shopify request telemetry when sync reaches a terminal error", () => {
+    assert.match(channelSource, /let latestShopifySyncProgress: Prisma\.InputJsonObject \| null = null/);
+    assert.match(channelSource, /latestShopifySyncProgress = shopifySync/);
+    assert.match(
+      channelSource,
+      /progressData:\s*latestShopifySyncProgress \|\| technicalError\s*\n?\s*\? mergeProgressData\(/,
+    );
+  });
+
+  it("does not issue Printify writes when retrying an existing Printify product", () => {
+    assert.match(
+      channelSource,
+      /const publishInput = resumeExistingPrintify\s*\n?\s*\?\s*null\s*:/,
+    );
+    const publishIndex = channelSource.indexOf("await printifyClient.publishProduct(");
+    const publishGuardIndex = channelSource.lastIndexOf(
+      "if (!resumeExistingPrintify)",
+      publishIndex,
+    );
+    assert.ok(publishIndex > -1, "Printify publishProduct should remain in the fresh path");
+    assert.ok(
+      publishGuardIndex > -1 && publishGuardIndex < publishIndex,
+      "Printify publishProduct must remain guarded by resumeExistingPrintify",
+    );
+    assert.match(channelSource, /else if \(publishInput\) \{/);
+  });
+
   it("keeps the Printify request gate open through sync and closes it once in finally", () => {
     const closeCalls = channelSource.match(/closePrintifyClient\(\)/g) ?? [];
     const syncIndex = channelSource.indexOf("await waitForPrintifyShopifySync(");
@@ -199,10 +294,11 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
   });
 
   it("classifies a bounded Shopify sync timeout with a stable terminal code", () => {
-    assert.match(
-      source,
-      /import\s*\{\s*ShopifySyncTimeoutError,\s*type ShopifySyncMatch,\s*waitForPrintifyShopifySync,\s*\}\s*from "\.\/shopify-sync"/,
-    );
+    const shopifySyncImport =
+      source.match(/import\s*\{([\s\S]*?)\}\s*from "\.\/shopify-sync"/)?.[1] ?? "";
+    assert.match(shopifySyncImport, /ShopifySyncTimeoutError/);
+    assert.match(shopifySyncImport, /type ShopifySyncMatch/);
+    assert.match(shopifySyncImport, /waitForPrintifyShopifySync/);
     assert.match(channelSource, /const isSyncTimeout = err instanceof ShopifySyncTimeoutError/);
     assert.match(
       channelSource,
