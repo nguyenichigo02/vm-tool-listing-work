@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getPlacementForView } from "../placement/views";
 import type { PlacementData } from "../placement/types";
+import { getPlacementForView } from "../placement/views";
 import {
   buildPrintifyPlacementData,
   getPrintifyPlacementProfile,
@@ -13,11 +13,6 @@ const PRINT_AREA = {
   widthMm: 355.6,
   heightMm: 406.4,
   safeMarginMm: 3,
-};
-
-const DESIGN_14X16 = {
-  widthPx: 1400,
-  heightPx: 1600,
 };
 
 test("resolves the six garment names with specific precedence", () => {
@@ -56,7 +51,6 @@ test("keeps the approved Printify UI ratios in the profile table", () => {
 test("builds the Printify front placement from scale and top-left percentages", () => {
   const data = buildPrintifyPlacementData({
     printArea: PRINT_AREA,
-    design: DESIGN_14X16,
     product: { blueprintTitle: "Unisex Heavy Cotton T-Shirt" },
   });
   assert.ok(data);
@@ -108,7 +102,6 @@ test("serializes each approved profile to Printify center coordinates", () => {
   for (const profile of expected) {
     const placementData = buildPrintifyPlacementData({
       printArea: PRINT_AREA,
-      design: DESIGN_14X16,
       product: { productType: profile.product },
     });
     assert.ok(placementData);
@@ -144,10 +137,42 @@ test("serializes each approved profile to Printify center coordinates", () => {
   }
 });
 
+test("keeps normalized V-neck placement on the production print area", () => {
+  const placementData = buildPrintifyPlacementData({
+    printArea: { widthMm: 227, heightMm: 258.3, safeMarginMm: 3 },
+    product: { productType: "V-Neck" },
+  });
+  assert.ok(placementData);
+
+  const payload = buildPrintifyProductPayload({
+    title: "Normalized V-neck placement",
+    description: "Normalized V-neck placement",
+    blueprintId: 972,
+    printProviderId: 39,
+    variantIds: [101],
+    imageId: "normalized-image",
+    placementData,
+    printAreaByView: {
+      front: { widthMm: 227, heightMm: 258.3, safeMarginMm: 3 },
+    },
+  }) as {
+    print_areas: Array<{
+      placeholders: Array<{
+        images: Array<{ x: number; y: number; scale: number; angle: number }>;
+      }>;
+    }>;
+  };
+
+  const image = payload.print_areas[0].placeholders[0].images[0];
+  assert.deepEqual(
+    { x: image.x, y: image.y, scale: image.scale, angle: image.angle },
+    { x: 0.37, y: 0.325, scale: 0.65, angle: 0 },
+  );
+});
+
 test("replaces only the Printify front placement and preserves other views", () => {
   const existing = buildPrintifyPlacementData({
     printArea: PRINT_AREA,
-    design: DESIGN_14X16,
     product: { blueprintTitle: "Unisex Heavy Cotton T-Shirt" },
   });
   assert.ok(existing);
@@ -174,7 +199,6 @@ test("replaces only the Printify front placement and preserves other views", () 
 
   const replaced = buildPrintifyPlacementData({
     printArea: PRINT_AREA,
-    design: DESIGN_14X16,
     product: { blueprintTitle: "Unisex Heavy Cotton T-Shirt" },
     basePlacementData: withBack,
   });
@@ -192,7 +216,6 @@ test("returns null for an unknown non-garment instead of applying a T-shirt prof
   assert.equal(
     buildPrintifyPlacementData({
       printArea: PRINT_AREA,
-      design: DESIGN_14X16,
       product: { blueprintTitle: "Ceramic Mug" },
     }),
     null,

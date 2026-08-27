@@ -45,7 +45,6 @@ import {
   VIEW_LABELS,
 } from "@/lib/placement/views";
 import {
-  type CatalogVariantFreshness,
   type CatalogVariantGroup,
   readCatalogVariantResponse,
 } from "@/lib/printify/catalog-variant-response";
@@ -2409,7 +2408,6 @@ function EditorVariantsStep({
   const [variantGroups, setVariantGroups] = useState<CatalogVariantGroup[]>([]);
   const [loadingVariants, setLoadingVariants] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
-  const [catalogFreshness, setCatalogFreshness] = useState<CatalogVariantFreshness | null>(null);
   const [colorSearch, setColorSearch] = useState("");
 
   const [sizes, setSizes] = useState<SizeOption[]>([]);
@@ -2436,7 +2434,6 @@ function EditorVariantsStep({
       const data = await readCatalogVariantResponse(response);
       if (signal?.aborted) return;
       setVariantGroups(data.variantGroups);
-      setCatalogFreshness(data.freshness);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") return;
       console.error("Failed to load variants:", error);
@@ -2453,7 +2450,6 @@ function EditorVariantsStep({
   useEffect(() => {
     const controller = new AbortController();
     setVariantGroups([]);
-    setCatalogFreshness(null);
     void fetchVariants(controller.signal);
     return () => controller.abort();
   }, [fetchVariants]);
@@ -2647,23 +2643,6 @@ function EditorVariantsStep({
             >
               <RefreshCw size={12} className={loadingVariants ? "animate-spin" : ""} /> Thử lại
             </button>
-          </div>
-        )}
-
-        {!variantError && catalogFreshness && catalogFreshness !== "fresh" && (
-          <div
-            className="flex items-center gap-2"
-            style={{
-              padding: "8px 14px",
-              marginBottom: 12,
-              borderRadius: 8,
-              background: "rgba(245,158,11,0.1)",
-              border: "1px solid rgba(245,158,11,0.2)",
-              fontSize: "0.82rem",
-            }}
-          >
-            <AlertTriangle size={14} style={{ color: "#f59e0b", flexShrink: 0 }} />
-            <span>Đang hiển thị catalog đã lưu; hệ thống đang cập nhật dữ liệu từ Printify.</span>
           </div>
         )}
 

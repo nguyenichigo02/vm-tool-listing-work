@@ -9,6 +9,7 @@ import {
   type ViewKey,
 } from "../placement/types";
 import { getStorage } from "../storage/local-disk";
+import type { StorageProvider } from "../storage/types";
 import {
   type PrintifyClient,
   PrintifyNotFoundError,
@@ -42,7 +43,7 @@ export interface EnsurePrintifyImageInput {
   client: PrintifyClient;
   designStoragePath: string;
   cachedImageId?: string | null;
-  storage?: ReturnType<typeof getStorage>;
+  storage?: Pick<StorageProvider, "getBuffer">;
   publicBaseUrl?: string | null;
 }
 

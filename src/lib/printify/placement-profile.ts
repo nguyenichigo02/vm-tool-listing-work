@@ -24,11 +24,6 @@ export interface PrintifyPlacementProfile {
   top: number;
 }
 
-export interface PrintifyPlacementDesign {
-  widthPx: number;
-  heightPx: number;
-}
-
 export const PRINTIFY_PLACEMENT_PROFILES: Readonly<
   Record<PrintifyGarmentType, PrintifyPlacementProfile>
 > = {
@@ -72,12 +67,11 @@ export function getPrintifyPlacementProfile(
 
 /**
  * Convert the approved Printify editor values into the app's mm placement model.
- * Width/height are derived from the actual print area and artwork aspect ratio;
- * Printify's API receives the normalized center x/y and scale later.
+ * Published artwork is normalized to the approved 4200x4800 canvas first, so
+ * width and height use the same scale against the Printify print area.
  */
 export function buildPrintifyPlacementData(input: {
   printArea: PrintArea;
-  design: PrintifyPlacementDesign;
   product: PrintifyProductTypeInput;
   basePlacementData?: PlacementData | null;
 }): PlacementData | null {
@@ -87,10 +81,8 @@ export function buildPrintifyPlacementData(input: {
   const profile = getPrintifyPlacementProfile(garment);
   if (!profile) return null;
 
-  const designWidth = input.design.widthPx > 0 ? input.design.widthPx : 1;
-  const designHeight = input.design.heightPx > 0 ? input.design.heightPx : 1;
   const widthMm = input.printArea.widthMm * profile.scale;
-  const heightMm = widthMm * (designHeight / designWidth);
+  const heightMm = input.printArea.heightMm * profile.scale;
 
   const placement: Placement = {
     xMm: input.printArea.widthMm * profile.left,
