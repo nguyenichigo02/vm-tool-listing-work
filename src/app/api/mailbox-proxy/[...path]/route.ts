@@ -653,9 +653,9 @@ async function handler(
     return handleUploadComposerAttachment(request, session.tenantId, session.id, attachmentMatch[1]);
   }
 
-  const labelsMatch = proxyPath.match(/^\/conversations\/(\d+)\/labels$/);
+  const labelsMatch = proxyPath.match(/^\/conversations\/([^/]+)\/labels$/);
   if (method === "PUT" && labelsMatch) {
-    return handleReplaceConversationLabels(request, session.tenantId, session.id, Number(labelsMatch[1]));
+    return handleReplaceConversationLabels(request, session.tenantId, session.id, labelsMatch[1]);
   }
 
   await logAudit({
@@ -2163,7 +2163,7 @@ async function handleReplaceConversationLabels(
   request: NextRequest,
   tenantId: string,
   actorUserId: string,
-  ticketId: number,
+  conversationToken: string,
 ) {
   const body = await request.json().catch(() => null);
   const parsed = replaceConversationLabelsSchema.safeParse(body);
@@ -2171,10 +2171,13 @@ async function handleReplaceConversationLabels(
     return json({ error: "Validation failed", details: parsed.error.flatten() }, 400);
   }
 
+  const token = parseConversationToken(conversationToken);
+  if (!token) return errorJson("Conversation not found", 404);
+
   const mailbox = await requireProvisionedMailbox(tenantId, parsed.data.storeId, parsed.data.mailboxId);
   if (!mailbox) return errorJson("Forbidden — mailbox not found or inactive", 403);
   const conversation = await prisma.mailboxConversation.findFirst({
-    where: { mailboxId: mailbox.id, rtTicketId: ticketId },
+    where: conversationWhere(mailbox.id, token),
     include: { labels: true },
   });
   if (!conversation) return errorJson("Conversation not found", 404);
