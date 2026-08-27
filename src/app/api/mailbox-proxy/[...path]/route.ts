@@ -149,6 +149,7 @@ function normalizeCachedGmailThreadMessage(input: {
     contentType: string | null;
     direction: "INBOUND" | "OUTBOUND";
     attachmentsScannedAt: Date | null;
+    attachmentScanVersion: number;
   };
   conversationId: string | number;
   fallbackSubject?: string | null;
@@ -183,6 +184,7 @@ type CachedGmailThread = {
     contentType: string | null;
     direction: "INBOUND" | "OUTBOUND";
     attachmentsScannedAt: Date | null;
+    attachmentScanVersion: number;
   }>;
   complete: boolean;
   needsRefresh: boolean;
@@ -210,6 +212,7 @@ async function cachedGmailThreadMessages(
       contentType: true,
       direction: true,
       attachmentsScannedAt: true,
+      attachmentScanVersion: true,
     },
   });
   return { links, ...inspectGmailThreadCache(links, expectedCount) };

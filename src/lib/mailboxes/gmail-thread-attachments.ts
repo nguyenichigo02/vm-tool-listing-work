@@ -80,8 +80,24 @@ export function mergeThreadAttachmentsByMessageId(
   const merged = new Map<string, GmailThreadAttachment[]>();
   for (const map of maps) {
     for (const [gmailMessageId, attachments] of map) {
-      merged.set(gmailMessageId, [...(merged.get(gmailMessageId) ?? []), ...attachments]);
+      const current = merged.get(gmailMessageId) ?? [];
+      const seen = new Set(current.map(attachmentIdentity));
+      for (const attachment of attachments) {
+        const identity = attachmentIdentity(attachment);
+        if (seen.has(identity)) continue;
+        current.push(attachment);
+        seen.add(identity);
+      }
+      merged.set(gmailMessageId, current);
     }
   }
   return merged;
+}
+
+function attachmentIdentity(attachment: GmailThreadAttachment): string {
+  return [
+    attachment.filename.normalize("NFKC").trim().toLowerCase(),
+    attachment.contentType.trim().toLowerCase(),
+    attachment.size,
+  ].join("\u0000");
 }

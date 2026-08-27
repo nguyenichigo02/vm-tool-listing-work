@@ -1,8 +1,10 @@
 import { hasUnresolvedInlineImageReference } from "./email-body-renderer";
+import { GMAIL_ATTACHMENT_SCAN_VERSION } from "./gmail-attachment-scan-policy";
 
 export type GmailThreadCacheLink = {
   body?: string | null;
   attachmentsScannedAt?: Date | null;
+  attachmentScanVersion?: number;
 };
 
 export type GmailThreadCacheInspection = {
@@ -16,7 +18,13 @@ export function inspectGmailThreadCache(
   expectedCount: number | null | undefined,
 ): GmailThreadCacheInspection {
   const complete = links.length > 0 && (!expectedCount || links.length >= expectedCount);
-  const needsAttachmentRepair = complete && links.some((link) => !link.attachmentsScannedAt);
+  const needsAttachmentRepair =
+    complete &&
+    links.some(
+      (link) =>
+        !link.attachmentsScannedAt ||
+        (link.attachmentScanVersion ?? 0) < GMAIL_ATTACHMENT_SCAN_VERSION,
+    );
   return {
     complete,
     needsRefresh:

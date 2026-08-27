@@ -106,7 +106,9 @@ function dependencies() {
       },
     ),
     markLinkScanned: vi.fn(async () => undefined),
-    putBuffer: vi.fn(async (_storagePath: string, _bytes: Buffer, _contentType: string) => undefined),
+    putBuffer: vi.fn(
+      async (_storagePath: string, _bytes: Buffer, _contentType: string) => undefined,
+    ),
   };
 }
 
@@ -195,7 +197,7 @@ describe("Gmail inbound attachment persistence", () => {
     expect(deps.markLinkScanned).toHaveBeenCalledOnce();
   });
 
-  it("marks no-file inbound and outbound messages scanned without writing files", async () => {
+  it("persists outbound MIME attachments and marks no-file messages scanned", async () => {
     const deps = dependencies();
     deps.links.push({
       id: "link-2",
@@ -219,7 +221,7 @@ describe("Gmail inbound attachment persistence", () => {
                 contentType: "image/png",
                 disposition: "attachment",
                 contentId: null,
-                bytes: Buffer.from("should-not-duplicate"),
+                bytes: Buffer.from("admin-image"),
               },
             ],
           }),
@@ -229,12 +231,14 @@ describe("Gmail inbound attachment persistence", () => {
     );
 
     expect(result).toEqual({
-      available: 0,
+      available: 1,
       rejected: 0,
       failed: 0,
       scannedMessageIds: ["message-1", "sent-1"],
     });
-    expect(deps.putBuffer).not.toHaveBeenCalled();
+    expect(deps.putBuffer).toHaveBeenCalledOnce();
+    expect(deps.putBuffer.mock.calls[0]?.[0]).toContain("sent-1");
     expect(deps.markLinkScanned).toHaveBeenCalledTimes(2);
+    expect(deps.markLinkScanned).toHaveBeenCalledWith("link-2", expect.any(Date), 1);
   });
 });

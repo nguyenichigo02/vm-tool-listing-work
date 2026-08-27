@@ -127,4 +127,42 @@ describe("gmail thread attachments", () => {
       },
     ]);
   });
+
+  it("keeps the composer copy when Gmail MIME contains the same sent attachment", () => {
+    const composer = groupComposerAttachmentsByMessageId(
+      [
+        {
+          id: "composer-1",
+          gmailMessageId: "gmail-message-1",
+          filename: "Size Chart.PNG",
+          contentType: "image/png",
+          byteSize: 109878,
+          storagePath: "composer/size-chart.png",
+        },
+      ],
+      (storagePath) => `/api/files/${storagePath}`,
+    );
+    const gmailMime = groupInboundAttachmentsByMessageId(
+      [
+        {
+          id: "mime-1",
+          gmailMessageId: "gmail-message-1",
+          filename: " size chart.png ",
+          contentType: "IMAGE/PNG",
+          byteSize: 109878,
+        },
+      ],
+      (attachmentId) => `/api/mailbox-proxy/message-attachments/${attachmentId}`,
+    );
+
+    expect(mergeThreadAttachmentsByMessageId(composer, gmailMime).get("gmail-message-1")).toEqual([
+      {
+        id: "composer-1",
+        filename: "Size Chart.PNG",
+        contentType: "image/png",
+        size: "109878",
+        url: "/api/files/composer/size-chart.png",
+      },
+    ]);
+  });
 });

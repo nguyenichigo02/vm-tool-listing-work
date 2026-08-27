@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  dispatchStaleGmailAttachmentRepairs,
   enqueueGmailLabelOperation,
   enqueueGmailThreadRepair,
   enqueueMailboxReply,
@@ -139,5 +140,39 @@ describe("mailbox queue contracts", () => {
         repeat: { every: MAILBOX_SYNC_POLL_INTERVAL_MS },
       }),
     );
+  });
+
+  it("drains stale attachment scans in bounded repair batches", async () => {
+    const enqueueRepair = vi.fn().mockResolvedValue(undefined);
+    const findStaleConversations = vi.fn().mockResolvedValue([
+      {
+        mailboxId: "mailbox-1",
+        conversationId: "conversation-1",
+        gmailThreadId: "thread-1",
+      },
+      {
+        mailboxId: "mailbox-2",
+        conversationId: "conversation-2",
+        gmailThreadId: "thread-2",
+      },
+    ]);
+
+    const result = await dispatchStaleGmailAttachmentRepairs({
+      findStaleConversations,
+      enqueueRepair,
+    });
+
+    expect(findStaleConversations).toHaveBeenCalledWith({ scanVersion: 1, take: 100 });
+    expect(enqueueRepair).toHaveBeenNthCalledWith(1, {
+      mailboxId: "mailbox-1",
+      conversationId: "conversation-1",
+      gmailThreadId: "thread-1",
+    });
+    expect(enqueueRepair).toHaveBeenNthCalledWith(2, {
+      mailboxId: "mailbox-2",
+      conversationId: "conversation-2",
+      gmailThreadId: "thread-2",
+    });
+    expect(result).toEqual({ enqueued: 2 });
   });
 });

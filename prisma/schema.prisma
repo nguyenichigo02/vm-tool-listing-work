@@ -1456,6 +1456,7 @@ model GmailMessageLink {
   body              String?
   contentType       String?               @map("content_type")
   attachmentsScannedAt DateTime?          @map("attachments_scanned_at")
+  attachmentScanVersion Int               @default(0) @map("attachment_scan_version")
   createdAt         DateTime              @default(now()) @map("created_at")
   updatedAt         DateTime              @updatedAt @map("updated_at")
   mailbox           Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
@@ -1470,6 +1471,7 @@ model GmailMessageLink {
   @@index([mailboxId, gmailThreadId])
   @@index([mailboxId, rfcMessageId])
   @@index([mailboxId, conversationId, gmailInternalDate])
+  @@index([attachmentScanVersion, conversationId])
   @@map("gmail_message_links")
 }
 

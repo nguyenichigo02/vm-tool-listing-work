@@ -12,6 +12,7 @@ import {
   MAILBOX_RESPONSE_METRICS_QUEUE_NAME,
   MAILBOX_SYNC_QUEUE_NAME,
 } from "@/lib/queue/queue";
+import { GMAIL_ATTACHMENT_SCAN_VERSION } from "./gmail-attachment-scan-policy";
 import { GMAIL_RATE_LIMIT_ERROR_CODE } from "./gmail-errors";
 import type { MailboxReplyConfirmationStatus } from "./reply-status";
 
@@ -170,6 +171,55 @@ export async function enqueueGmailThreadRepair(
   });
 }
 
+type StaleGmailAttachmentConversation = {
+  mailboxId: string;
+  conversationId: string;
+  gmailThreadId: string;
+};
+
+type StaleGmailAttachmentRepairDependencies = {
+  findStaleConversations: (input: {
+    scanVersion: number;
+    take: number;
+  }) => Promise<StaleGmailAttachmentConversation[]>;
+  enqueueRepair: (input: GmailThreadRepairJobPayload) => Promise<unknown>;
+};
+
+const staleGmailAttachmentRepairDependencies: StaleGmailAttachmentRepairDependencies = {
+  findStaleConversations: async ({ scanVersion, take }) => {
+    const rows = await prisma.mailboxConversation.findMany({
+      where: {
+        mailbox: { isActive: true },
+        messages: {
+          some: {
+            OR: [{ attachmentsScannedAt: null }, { attachmentScanVersion: { lt: scanVersion } }],
+          },
+        },
+      },
+      select: { id: true, mailboxId: true, gmailThreadId: true },
+      orderBy: { updatedAt: "desc" },
+      take,
+    });
+    return rows.map((row) => ({
+      mailboxId: row.mailboxId,
+      conversationId: row.id,
+      gmailThreadId: row.gmailThreadId,
+    }));
+  },
+  enqueueRepair: enqueueGmailThreadRepair,
+};
+
+export async function dispatchStaleGmailAttachmentRepairs(
+  dependencies: StaleGmailAttachmentRepairDependencies = staleGmailAttachmentRepairDependencies,
+) {
+  const conversations = await dependencies.findStaleConversations({
+    scanVersion: GMAIL_ATTACHMENT_SCAN_VERSION,
+    take: 100,
+  });
+  await Promise.all(conversations.map((conversation) => dependencies.enqueueRepair(conversation)));
+  return { enqueued: conversations.length };
+}
+
 export async function enqueueMailboxBackfill(
   input: string | MailboxBackfillJobPayload,
   queue: Queue<MailboxBackfillJobPayload> = getMailboxBackfillQueue(),
@@ -305,9 +355,12 @@ export async function dispatchActiveMailboxSyncs() {
       take: 500,
     }),
   ]);
-  await Promise.all([
-    ...mailboxes.map((mailbox) => enqueueMailboxSync(mailbox.id)),
-    ...pendingLabelOperations.map((operation) => enqueueGmailLabelOperation(operation.id)),
+  const [, attachmentRepairs] = await Promise.all([
+    Promise.all([
+      ...mailboxes.map((mailbox) => enqueueMailboxSync(mailbox.id)),
+      ...pendingLabelOperations.map((operation) => enqueueGmailLabelOperation(operation.id)),
+    ]),
+    dispatchStaleGmailAttachmentRepairs(),
   ]);
   return {
     queue: MAILBOX_SYNC_QUEUE_NAME,
@@ -315,5 +368,6 @@ export async function dispatchActiveMailboxSyncs() {
     responseMetricsQueue: MAILBOX_RESPONSE_METRICS_QUEUE_NAME,
     enqueued: mailboxes.length,
     recoveredLabelOperations: pendingLabelOperations.length,
+    recoveredAttachmentThreads: attachmentRepairs.enqueued,
   };
 }

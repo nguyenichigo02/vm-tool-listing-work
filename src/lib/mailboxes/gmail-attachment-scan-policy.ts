@@ -1,0 +1,1 @@
+export const GMAIL_ATTACHMENT_SCAN_VERSION = 1;

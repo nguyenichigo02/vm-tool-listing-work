@@ -1,6 +1,7 @@
 import { basename, extname } from "node:path";
 import { prisma } from "@/lib/db";
 import { getStorage } from "@/lib/storage/local-disk";
+import { GMAIL_ATTACHMENT_SCAN_VERSION } from "./gmail-attachment-scan-policy";
 import type { GmailMessageMetadata, GmailParsedAttachment } from "./types";
 
 export const GMAIL_ATTACHMENT_MAX_COUNT = 10;
@@ -57,7 +58,7 @@ export type GmailInboundAttachmentDependencies = {
   }) => Promise<InboundAttachmentLink[]>;
   upsertAttachment: (input: AttachmentWriteInput) => Promise<{ id: string }>;
   updateAttachment: (input: AttachmentUpdateInput) => Promise<void>;
-  markLinkScanned: (linkId: string, scannedAt: Date) => Promise<void>;
+  markLinkScanned: (linkId: string, scannedAt: Date, scanVersion: number) => Promise<void>;
   putBuffer: (storagePath: string, bytes: Buffer, contentType: string) => Promise<void>;
 };
 
@@ -109,10 +110,13 @@ const defaultDependencies: GmailInboundAttachmentDependencies = {
       },
     });
   },
-  markLinkScanned: async (linkId, scannedAt) => {
+  markLinkScanned: async (linkId, scannedAt, scanVersion) => {
     await prisma.gmailMessageLink.update({
       where: { id: linkId },
-      data: { attachmentsScannedAt: scannedAt },
+      data: {
+        attachmentsScannedAt: scannedAt,
+        attachmentScanVersion: scanVersion,
+      },
     });
   },
   putBuffer: (storagePath, bytes, contentType) =>
@@ -288,8 +292,8 @@ async function persistMessageAttachments(
   failed: number;
   scanned: boolean;
 }> {
-  if (input.link.direction === "OUTBOUND" || !input.link.conversationId) {
-    return { available: 0, rejected: 0, failed: 0, scanned: input.link.direction === "OUTBOUND" };
+  if (!input.link.conversationId) {
+    return { available: 0, rejected: 0, failed: 0, scanned: false };
   }
 
   const result = { available: 0, rejected: 0, failed: 0, scanned: true };
@@ -364,7 +368,7 @@ export async function persistInboundGmailAttachments(
     summary.rejected += result.rejected;
     summary.failed += result.failed;
     if (result.scanned) {
-      await dependencies.markLinkScanned(link.id, new Date());
+      await dependencies.markLinkScanned(link.id, new Date(), GMAIL_ATTACHMENT_SCAN_VERSION);
       summary.scannedMessageIds.push(message.gmailMessageId);
     }
   }
