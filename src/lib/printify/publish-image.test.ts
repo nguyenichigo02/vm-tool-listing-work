@@ -133,6 +133,40 @@ test("normalizes and uploads again when the cached image is legacy version zero"
   assert.equal(normalized.height, 4800);
 });
 
+test("uploads a normalized low-resolution source so Printify performs provider validation", async () => {
+  const source = await sharp({
+    create: {
+      width: 900,
+      height: 900,
+      channels: 4,
+      background: { r: 20, g: 40, b: 60, alpha: 1 },
+    },
+  })
+    .png()
+    .toBuffer();
+  const storage = new MemoryStorage([["originals/low-resolution.png", source]]);
+  const uploadCalls: string[] = [];
+
+  const result = await ensureVersionedPrintifyImage({
+    client: clientWithUploads({ calls: uploadCalls, imageId: "provider-image-1" }),
+    designId: "low-resolution",
+    designStoragePath: "originals/low-resolution.png",
+    storage,
+    publicBaseUrl: "https://app.example.com",
+  });
+
+  assert.equal(result.imageId, "provider-image-1");
+  assert.deepEqual(uploadCalls, [
+    "upload-url:design_low-resolution.v1.png:https://app.example.com/api/files/printify/normalized/v1/low-resolution.v1.png",
+  ]);
+  const normalized = await sharp(
+    storage.files.get("printify/normalized/v1/low-resolution.v1.png"),
+  ).metadata();
+  assert.equal(normalized.width, 4200);
+  assert.equal(normalized.height, 4800);
+  assert.equal(normalized.density, 300);
+});
+
 test("does not reuse a legacy image when normalization fails", async () => {
   const empty = await sharp({
     create: {

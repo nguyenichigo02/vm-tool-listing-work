@@ -44,6 +44,11 @@ test("step 5 hydrates publish progress from persisted listing jobs after reload"
   assert.match(source, /hasPublishingListings/);
 });
 
+test("step 5 displays the persisted technical Printify error before the generic message", () => {
+  assert.match(source, /progressData\?: unknown/);
+  assert.match(source, /publishJobErrorMessage\(job, "Publish lên Printify bị lỗi"\)/);
+});
+
 test("step 5 keeps polling failed listings while an active retry still exists", () => {
   assert.match(source, /function isTerminalPublishListingStatus/);
   assert.match(source, /listing\.status === "ACTIVE"/);

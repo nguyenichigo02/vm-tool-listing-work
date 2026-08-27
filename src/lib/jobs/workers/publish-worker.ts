@@ -6,6 +6,7 @@ import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import { PrintifyVariantLimitError } from "@/lib/printify/variant-limit";
 import {
   AmbiguousExternalWriteError,
+  isNonRetryablePrintifyPublishError,
   type PublishErrorCode,
   publishUserMessageForCode,
 } from "@/lib/publish/errors";
@@ -487,6 +488,17 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
             userMessage: error.message,
           });
           throw new UnrecoverableError(error.message);
+        }
+
+        if (isNonRetryablePrintifyPublishError(error)) {
+          const message = error instanceof Error ? error.message : "Printify validation failed";
+          await finalizeFailedPublishAttemptIdempotently({
+            listingId: job.data.listingId,
+            publishAttemptId: job.data.publishAttemptId,
+            error,
+            errorCode: "PRINTIFY_VALIDATION_FAILED",
+          });
+          throw new UnrecoverableError(message);
         }
 
         if (error instanceof AmbiguousExternalWriteError) {

@@ -117,6 +117,46 @@ test("createOrUpdatePrintifyProduct rejects overflow instead of silently disabli
   assert.equal(createCalls, 0);
 });
 
+test("createOrUpdatePrintifyProduct loads catalog placeholders for new products", async () => {
+  let createdPayload: Record<string, unknown> | null = null;
+  const client = {
+    getBlueprintVariants: async () => ({
+      variants: [
+        { id: 11, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
+        { id: 21, placeholders: [{ position: "front", width: 2835, height: 3225 }] },
+      ],
+    }),
+    createProduct: async (_shopId: number, payload: Record<string, unknown>) => {
+      createdPayload = payload;
+      return { id: "product", title: "Product", images: [] };
+    },
+  } as unknown as PrintifyClient;
+
+  await createOrUpdatePrintifyProduct({
+    client,
+    shopId: 1,
+    blueprintId: 972,
+    printProviderId: 39,
+    variantIds: [11, 21],
+    variants: [
+      { id: 11, price: 2000, is_enabled: true },
+      { id: 21, price: 2000, is_enabled: true },
+    ],
+    imageId: "normalized-image",
+    placementData,
+    title: "V-neck",
+    description: "V-neck",
+  });
+
+  assert.ok(createdPayload);
+  const printAreas = (createdPayload as { print_areas: Array<{ variant_ids: number[] }> })
+    .print_areas;
+  assert.deepEqual(
+    printAreas.map((area) => area.variant_ids),
+    [[11], [21]],
+  );
+});
+
 test("buildPrintifyProductPayload normalizes placement with per-view print areas", () => {
   const payload = buildPrintifyProductPayload({
     title: "Per-view placement",
@@ -283,6 +323,41 @@ test("buildPrintifyProductPayload legacy single image still creates one print_ar
   assert.equal(printAreas.length, 1);
   assert.deepEqual(printAreas[0].variant_ids, [101, 102, 103]);
   assert.equal(printAreas[0].placeholders[0].images[0].id, "single-image");
+});
+
+test("buildPrintifyProductPayload isolates variants with different placeholder dimensions", () => {
+  const payload = buildPrintifyProductPayload({
+    title: "V-neck placement groups",
+    description: "Description",
+    blueprintId: 972,
+    printProviderId: 39,
+    variantIds: [11, 12, 21, 31],
+    imageId: "normalized-image",
+    placementData: {
+      version: "2.1" as const,
+      variants: {
+        _default: {
+          front: { xMm: 0, yMm: 0, widthMm: 100, heightMm: 100, rotationDeg: 0 },
+        },
+      },
+    },
+    catalogVariants: [
+      { id: 11, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
+      { id: 12, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
+      { id: 21, placeholders: [{ position: "front", width: 2835, height: 3225 }] },
+      { id: 31, placeholders: [{ position: "front", width: 3000, height: 3413 }] },
+    ],
+  });
+
+  const printAreas = payload.print_areas as Array<{
+    variant_ids: number[];
+    placeholders: Array<{ images: Array<{ id: string }> }>;
+  }>;
+  assert.deepEqual(
+    printAreas.map((area) => area.variant_ids),
+    [[11, 12], [21], [31]],
+  );
+  assert.ok(printAreas.every((area) => area.placeholders[0].images[0].id === "normalized-image"));
 });
 
 test("buildPrintifyProductPayload sends Shopify sales channel collections", () => {

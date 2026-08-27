@@ -1,3 +1,6 @@
+import { PrintifyArtworkValidationError } from "@/lib/printify/artwork-normalizer";
+import { PrintifyValidationError } from "@/lib/printify/client";
+
 export type PublishErrorCode =
   | "PRINTIFY_VARIANT_LIMIT_EXCEEDED"
   | "PRINTIFY_RATE_LIMITED"
@@ -46,6 +49,21 @@ export function publishUserMessageForCode(
     return PUBLISH_ERROR_MESSAGES[code as PublishErrorCode];
   }
   return PUBLISH_ERROR_MESSAGES.UNKNOWN;
+}
+
+export function isNonRetryablePrintifyPublishError(error: unknown): boolean {
+  if (error instanceof PrintifyArtworkValidationError || error instanceof PrintifyValidationError) {
+    return true;
+  }
+
+  if (!(error instanceof Error)) return false;
+  if (error.name === "PrintifyArtworkValidationError") return true;
+  if (error.name !== "PrintifyValidationError" && error.name !== "PrintifyApiError") {
+    return false;
+  }
+
+  const status = "status" in error ? Number((error as Error & { status?: unknown }).status) : NaN;
+  return status === 400 || status === 422;
 }
 
 export class AmbiguousExternalWriteError extends Error {

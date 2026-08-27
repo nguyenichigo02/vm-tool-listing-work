@@ -93,7 +93,10 @@ test("PrintifyClient retries pre-connect network failures for POST requests", as
 
   try {
     const client = new PrintifyClient("token");
-    const result = await client.uploadImageBase64({ fileName: "design.png", contentsBase64: "abc" });
+    const result = await client.uploadImageBase64({
+      fileName: "design.png",
+      contentsBase64: "abc",
+    });
 
     assert.equal(result.id, "image-1");
     assert.equal(calls, 3);
@@ -122,6 +125,30 @@ test("PrintifyClient does not retry ambiguous POST network failures", async () =
       /fetch failed/,
     );
     assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("PrintifyClient preserves the exact provider validation reason", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        status: "error",
+        code: 8203,
+        message: "Validation failed.",
+        errors: { reason: "Image has low quality", code: 8203 },
+      }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+
+  try {
+    const client = new PrintifyClient("token");
+    await assert.rejects(
+      () => client.uploadImageBase64({ fileName: "design.png", contentsBase64: "abc" }),
+      /Printify rejected the request \(400\): Validation failed\. Image has low quality \(code 8203\)\./,
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

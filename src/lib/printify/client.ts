@@ -182,7 +182,7 @@ export class PrintifyClient {
 
       if (response.status === 400 || response.status === 422) {
         throw new PrintifyValidationError(
-          `Printify rejected the request (${response.status}).`,
+          formatPrintifyValidationMessage(response.status, responseBody),
           metadata,
         );
       }
@@ -420,6 +420,41 @@ function readPrintifyErrorCode(responseBody: string): number | string | undefine
   const body = parsed as { code?: unknown; errors?: { code?: unknown } };
   const code = body.code ?? body.errors?.code;
   return typeof code === "number" || typeof code === "string" ? code : undefined;
+}
+
+function formatPrintifyValidationMessage(status: number, responseBody: string): string {
+  const parsed = parsePrintifyResponseBody(responseBody);
+  if (!parsed || typeof parsed !== "object") {
+    return `Printify rejected the request (${status}).`;
+  }
+
+  const body = parsed as {
+    code?: unknown;
+    message?: unknown;
+    errors?: unknown;
+  };
+  const nestedErrors =
+    body.errors && typeof body.errors === "object" && !Array.isArray(body.errors)
+      ? (body.errors as { code?: unknown; reason?: unknown; message?: unknown })
+      : null;
+  const details = [body.message, nestedErrors?.reason, nestedErrors?.message]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .map((value) => value.trim())
+    .filter((value, index, values) => values.indexOf(value) === index);
+  const rawCode = body.code ?? nestedErrors?.code;
+  const code = typeof rawCode === "number" || typeof rawCode === "string" ? String(rawCode) : null;
+
+  if (details.length === 0 && !code) {
+    return `Printify rejected the request (${status}).`;
+  }
+
+  const detailText = details.join(" ").trim();
+  const detailForOutput = code ? detailText.replace(/[.!?]+$/, "") : detailText;
+  const detailWithPunctuation = detailForOutput
+    ? `${detailForOutput}${code || /[.!?]$/.test(detailForOutput) ? "" : "."}`
+    : "";
+  const codeText = code ? `${detailWithPunctuation ? " " : ""}(code ${code}).` : "";
+  return `Printify rejected the request (${status}): ${detailWithPunctuation}${codeText}`;
 }
 
 export function parseRetryAfterMs(value: string | null): number | null {

@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AmbiguousExternalWriteError, publishUserMessageForCode } from "./errors";
+import { PrintifyArtworkValidationError } from "../printify/artwork-normalizer";
+import {
+  type PrintifyErrorMetadata,
+  PrintifyServerError,
+  PrintifyValidationError,
+} from "../printify/client";
+import {
+  AmbiguousExternalWriteError,
+  isNonRetryablePrintifyPublishError,
+  publishUserMessageForCode,
+} from "./errors";
+
+function printifyMetadata(status: number): PrintifyErrorMetadata {
+  return {
+    status,
+    endpoint: "/shops/shop-1/products.json",
+    method: "POST",
+    responseBody: "{}",
+  };
+}
 
 describe("publish user messages", () => {
   it("uses Vietnamese user-facing messages", () => {
@@ -50,5 +69,39 @@ describe("publish user messages", () => {
     assert.equal(error.stage, "SHOPIFY");
     assert.equal(error.reasonCode, "SHOPIFY_MEDIA_AMBIGUOUS_WRITE");
     assert.equal(error.operation, "productCreateMedia");
+  });
+});
+
+describe("Printify publish retry policy", () => {
+  it("does not retry deterministic app artwork validation", () => {
+    assert.equal(
+      isNonRetryablePrintifyPublishError(
+        new PrintifyArtworkValidationError("Printify artwork contains no visible artwork."),
+      ),
+      true,
+    );
+  });
+
+  it("does not retry provider 400 or 422 validation", () => {
+    assert.equal(
+      isNonRetryablePrintifyPublishError(
+        new PrintifyValidationError("validation", printifyMetadata(400)),
+      ),
+      true,
+    );
+    assert.equal(
+      isNonRetryablePrintifyPublishError(
+        new PrintifyValidationError("validation", printifyMetadata(422)),
+      ),
+      true,
+    );
+  });
+
+  it("keeps transient Printify server failures retryable", () => {
+    assert.equal(
+      isNonRetryablePrintifyPublishError(new PrintifyServerError("server", printifyMetadata(500))),
+      false,
+    );
+    assert.equal(isNonRetryablePrintifyPublishError(new Error("ECONNRESET")), false);
   });
 });

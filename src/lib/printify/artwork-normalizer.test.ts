@@ -148,18 +148,10 @@ test("ignores alpha noise below the configured threshold", async () => {
   });
 });
 
-test("rejects empty and insufficient-resolution source images", async () => {
+test("rejects an empty source image", async () => {
   const empty = await buildFixture({ canvas: { width: 4500, height: 5400 } });
-  const undersized = await buildFixture({
-    canvas: { width: 2100, height: 2400 },
-    content: { left: 0, top: 0, width: 2100, height: 2400 },
-  });
 
   await assert.rejects(() => normalizePrintifyArtwork(empty), /no visible artwork/i);
-  await assert.rejects(
-    () => normalizePrintifyArtwork(undersized),
-    /visible artwork.*resolution.*300 DPI/i,
-  );
 });
 
 test("accepts a 4200 x 5000 source when its effective placement resolution is sufficient", async () => {
@@ -178,14 +170,24 @@ test("accepts a 4200 x 5000 source when its effective placement resolution is su
   assert.equal(outputBounds?.left, 84);
 });
 
-test("rejects visible artwork that would need upscaling to reach 300 DPI", async () => {
+test("normalizes visible artwork that needs upscaling so Printify can validate it", async () => {
   const lowResolutionContent = await buildFixture({
     canvas: { width: 4500, height: 5400 },
     content: { left: 1000, top: 1000, width: 2000, height: 2000 },
   });
 
-  await assert.rejects(
-    () => normalizePrintifyArtwork(lowResolutionContent),
-    /visible artwork.*resolution.*300 DPI/i,
-  );
+  const result = await normalizePrintifyArtwork(lowResolutionContent);
+  const metadata = await sharp(result.buffer).metadata();
+  const outputBounds = await readVisibleBounds(result.buffer, PRINTIFY_ALPHA_THRESHOLD);
+
+  assert.equal(metadata.width, PRINTIFY_ARTWORK_WIDTH_PX);
+  assert.equal(metadata.height, PRINTIFY_ARTWORK_HEIGHT_PX);
+  assert.equal(metadata.density, PRINTIFY_ARTWORK_DENSITY_DPI);
+  assert.deepEqual(result.contentBounds, {
+    left: 1000,
+    top: 1000,
+    width: 2000,
+    height: 2000,
+  });
+  assert.deepEqual(outputBounds, { left: 0, top: 0, width: 4200, height: 4200 });
 });

@@ -4,7 +4,6 @@ export const PRINTIFY_ARTWORK_WIDTH_PX = 4200;
 export const PRINTIFY_ARTWORK_HEIGHT_PX = 4800;
 export const PRINTIFY_ARTWORK_DENSITY_DPI = 300;
 export const PRINTIFY_ALPHA_THRESHOLD = 8;
-export const PRINTIFY_MAX_APPROVED_PLACEMENT_SCALE = 0.86;
 
 export interface NormalizedPrintifyArtwork {
   buffer: Buffer;
@@ -62,18 +61,6 @@ export async function normalizePrintifyArtwork(source: Buffer): Promise<Normaliz
     width: maxX - minX + 1,
     height: maxY - minY + 1,
   };
-  const resizeScale = Math.min(
-    PRINTIFY_ARTWORK_WIDTH_PX / contentBounds.width,
-    PRINTIFY_ARTWORK_HEIGHT_PX / contentBounds.height,
-  );
-  const effectiveDpi = Math.floor(
-    PRINTIFY_ARTWORK_DENSITY_DPI / (resizeScale * PRINTIFY_MAX_APPROVED_PLACEMENT_SCALE),
-  );
-  if (effectiveDpi < PRINTIFY_ARTWORK_DENSITY_DPI) {
-    throw new PrintifyArtworkValidationError(
-      `Printify visible artwork resolution is insufficient: approximately ${effectiveDpi} DPI available; ${PRINTIFY_ARTWORK_DENSITY_DPI} DPI required.`,
-    );
-  }
 
   const resized = await sharp(source)
     .ensureAlpha()

@@ -17,6 +17,7 @@ import {
   PrintifyValidationError,
 } from "./client";
 import { assertPrintifyVariantLimit } from "./variant-limit";
+import { splitImageGroupsByPlaceholder } from "./variant-placement-groups";
 
 const MAX_PRINTIFY_BASE64_FALLBACK_BYTES = Number(
   process.env.MAX_PRINTIFY_BASE64_FALLBACK_BYTES ?? 5 * 1024 * 1024,
@@ -196,6 +197,10 @@ export function buildPrintifyProductPayload(input: {
   tags?: string[];
   salesChannelCollections?: string[];
   imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
+  catalogVariants?: Array<{
+    id: number;
+    placeholders?: Array<{ position: string; width: number; height: number }>;
+  }>;
 }): Record<string, unknown> {
   function buildPlaceholders(imageId: string): Array<Record<string, unknown>> {
     return resolvePlacementViews(input.placementData).map((view) => {
@@ -217,19 +222,20 @@ export function buildPrintifyProductPayload(input: {
   // (Printify requires every variant in `variants[]` to appear in `print_areas[].variant_ids`)
   const effectiveVariantIds = input.variants ? input.variants.map((v) => v.id) : input.variantIds;
 
-  // When imageGroups is provided (dual-design pair publish), create one print_area
-  // per group with its own image. Otherwise, single print_area for all variants.
-  const printAreas = input.imageGroups?.length
-    ? input.imageGroups.map((group) => ({
-        variant_ids: group.variantIds,
-        placeholders: buildPlaceholders(group.imageId),
-      }))
-    : [
-        {
-          variant_ids: effectiveVariantIds,
-          placeholders: buildPlaceholders(input.imageId),
-        },
-      ];
+  const baseImageGroups = input.imageGroups?.length
+    ? input.imageGroups
+    : [{ imageId: input.imageId, variantIds: effectiveVariantIds }];
+  const placementImageGroups = splitImageGroupsByPlaceholder({
+    imageGroups: baseImageGroups,
+    catalogVariants: input.catalogVariants,
+  });
+
+  // Keep color/design assignments, but isolate variants whose Printify native
+  // placeholder dimensions differ so one size cannot shift every other size.
+  const printAreas = placementImageGroups.map((group) => ({
+    variant_ids: group.variantIds,
+    placeholders: buildPlaceholders(group.imageId),
+  }));
 
   return {
     title: input.title,
@@ -282,13 +288,21 @@ export async function createOrUpdatePrintifyProduct(input: {
   let fullVariants:
     | Array<{ id: number; price: number; is_enabled: boolean; sku?: string; is_default?: boolean }>
     | undefined;
+  let catalogPlacementVariants:
+    | Array<{
+        id: number;
+        placeholders?: Array<{ position: string; width: number; height: number }>;
+      }>
+    | undefined;
 
-  if (!input.variants || input.productId) {
-    try {
-      const { variants: catalogVariants } = await input.client.getBlueprintVariants(
-        input.blueprintId,
-        input.printProviderId,
-      );
+  try {
+    const { variants: catalogVariants } = await input.client.getBlueprintVariants(
+      input.blueprintId,
+      input.printProviderId,
+    );
+    catalogPlacementVariants = catalogVariants;
+
+    if (!input.variants || input.productId) {
       const enabledSet = new Set(input.variantIds);
       // Merge provided variant prices/SKUs with the full catalog
       const providedMap = new Map((input.variants ?? []).map((v) => [v.id, v]));
@@ -302,16 +316,21 @@ export async function createOrUpdatePrintifyProduct(input: {
           ...(provided?.is_default ? { is_default: true } : {}),
         };
       });
-    } catch (err) {
-      console.warn(
-        "[Printify] Failed to fetch catalog variants for full payload, falling back to subset:",
-        err,
-      );
-      // Fallback: use only the selected variant IDs (may fail on PUT)
     }
+  } catch (err) {
+    console.warn(
+      "[Printify] Failed to fetch catalog variants for placement/full payload; falling back:",
+      err,
+    );
+    // Fallback: keep the existing image groups and variant subset (PUT may fail
+    // if the caller did not already supply the full catalog).
   }
 
-  const payloadInput = fullVariants ? { ...input, variants: fullVariants } : input;
+  const payloadInput = {
+    ...input,
+    ...(fullVariants ? { variants: fullVariants } : {}),
+    catalogVariants: catalogPlacementVariants,
+  };
 
   const payload = buildPrintifyProductPayload(payloadInput) as Record<string, any>;
 

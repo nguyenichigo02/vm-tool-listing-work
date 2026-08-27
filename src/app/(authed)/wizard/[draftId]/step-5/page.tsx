@@ -27,6 +27,7 @@ import {
   resolvePriceForSize,
 } from "@/lib/pricing/template-pricing";
 import { getPublishPhaseLabel } from "@/lib/publish/phases";
+import { publishJobErrorMessage } from "@/lib/wizard/publish-job-error";
 import {
   formatContentChecklistLabel,
   formatListingSummaryLabel,
@@ -138,6 +139,7 @@ interface PersistedPublishJob {
   publishAttemptId?: string | null;
   phase?: string | null;
   progressMessage?: string | null;
+  progressData?: unknown;
   nextRetryAt?: string | null;
   reasonCode?: string | null;
   lastErrorCode?: string | null;
@@ -266,7 +268,7 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
     if (status === "FAILED") {
       return {
         stage: "PRINTIFY",
-        message: job.lastError || "Publish lên Printify bị lỗi",
+        message: publishJobErrorMessage(job, "Publish lên Printify bị lỗi"),
         status: "error",
       };
     }

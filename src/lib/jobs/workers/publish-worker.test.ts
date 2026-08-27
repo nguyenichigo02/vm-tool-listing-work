@@ -28,6 +28,14 @@ test("publish worker terminalizes Shopify sync timeout before BullMQ retries", (
   );
 });
 
+test("publish worker terminalizes deterministic Printify validation before BullMQ retries", () => {
+  assert.match(source, /isNonRetryablePrintifyPublishError/);
+  assert.match(
+    source,
+    /if \(isNonRetryablePrintifyPublishError\(error\)\) \{[\s\S]*?finalizeFailedPublishAttemptIdempotently\([\s\S]*?errorCode:\s*"PRINTIFY_VALIDATION_FAILED"[\s\S]*?throw new UnrecoverableError\(/,
+  );
+});
+
 test("publish worker terminal finalizer is idempotent and failed event is caught", () => {
   assert.match(source, /finalizeFailedPublishAttemptIdempotently/);
   assert.match(source, /finalizeFailedPublishAttemptInTransaction/);

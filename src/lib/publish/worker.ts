@@ -70,7 +70,10 @@ import {
   assertPrintifyVariantLimit,
   PrintifyVariantLimitError,
 } from "@/lib/printify/variant-limit";
-import { publishUserMessageForCode } from "@/lib/publish/errors";
+import {
+  isNonRetryablePrintifyPublishError,
+  publishUserMessageForCode,
+} from "@/lib/publish/errors";
 import {
   acquireMerchantAccountLock,
   MerchantAccountLockLostError,
@@ -914,6 +917,12 @@ export async function runPublishWorker(
   } catch (error) {
     console.error("[PublishWorker] Unexpected error:", error);
     if (options.retryOwner === "bullmq") {
+      if (isNonRetryablePrintifyPublishError(error)) {
+        emitEvent("publish.failed", {
+          stage: "PRINTIFY",
+          error: error instanceof Error ? error.message : "Printify validation failed",
+        });
+      }
       throw error;
     }
     await prisma.listing.update({
@@ -1404,14 +1413,19 @@ export async function runPrintifyStage(
     } catch (err) {
       rethrowIfPublishRetryControl(err);
       console.error("[PublishWorker] Printify stage failed fast:", err);
+      const technicalError = err instanceof Error ? err.message : "Fail fast error";
+      const isNonRetryable = isNonRetryablePrintifyPublishError(err);
       await prisma.publishJob.update({
         where: { id: printifyJob.id },
         data: {
           status: "FAILED",
-          lastError: err instanceof Error ? err.message : "Fail fast error",
+          lastError: formatPrintifyPublishError(technicalError),
+          lastErrorCode: isNonRetryable ? "PRINTIFY_VALIDATION_FAILED" : "UNKNOWN",
+          progressData: { technicalError },
           completedAt: new Date(),
         },
       });
+      if (isNonRetryable) throw err;
       printifyResult = null;
     }
   }
@@ -1766,17 +1780,23 @@ async function runPrintifyShopifyChannelPublish(input: {
       if (err instanceof PrintifyVariantLimitError) throw err;
       const technicalError = err instanceof Error ? err.message : null;
       const error = formatPrintifyPublishError(technicalError);
+      const isNonRetryable = isNonRetryablePrintifyPublishError(err);
       await prisma.publishJob.update({
         where: { id: printifyJob.id },
         data: {
           status: "FAILED",
           lastError: error,
+          lastErrorCode: isNonRetryable ? "PRINTIFY_VALIDATION_FAILED" : "UNKNOWN",
           progressData: technicalError ? { technicalError } : Prisma.DbNull,
           completedAt: new Date(),
         },
       });
       await prisma.listing.update({ where: { id: listingId }, data: { status: "FAILED" } });
-      emitEvent("publish.failed", { stage: "PRINTIFY", error });
+      emitEvent("publish.failed", {
+        stage: "PRINTIFY",
+        error: isNonRetryable && technicalError ? technicalError : error,
+      });
+      if (isNonRetryable) throw err;
       return;
     }
 
@@ -2428,18 +2448,21 @@ async function retryWithBackoff<T>(
       });
       return await fn();
     } catch (error) {
-      const isPrintifyValidationError =
-        error instanceof PrintifyApiError ||
-        (error instanceof Error && error.name === "PrintifyApiError");
-
-      if (isPrintifyValidationError) {
-        const status = (error as any).status;
-        if (status === 400 || status === 422) {
-          throw error; // Fail fast without retry
-        }
+      const errorMsg = error instanceof Error ? error.message : "Unknown error";
+      if (isNonRetryablePrintifyPublishError(error)) {
+        await prisma.publishJob.update({
+          where: { id: jobId },
+          data: {
+            status: "FAILED",
+            lastErrorCode: "PRINTIFY_VALIDATION_FAILED",
+            lastError: publishUserMessageForCode("PRINTIFY_VALIDATION_FAILED"),
+            progressData: { technicalError: errorMsg },
+            completedAt: new Date(),
+          },
+        });
+        throw error;
       }
 
-      const errorMsg = error instanceof Error ? error.message : "Unknown error";
       console.error(`[PublishWorker] ${stage} attempt ${attempt}/${MAX_RETRIES} failed:`, errorMsg);
 
       if (isShopifyAuthError(error)) {
