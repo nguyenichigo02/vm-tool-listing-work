@@ -1,4 +1,4 @@
-import type { Queue } from "bullmq";
+import { DelayedError, type Job, type Queue } from "bullmq";
 import { prisma } from "@/lib/db";
 import {
   getGmailLabelOperationsQueue,
@@ -13,7 +13,13 @@ import {
   MAILBOX_SYNC_QUEUE_NAME,
 } from "@/lib/queue/queue";
 import { GMAIL_ATTACHMENT_SCAN_VERSION } from "./gmail-attachment-scan-policy";
-import { GMAIL_RATE_LIMIT_ERROR_CODE } from "./gmail-errors";
+import {
+  GMAIL_IMAP_COOLDOWN_BASE_MS,
+  recordedGmailImapCooldown,
+  recordGmailImapCooldown,
+} from "./gmail-cooldown";
+import { GMAIL_RATE_LIMIT_ERROR_CODE, isGmailRateLimitError } from "./gmail-errors";
+import { isMailboxImapRetryableError, mailboxImapRetryAfterMs } from "./imap-lock";
 import type { MailboxReplyConfirmationStatus } from "./reply-status";
 
 export interface MailboxSyncJobPayload {
@@ -72,6 +78,7 @@ export interface MailboxReplyConfirmationJobPayload {
   html?: string;
   contentType: string;
   attachmentIds: string[];
+  reconciliationAttempts?: number;
 }
 
 export type MailboxReplyQueuePayload = MailboxReplyJobPayload | MailboxReplyConfirmationJobPayload;
@@ -105,6 +112,51 @@ export const MAILBOX_RESPONSE_METRICS_CHUNK_DELAY_MS = Number(
 export const GMAIL_THREAD_REPAIR_JOB_RETENTION_SECONDS = Number(
   process.env.GMAIL_THREAD_REPAIR_JOB_RETENTION_SECONDS ?? 300,
 );
+export const MAILBOX_REPLY_CONFIRMATION_RECONCILIATION_LIMIT = Number(
+  process.env.MAILBOX_REPLY_CONFIRMATION_RECONCILIATION_LIMIT ?? 25,
+);
+
+type MailboxDelayedJob<TData> = Pick<Job<TData>, "data" | "moveToDelayed">;
+
+export function isMailboxJobDeferrableError(error: unknown): boolean {
+  return isMailboxImapRetryableError(error) || isGmailRateLimitError(error);
+}
+
+export async function deferMailboxJob<TData>(
+  job: MailboxDelayedJob<TData>,
+  token: string | undefined,
+  error: unknown,
+): Promise<never> {
+  const mailboxId = typeof job.data === "object" && job.data !== null
+    && typeof (job.data as { mailboxId?: unknown }).mailboxId === "string"
+    ? (job.data as unknown as { mailboxId: string }).mailboxId
+    : undefined;
+  let cooldownDelay = mailboxImapRetryAfterMs(error);
+  if (isGmailRateLimitError(error) && mailboxId) {
+    const recordedDelay = recordedGmailImapCooldown(error);
+    if (recordedDelay) {
+      cooldownDelay = recordedDelay;
+    } else {
+      try {
+        cooldownDelay = await recordGmailImapCooldown(mailboxId);
+      } catch (cooldownError) {
+        cooldownDelay = GMAIL_IMAP_COOLDOWN_BASE_MS;
+        console.warn("[MailboxQueue] cooldown_record_failed", {
+          mailboxId,
+          error: cooldownError instanceof Error ? cooldownError.message : String(cooldownError),
+        });
+      }
+    }
+  }
+  const delay = Math.min(Math.max(cooldownDelay, 5_000), 15 * 60_000);
+  console.warn("[MailboxQueue] delaying transient mailbox job", {
+    mailboxId: mailboxId ?? "unknown",
+    delayMs: delay,
+    error: error instanceof Error ? error.message : String(error),
+  });
+  await job.moveToDelayed(Date.now() + delay, token);
+  throw new DelayedError();
+}
 
 export async function enqueueMailboxReply(
   input: MailboxReplyJobPayload,
@@ -124,11 +176,49 @@ export async function enqueueMailboxReplyConfirmation(
 ) {
   return queue.add("confirm-mailbox-reply", input, {
     jobId: `reply-confirm-${input.sendJobId}`,
-    attempts: 5,
-    backoff: { type: "fixed", delay: 5_000 },
+    attempts: 8,
+    backoff: { type: "exponential", delay: 5_000 },
     removeOnComplete: 100,
     removeOnFail: 100,
   });
+}
+
+function isReconciliationCandidate(failedReason: string | undefined): boolean {
+  const reason = failedReason?.toLowerCase() ?? "";
+  return [
+    "unexpected close",
+    "closedafterconnecttls",
+    "gmail_rate_limited",
+    "gmail_imap_lock_busy",
+    "gmail_imap_cooldown",
+    "gmail_imap_lock_lost",
+    "gmail_reply_not_found",
+    "gmail_reply_not_in_sent",
+    "gmail_reply_thread_mismatch",
+    "econnreset",
+    "econnection",
+    "esocket",
+    "etimedout",
+    "epipe",
+  ].some((candidate) => reason.includes(candidate));
+}
+
+export async function reconcileFailedMailboxReplyConfirmations(
+  queue: Queue<MailboxReplyConfirmationJobPayload> = getMailboxReplyConfirmationQueue(),
+) {
+  const limit = Math.max(0, Math.floor(MAILBOX_REPLY_CONFIRMATION_RECONCILIATION_LIMIT));
+  if (limit === 0) return { scanned: 0, requeued: 0 };
+  const jobs = await queue.getJobs(["failed"], 0, limit - 1);
+  let requeued = 0;
+  for (const job of jobs) {
+    if (!isReconciliationCandidate(job.failedReason)) continue;
+    const reconciliationAttempts = Number(job.data.reconciliationAttempts ?? 0);
+    if (!Number.isSafeInteger(reconciliationAttempts) || reconciliationAttempts >= 1) continue;
+    await job.updateData({ ...job.data, reconciliationAttempts: reconciliationAttempts + 1 });
+    await job.retry("failed", { resetAttemptsMade: true });
+    requeued += 1;
+  }
+  return { scanned: jobs.length, requeued };
 }
 
 export async function enqueueMailboxSync(

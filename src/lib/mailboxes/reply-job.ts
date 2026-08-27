@@ -1,27 +1,34 @@
 import { logAudit } from "@/lib/audit";
 import { prisma } from "@/lib/db";
 import { getDecryptedAppPassword } from "@/lib/mailboxes/credentials";
-import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
-import { confirmGmailThreadReply, sendGmailThreadReply } from "@/lib/mailboxes/gmail-reply";
-import {
-  buildGmailReplyContext,
-  resolveGmailOnlyReplyContext,
-} from "@/lib/mailboxes/reply-context";
-import { prepareReplyContent } from "@/lib/mailboxes/reply-content";
 import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
-import { mailboxResponseMetrics } from "@/lib/mailboxes/response-metrics";
+import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
+import { runGmailImapOperation } from "@/lib/mailboxes/gmail-imap-operation";
+import { confirmGmailThreadReply, sendGmailThreadReply } from "@/lib/mailboxes/gmail-reply";
 import {
   enqueueMailboxReplyConfirmation,
   type MailboxReplyConfirmationJobPayload,
   type MailboxReplyJobPayload,
   type MailboxReplyJobResult,
 } from "@/lib/mailboxes/queue";
+import { prepareReplyContent } from "@/lib/mailboxes/reply-content";
+import {
+  buildGmailReplyContext,
+  resolveGmailOnlyReplyContext,
+} from "@/lib/mailboxes/reply-context";
+import { mailboxResponseMetrics } from "@/lib/mailboxes/response-metrics";
 import { comment, getTicketTransactions } from "@/lib/rt/client";
 import { getStorage } from "@/lib/storage/local-disk";
 
 type ConversationToken = { raw: string; rtTicketId?: number; conversationId?: string };
 
-export type MailboxReplyProgress = "VALIDATING" | "CONNECTING" | "SENDING" | "CONFIRMING" | "SENT" | "UNKNOWN";
+export type MailboxReplyProgress =
+  | "VALIDATING"
+  | "CONNECTING"
+  | "SENDING"
+  | "CONFIRMING"
+  | "SENT"
+  | "UNKNOWN";
 
 function parseConversationToken(raw: string): ConversationToken | null {
   if (raw.startsWith("gmail:")) {
@@ -48,14 +55,6 @@ function transportErrorCode(error: unknown): string {
   return typeof code === "string" ? code : "";
 }
 
-function isReadbackUncertain(code: string): boolean {
-  return [
-    "gmail_reply_not_found",
-    "gmail_reply_not_in_sent",
-    "gmail_reply_thread_mismatch",
-  ].includes(code);
-}
-
 function unknownResult(
   code: string,
   message = code,
@@ -69,7 +68,10 @@ function unknownResult(
   };
 }
 
-function summarizeMessagePreview(body: string | null | undefined, contentType?: string | null): string | null {
+function summarizeMessagePreview(
+  body: string | null | undefined,
+  contentType?: string | null,
+): string | null {
   const trimmed = body?.trim();
   if (!trimmed) return null;
   const text = (isHtmlEmail(contentType, trimmed) ? htmlToReadableText(trimmed) : trimmed)
@@ -80,8 +82,12 @@ function summarizeMessagePreview(body: string | null | undefined, contentType?: 
 }
 
 type MailboxRecord = NonNullable<Awaited<ReturnType<typeof prisma.mailbox.findFirst>>>;
-type ConversationRecord = NonNullable<Awaited<ReturnType<typeof prisma.mailboxConversation.findFirst>>>;
-type ComposerAttachmentRecord = Awaited<ReturnType<typeof prisma.mailboxComposerAttachment.findMany>>[number];
+type ConversationRecord = NonNullable<
+  Awaited<ReturnType<typeof prisma.mailboxConversation.findFirst>>
+>;
+type ComposerAttachmentRecord = Awaited<
+  ReturnType<typeof prisma.mailboxComposerAttachment.findMany>
+>[number];
 type PreparedReply = ReturnType<typeof prepareReplyContent>;
 
 async function persistMailboxReply({
@@ -99,17 +105,27 @@ async function persistMailboxReply({
   sent: Awaited<ReturnType<typeof confirmGmailThreadReply>>;
   composerAttachments: ComposerAttachmentRecord[];
 }): Promise<void> {
-  const existingLink = await prisma.gmailMessageLink.findUnique({
-    where: {
-      mailboxId_gmailMessageId: {
-        mailboxId: mailbox.id,
-        gmailMessageId: sent.gmailMessageId,
+  const { outboundLink, created } = await prisma.$transaction(async (transaction) => {
+    const existingLink = await transaction.gmailMessageLink.findUnique({
+      where: {
+        mailboxId_gmailMessageId: {
+          mailboxId: mailbox.id,
+          gmailMessageId: sent.gmailMessageId,
+        },
       },
-    },
-    select: { id: true },
-  });
-  const alreadyPersisted = Boolean(existingLink);
-  const outboundLink = existingLink ?? await prisma.gmailMessageLink.create({
+      select: { id: true },
+    });
+    if (existingLink) {
+      if (composerAttachments.length > 0) {
+        await transaction.mailboxComposerAttachment.updateMany({
+          where: { id: { in: composerAttachments.map((attachment) => attachment.id) } },
+          data: { state: "SENT", gmailMessageId: sent.gmailMessageId },
+        });
+      }
+      return { outboundLink: existingLink, created: false };
+    }
+
+    const createdLink = await transaction.gmailMessageLink.create({
       data: {
         mailboxId: mailbox.id,
         conversationId: conversation.id,
@@ -125,60 +141,82 @@ async function persistMailboxReply({
         contentType: preparedReply.contentType,
       },
     });
-  if (composerAttachments.length > 0) {
-    await prisma.mailboxComposerAttachment.updateMany({
-      where: { id: { in: composerAttachments.map((attachment) => attachment.id) } },
+    if (composerAttachments.length > 0) {
+      await transaction.mailboxComposerAttachment.updateMany({
+        where: { id: { in: composerAttachments.map((attachment) => attachment.id) } },
+        data: { state: "SENT", gmailMessageId: sent.gmailMessageId },
+      });
+    }
+    const repliedAt = sent.internalDate;
+    await transaction.mailboxConversation.update({
+      where: { id: conversation.id },
       data: {
-        state: "SENT",
-        gmailMessageId: sent.gmailMessageId,
+        articleCount: { increment: 1 },
+        rtLastUpdatedAt: repliedAt,
+        lastActivityAt: repliedAt,
+        latestMessagePreview: summarizeMessagePreview(preparedReply.text, "text/plain"),
       },
     });
-  }
-
-  const repliedAt = sent.internalDate;
-  await mailboxResponseMetrics.recordAdminReply({
-    conversationId: conversation.id,
-    adminReplyMessageLinkId: outboundLink.id,
-    actorUserId: input.actorUserId,
-    repliedAt,
+    return { outboundLink: createdLink, created: true };
   });
 
-  // A mailbox sync can discover the outbound message before this confirmation
-  // job. In that case the link and response cycle are already recorded; this
-  // call only enriches an actorless completion and avoids duplicate counters.
-  if (alreadyPersisted) return;
-
-  if (conversation.rtTicketId != null) {
-    await comment(conversation.rtTicketId, {
-      content: [
-        "App-sent Gmail reply recorded.",
-        `Gmail-Message-ID: ${sent.rfcMessageId}`,
-        `Gmail-Thread-ID: ${sent.gmailThreadId}`,
-        "",
-        preparedReply.html ?? preparedReply.text,
-      ].join("\n"),
-      contentType: preparedReply.contentType,
+  const repliedAt = sent.internalDate;
+  try {
+    await mailboxResponseMetrics.recordAdminReply({
+      conversationId: conversation.id,
+      adminReplyMessageLinkId: outboundLink.id,
+      actorUserId: input.actorUserId,
+      repliedAt,
+    });
+  } catch (error) {
+    console.warn("[MailboxReply] response_metric_persistence_failed", {
+      mailboxId: mailbox.id,
+      conversationId: conversation.id,
+      error: error instanceof Error ? error.message : String(error),
     });
   }
 
-  await prisma.mailboxConversation.update({
-    where: { id: conversation.id },
-    data: {
-      articleCount: { increment: 1 },
-      rtLastUpdatedAt: repliedAt,
-      lastActivityAt: repliedAt,
-      latestMessagePreview: summarizeMessagePreview(preparedReply.text, "text/plain"),
-    },
-  });
+  if (!created) return;
 
-  await logAudit({
-    actorUserId: input.actorUserId,
-    tenantId: input.tenantId,
-    action: "mailbox.reply",
-    resourceType: conversation.rtTicketId != null ? "rt_ticket" : "mailbox_conversation",
-    resourceId: conversation.rtTicketId != null ? String(conversation.rtTicketId) : conversation.id,
-    metadata: { mailboxId: mailbox.id, storeId: input.storeId, queued: true, confirmed: true },
-  });
+  if (conversation.rtTicketId != null) {
+    try {
+      await comment(conversation.rtTicketId, {
+        content: [
+          "App-sent Gmail reply recorded.",
+          `Gmail-Message-ID: ${sent.rfcMessageId}`,
+          `Gmail-Thread-ID: ${sent.gmailThreadId}`,
+          "",
+          preparedReply.html ?? preparedReply.text,
+        ].join("\n"),
+        contentType: preparedReply.contentType,
+      });
+    } catch (error) {
+      console.warn("[MailboxReply] rt_mirror_failed", {
+        mailboxId: mailbox.id,
+        conversationId: conversation.id,
+        rtTicketId: conversation.rtTicketId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  try {
+    await logAudit({
+      actorUserId: input.actorUserId,
+      tenantId: input.tenantId,
+      action: "mailbox.reply",
+      resourceType: conversation.rtTicketId != null ? "rt_ticket" : "mailbox_conversation",
+      resourceId:
+        conversation.rtTicketId != null ? String(conversation.rtTicketId) : conversation.id,
+      metadata: { mailboxId: mailbox.id, storeId: input.storeId, queued: true, confirmed: true },
+    });
+  } catch (error) {
+    console.warn("[MailboxReply] audit_persistence_failed", {
+      mailboxId: mailbox.id,
+      conversationId: conversation.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**
@@ -272,7 +310,15 @@ export async function processMailboxReplyJob(
         cacheFallbackStartedAt = Date.now();
         const gmail = createGmailAdapter(await loadCredentials());
         try {
-          return (await gmail.lookupKnownThread(conversation.gmailThreadId)).messages;
+          return await runGmailImapOperation(
+            mailbox.id,
+            async () => (await gmail.lookupKnownThread(conversation.gmailThreadId)).messages,
+            {
+              onLost: () => {
+                void gmail.closeActiveConnection();
+              },
+            },
+          );
         } finally {
           cacheFallbackMs = Date.now() - (cacheFallbackStartedAt ?? Date.now());
         }
@@ -280,14 +326,14 @@ export async function processMailboxReplyJob(
     });
   }
   console.info(
-    `[MailboxReplyTiming] phase=context mailboxId=${mailbox.id} conversationId=${conversation.id}`
-      + ` dbContextMs=${contextDbMs} replyContextMs=${Date.now() - contextResolutionStartedAt}`
-      + ` cacheFallback=${cacheFallbackStartedAt !== null} cacheFallbackMs=${cacheFallbackMs ?? 0}`,
+    `[MailboxReplyTiming] phase=context mailboxId=${mailbox.id} conversationId=${conversation.id}` +
+      ` dbContextMs=${contextDbMs} replyContextMs=${Date.now() - contextResolutionStartedAt}` +
+      ` cacheFallback=${cacheFallbackStartedAt !== null} cacheFallbackMs=${cacheFallbackMs ?? 0}`,
   );
   if (!replyContext) throw new Error("conversation_missing_reply_headers");
   if (
-    conversation.rtTicketId == null
-    && conversation.senderEmail?.trim().toLowerCase() !== replyContext.to.trim().toLowerCase()
+    conversation.rtTicketId == null &&
+    conversation.senderEmail?.trim().toLowerCase() !== replyContext.to.trim().toLowerCase()
   ) {
     await prisma.mailboxConversation.update({
       where: { id: conversation.id },
@@ -322,15 +368,15 @@ export async function processMailboxReplyJob(
       references: replyContext.references,
     });
     console.info(
-      `[MailboxReplyTiming] phase=smtp mailboxId=${mailbox.id} conversationId=${conversation.id}`
-        + ` durationMs=${Date.now() - smtpStartedAt} status=accepted`,
+      `[MailboxReplyTiming] phase=smtp mailboxId=${mailbox.id} conversationId=${conversation.id}` +
+        ` durationMs=${Date.now() - smtpStartedAt} status=accepted`,
     );
   } catch (error) {
     const code = errorCode(error);
     const transportCode = transportErrorCode(error);
     console.warn(
-      `[MailboxReplyTiming] phase=smtp mailboxId=${mailbox.id} conversationId=${conversation.id}`
-        + ` durationMs=${Date.now() - smtpStartedAt} status=error code=${transportCode || errorCode(error)}`,
+      `[MailboxReplyTiming] phase=smtp mailboxId=${mailbox.id} conversationId=${conversation.id}` +
+        ` durationMs=${Date.now() - smtpStartedAt} status=error code=${transportCode || errorCode(error)}`,
     );
     if (["ETIMEDOUT", "ESOCKET", "ECONNECTION", "ECONNRESET", "EPIPE"].includes(transportCode)) {
       await onProgress?.("UNKNOWN");
@@ -413,67 +459,63 @@ export async function processMailboxReplyConfirmationJob(
       })
     : [];
   if (input.attachmentIds.length !== composerAttachments.length) {
-      return unknownResult("reply_attachments_unavailable", "Reply attachments are no longer available.", {
+    return unknownResult(
+      "reply_attachments_unavailable",
+      "Reply attachments are no longer available.",
+      {
         rfcMessageId: input.rfcMessageId,
         confirmationStatus: "UNKNOWN",
-      });
+      },
+    );
   }
 
   const credentials = {
     email: mailbox.email,
     appPassword: await getDecryptedAppPassword(mailbox.id),
   };
-  const gmail = createGmailAdapter(credentials);
+  let gmail: ReturnType<typeof createGmailAdapter> | undefined;
   const imapConfirmationStartedAt = Date.now();
   let sent: Awaited<ReturnType<typeof confirmGmailThreadReply>>;
   try {
-    sent = await confirmGmailThreadReply({
-      rfcMessageId: input.rfcMessageId,
-      gmailThreadId: input.gmailThreadId,
-      waitForMessageById: gmail.waitForMessageById,
-    });
+    sent = await runGmailImapOperation(
+      mailbox.id,
+      async () => {
+        gmail = createGmailAdapter(credentials);
+        return confirmGmailThreadReply({
+          rfcMessageId: input.rfcMessageId,
+          gmailThreadId: input.gmailThreadId,
+          waitForMessageById: gmail.waitForMessageById,
+        });
+      },
+      {
+        onLost: () => {
+          void gmail?.closeActiveConnection();
+        },
+      },
+    );
     console.info(
-      `[MailboxReplyTiming] phase=imap-confirmation mailboxId=${mailbox.id} conversationId=${conversation.id}`
-        + ` durationMs=${Date.now() - imapConfirmationStartedAt} status=confirmed`,
+      `[MailboxReplyTiming] phase=imap-confirmation mailboxId=${mailbox.id} conversationId=${conversation.id}` +
+        ` durationMs=${Date.now() - imapConfirmationStartedAt} status=confirmed`,
     );
   } catch (error) {
     const code = errorCode(error);
     const transportCode = transportErrorCode(error);
     console.warn(
-      `[MailboxReplyTiming] phase=imap-confirmation mailboxId=${mailbox.id} conversationId=${conversation.id}`
-        + ` durationMs=${Date.now() - imapConfirmationStartedAt} status=unknown code=${transportCode || code}`,
+      `[MailboxReplyTiming] phase=imap-confirmation mailboxId=${mailbox.id} conversationId=${conversation.id}` +
+        ` durationMs=${Date.now() - imapConfirmationStartedAt} status=retryable code=${transportCode || code}`,
     );
-    if (
-      isReadbackUncertain(code)
-      || ["ETIMEDOUT", "ESOCKET", "ECONNECTION", "ECONNRESET", "EPIPE"].includes(transportCode)
-    ) {
-      await onProgress?.("UNKNOWN");
-      return unknownResult(code || transportCode || "gmail_reply_transport_uncertain", code, {
-        rfcMessageId: input.rfcMessageId,
-        confirmationStatus: "UNKNOWN",
-      });
-    }
     throw error;
   }
 
   const preparedReply = prepareReplyContent({ text: input.text, html: input.html });
-  try {
-    await persistMailboxReply({
-      input,
-      mailbox,
-      conversation,
-      preparedReply,
-      sent,
-      composerAttachments,
-    });
-  } catch (error) {
-    const code = errorCode(error);
-    await onProgress?.("UNKNOWN");
-    return unknownResult("reply_persistence_failed", code, {
-      rfcMessageId: input.rfcMessageId,
-      confirmationStatus: "UNKNOWN",
-    });
-  }
+  await persistMailboxReply({
+    input,
+    mailbox,
+    conversation,
+    preparedReply,
+    sent,
+    composerAttachments,
+  });
 
   await onProgress?.("SENT");
   return {

@@ -4,6 +4,7 @@ import {
   enqueueGmailLabelOperation,
   enqueueGmailThreadRepair,
   enqueueMailboxReply,
+  enqueueMailboxReplyConfirmation,
   enqueueMailboxResponseMetricsRebuild,
   enqueueMailboxSync,
   MAILBOX_SYNC_POLL_INTERVAL_MS,
@@ -46,6 +47,34 @@ describe("mailbox queue contracts", () => {
 
   it("isolates slow Gmail confirmation from SMTP send capacity", () => {
     expect(MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME).not.toBe(MAILBOX_REPLY_QUEUE_NAME);
+  });
+
+  it("gives confirmation readback a longer exponential retry window", async () => {
+    const queue = { add: vi.fn().mockResolvedValue({ id: "confirmation-1" }) };
+    const input = {
+      sendJobId: "reply-send-1",
+      tenantId: "tenant-1",
+      actorUserId: "user-1",
+      storeId: "store-1",
+      mailboxId: "mailbox-1",
+      conversationId: "conversation-1",
+      gmailThreadId: "thread-1",
+      rfcMessageId: "<reply@example.com>",
+      text: "Hello",
+      contentType: "text/plain",
+      attachmentIds: [],
+    };
+
+    await enqueueMailboxReplyConfirmation(input, queue as never);
+
+    expect(queue.add).toHaveBeenCalledWith(
+      "confirm-mailbox-reply",
+      input,
+      expect.objectContaining({
+        attempts: 8,
+        backoff: { type: "exponential", delay: 5_000 },
+      }),
+    );
   });
 
   it("dedupes mailbox sync jobs by mailbox while keeping per-operation label jobs deduped", async () => {

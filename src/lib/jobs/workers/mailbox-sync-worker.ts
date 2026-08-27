@@ -2,16 +2,19 @@ import { type Job, Worker } from "bullmq";
 import { repairGmailThread } from "@/lib/mailboxes/gmail-thread-repair";
 import { processGmailLabelOperation } from "@/lib/mailboxes/labels";
 import {
+  deferMailboxJob,
   dispatchActiveMailboxSyncs,
   enqueueMailboxBackfill,
   enqueueMailboxResponseMetricsRebuild,
   type GmailLabelOperationJobPayload,
   type GmailThreadRepairJobPayload,
+  isMailboxJobDeferrableError,
   type MailboxBackfillJobPayload,
   type MailboxReplyConfirmationJobPayload,
   type MailboxReplyJobPayload,
   type MailboxResponseMetricsJobPayload,
   type MailboxSyncJobPayload,
+  reconcileFailedMailboxReplyConfirmations,
   scheduleMailboxSyncDispatcher,
 } from "@/lib/mailboxes/queue";
 import {
@@ -41,6 +44,21 @@ const globalForMailboxWorkers = globalThis as unknown as {
   mailboxReplyWorker?: Worker<MailboxReplyJobPayload>;
   mailboxReplyConfirmationWorker?: Worker<MailboxReplyConfirmationJobPayload>;
 };
+
+async function withMailboxJobDeferral<TData, TResult>(
+  job: Job<TData>,
+  token: string | undefined,
+  action: () => Promise<TResult>,
+): Promise<TResult> {
+  try {
+    return await action();
+  } catch (error) {
+    if (isMailboxJobDeferrableError(error)) {
+      return deferMailboxJob(job, token, error);
+    }
+    throw error;
+  }
+}
 
 async function hasPendingBackfill(mailboxId: string) {
   const jobs = await getMailboxBackfillQueue().getJobs(
@@ -83,22 +101,25 @@ export async function startMailboxSyncWorker() {
   if (!globalForMailboxWorkers.mailboxSyncWorker) {
     globalForMailboxWorkers.mailboxSyncWorker = new Worker<MailboxSyncJobPayload>(
       MAILBOX_SYNC_QUEUE_NAME,
-      async (job: Job<MailboxSyncJobPayload>) => {
-        if (job.name === "dispatch-active-mailboxes") {
-          return dispatchActiveMailboxSyncs();
-        }
-        if (await hasPendingBackfill(job.data.mailboxId)) {
-          console.log(`[MailboxSync] skip mailboxId=${job.data.mailboxId} reason=backfill_pending`);
-          return serializeSyncMailboxResult({
-            mailboxId: job.data.mailboxId,
-            skipped: true,
-            imported: 0,
-            inherited: 0,
-            lastCommittedUid: BigInt(0),
-          });
-        }
-        return serializeSyncMailboxResult(await syncMailbox(job.data.mailboxId));
-      },
+      async (job: Job<MailboxSyncJobPayload>, token) =>
+        withMailboxJobDeferral(job, token, async () => {
+          if (job.name === "dispatch-active-mailboxes") {
+            return dispatchActiveMailboxSyncs();
+          }
+          if (await hasPendingBackfill(job.data.mailboxId)) {
+            console.log(
+              `[MailboxSync] skip mailboxId=${job.data.mailboxId} reason=backfill_pending`,
+            );
+            return serializeSyncMailboxResult({
+              mailboxId: job.data.mailboxId,
+              skipped: true,
+              imported: 0,
+              inherited: 0,
+              lastCommittedUid: BigInt(0),
+            });
+          }
+          return serializeSyncMailboxResult(await syncMailbox(job.data.mailboxId));
+        }),
       {
         connection: redisConnection,
         concurrency: MAILBOX_SYNC_WORKER_CONCURRENCY,
@@ -116,7 +137,8 @@ export function startGmailThreadRepairWorker() {
     globalForMailboxWorkers.mailboxGmailThreadRepairWorker =
       new Worker<GmailThreadRepairJobPayload>(
         MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME,
-        (job: Job<GmailThreadRepairJobPayload>) => repairGmailThread(job.data),
+        (job: Job<GmailThreadRepairJobPayload>, token) =>
+          withMailboxJobDeferral(job, token, () => repairGmailThread(job.data)),
         {
           connection: redisConnection,
           concurrency: MAILBOX_GMAIL_THREAD_REPAIR_WORKER_CONCURRENCY,
@@ -132,13 +154,14 @@ export function startMailboxBackfillWorker() {
   if (!globalForMailboxWorkers.mailboxBackfillWorker) {
     globalForMailboxWorkers.mailboxBackfillWorker = new Worker<MailboxBackfillJobPayload>(
       MAILBOX_BACKFILL_QUEUE_NAME,
-      async (job: Job<MailboxBackfillJobPayload>) => {
-        const result = await backfillMailbox(job.data);
-        if (result.backfillNext) {
-          await enqueueMailboxBackfill(result.backfillNext);
-        }
-        return serializeSyncMailboxResult(result);
-      },
+      async (job: Job<MailboxBackfillJobPayload>, token) =>
+        withMailboxJobDeferral(job, token, async () => {
+          const result = await backfillMailbox(job.data);
+          if (result.backfillNext) {
+            await enqueueMailboxBackfill(result.backfillNext);
+          }
+          return serializeSyncMailboxResult(result);
+        }),
       {
         connection: redisConnection,
         concurrency: MAILBOX_BACKFILL_WORKER_CONCURRENCY,
@@ -188,7 +211,8 @@ export function startGmailLabelOperationsWorker() {
   }
   globalForMailboxWorkers.gmailLabelOperationsWorker = new Worker<GmailLabelOperationJobPayload>(
     GMAIL_LABEL_OPERATIONS_QUEUE_NAME,
-    (job: Job<GmailLabelOperationJobPayload>) => processGmailLabelOperation(job.data.operationId),
+    (job: Job<GmailLabelOperationJobPayload>, token) =>
+      withMailboxJobDeferral(job, token, () => processGmailLabelOperation(job.data.operationId)),
     { connection: redisConnection, concurrency: GMAIL_LABEL_OPERATIONS_WORKER_CONCURRENCY },
   );
   return globalForMailboxWorkers.gmailLabelOperationsWorker;
@@ -216,8 +240,12 @@ export function startMailboxReplyConfirmationWorker() {
     globalForMailboxWorkers.mailboxReplyConfirmationWorker =
       new Worker<MailboxReplyConfirmationJobPayload>(
         MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME,
-        (job: Job<MailboxReplyConfirmationJobPayload>) =>
-          processMailboxReplyConfirmationJob(job.data, (progress) => job.updateProgress(progress)),
+        (job: Job<MailboxReplyConfirmationJobPayload>, token) =>
+          withMailboxJobDeferral(job, token, () =>
+            processMailboxReplyConfirmationJob(job.data, (progress) =>
+              job.updateProgress(progress),
+            ),
+          ),
         {
           connection: redisConnection,
           concurrency: MAILBOX_REPLY_CONFIRMATION_WORKER_CONCURRENCY,
@@ -225,6 +253,20 @@ export function startMailboxReplyConfirmationWorker() {
           maxStalledCount: 1,
         },
       );
+    void reconcileFailedMailboxReplyConfirmations()
+      .then((result) => {
+        if (result.requeued > 0) {
+          console.log(
+            `[MailboxReplyConfirmation] reconciled_failed_jobs scanned=${result.scanned} requeued=${result.requeued}`,
+          );
+        }
+      })
+      .catch((error) => {
+        console.warn(
+          "[MailboxReplyConfirmation] failed to reconcile failed jobs",
+          error instanceof Error ? error.message : String(error),
+        );
+      });
   }
   return globalForMailboxWorkers.mailboxReplyConfirmationWorker;
 }

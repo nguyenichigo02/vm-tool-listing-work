@@ -220,7 +220,7 @@ model PrintifyShop {
   salesChannel              String?  @map("sales_channel") // shopify|custom|etsy
   externalDomain            String?  @map("external_domain") // domain if native Shopify
   disconnected              Boolean  @default(false)
-  unpublishAfterShopifySync Boolean  @default(false) @map("unpublish_after_shopify_sync")
+  unpublishAfterShopifySync Boolean  @default(true) @map("unpublish_after_shopify_sync")
   syncedAt                  DateTime @default(now()) @map("synced_at")
 
   account PrintifyAccount @relation(fields: [printifyAccountId], references: [id], onDelete: Cascade)

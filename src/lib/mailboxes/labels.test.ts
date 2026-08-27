@@ -53,7 +53,15 @@ vi.mock("./queue", () => ({ enqueueGmailLabelOperation: enqueueMock }));
 vi.mock("@/lib/rt/client", () => ({ setTicketGmailLabels: vi.fn() }));
 vi.mock("./credentials", () => ({ getDecryptedAppPassword: getPasswordMock }));
 vi.mock("./gmail-client", () => ({ createGmailAdapter: createGmailAdapterMock }));
-vi.mock("./imap-lock", () => ({ acquireMailboxImapLock: vi.fn().mockResolvedValue(imapLeaseMock) }));
+vi.mock("./imap-lock", () => ({
+  acquireMailboxImapLock: vi.fn().mockResolvedValue(imapLeaseMock),
+  isMailboxImapRetryableError: vi.fn((error: unknown) => error instanceof Error && [
+    "gmail_imap_lock_busy",
+    "gmail_imap_cooldown",
+    "gmail_imap_lock_lost",
+  ].includes(error.message)),
+  mailboxImapRetryAfterMs: vi.fn().mockReturnValue(5_000),
+}));
 
 import { archiveOperationIdempotencyKey, createArchiveOperation, processGmailLabelOperation } from "./labels";
 
@@ -246,6 +254,32 @@ describe("Gmail Archive operation identity", () => {
     expect(transactionMock.conversationLabel.upsert).not.toHaveBeenCalled();
     expect(transactionMock.gmailLabelOperation.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ state: "SUCCEEDED", errorCode: null }),
+    }));
+  });
+
+  it("dead-letters protected Gmail labels without spending queue retries", async () => {
+    const operation = {
+      id: "operation-protected-label",
+      mailboxId: "mailbox-1",
+      actorUserId: "user-1",
+      conversationId: "conversation-1",
+      labelId: "label-1",
+      type: "ASSIGN",
+      desiredPayload: {},
+      state: "PENDING",
+      attemptCount: 0,
+      mailbox: { id: "mailbox-1", email: "support@example.com", isActive: true },
+      label: { name: "\\Inbox" },
+      conversation: { gmailThreadId: "thread-1", messages: [], labels: [], rtTicketId: null },
+    };
+    prismaMock.gmailLabelOperation.findUnique.mockResolvedValue(operation);
+    transactionMock.gmailLabelOperation.update.mockClear();
+
+    await expect(processGmailLabelOperation(operation.id)).rejects.toThrow(
+      "gmail_system_label_read_only",
+    );
+    expect(transactionMock.gmailLabelOperation.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ state: "DEAD_LETTER", errorCode: "gmail_system_label_read_only" }),
     }));
   });
 });

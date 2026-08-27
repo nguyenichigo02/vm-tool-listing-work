@@ -1,10 +1,18 @@
 import { createHash } from "node:crypto";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
+import { UnrecoverableError } from "bullmq";
 import { prisma } from "@/lib/db";
 import { setTicketGmailLabels } from "@/lib/rt/client";
 import { getDecryptedAppPassword } from "./credentials";
 import { createGmailAdapter } from "./gmail-client";
-import { acquireMailboxImapLock, type MailboxImapLease } from "./imap-lock";
+import { markGmailImapCooldown, recordGmailImapCooldown } from "./gmail-cooldown";
+import { GMAIL_RATE_LIMIT_ERROR_CODE, isGmailRateLimitError } from "./gmail-errors";
+import {
+  acquireMailboxImapLock,
+  isMailboxImapRetryableError,
+  type MailboxImapLease,
+  mailboxImapRetryAfterMs,
+} from "./imap-lock";
 import { enqueueGmailLabelOperation } from "./queue";
 
 type OperationType = "CREATE" | "RENAME" | "DELETE" | "ASSIGN" | "UNASSIGN" | "ARCHIVE";
@@ -186,6 +194,7 @@ export async function processGmailLabelOperation(operationId: string) {
 
   let gmail: ReturnType<typeof createGmailAdapter> | undefined;
   let imapLease: MailboxImapLease | undefined;
+  let attemptStarted = false;
   try {
     const appPassword = await getDecryptedAppPassword(operation.mailboxId);
     gmail = createGmailAdapter({ email: operation.mailbox.email, appPassword });
@@ -197,6 +206,7 @@ export async function processGmailLabelOperation(operationId: string) {
       where: { id: operation.id },
       data: { state: "RUNNING", startedAt: new Date(), attemptCount: { increment: 1 } },
     });
+    attemptStarted = true;
     await applyOperationToGmail(operation, gmail);
     await imapLease.assertOwned();
     const rtUpdate = await confirmOperationInDb(operation.id);
@@ -211,21 +221,48 @@ export async function processGmailLabelOperation(operationId: string) {
     });
     return prisma.gmailLabelOperation.findUnique({ where: { id: operation.id } });
   } catch (error) {
-    if (error instanceof Error && error.message === "gmail_imap_lock_busy") {
+    if (isMailboxImapRetryableError(error)) {
+      const retryAfterMs = mailboxImapRetryAfterMs(error);
       await prisma.gmailLabelOperation.update({
         where: { id: operation.id },
         data: {
           state: "PENDING",
-          errorCode: "gmail_imap_lock_busy",
+          errorCode: error instanceof Error ? error.message : "gmail_imap_lock_busy",
           startedAt: null,
-          nextAttemptAt: new Date(Date.now() + 5_000),
+          nextAttemptAt: new Date(Date.now() + retryAfterMs),
+          ...(attemptStarted ? { attemptCount: { decrement: 1 } } : {}),
+        },
+      });
+      throw error;
+    }
+    if (isGmailRateLimitError(error)) {
+      let retryAfterMs = 60_000;
+      try {
+        retryAfterMs = await recordGmailImapCooldown(operation.mailboxId);
+        markGmailImapCooldown(error, retryAfterMs);
+      } catch (cooldownError) {
+        console.warn("[MailboxLabels] cooldown_record_failed", {
+          mailboxId: operation.mailboxId,
+          operationId: operation.id,
+          error: cooldownError instanceof Error ? cooldownError.message : String(cooldownError),
+        });
+      }
+      await prisma.gmailLabelOperation.update({
+        where: { id: operation.id },
+        data: {
+          state: "PENDING",
+          errorCode: GMAIL_RATE_LIMIT_ERROR_CODE,
+          startedAt: null,
+          nextAttemptAt: new Date(Date.now() + retryAfterMs),
+          ...(attemptStarted ? { attemptCount: { decrement: 1 } } : {}),
         },
       });
       throw error;
     }
     const attemptCount = operation.attemptCount + 1;
-    const dead = attemptCount >= 5;
     const errorCode = safeLabelErrorCode(error);
+    const permanent = errorCode === "gmail_system_label_read_only";
+    const dead = permanent || attemptCount >= 5;
     let archiveReadback: "INBOX" | "NO_INBOX" | "UNKNOWN" = "UNKNOWN";
     if (
       dead
@@ -285,6 +322,7 @@ export async function processGmailLabelOperation(operationId: string) {
     if (dead && operation.type === "ARCHIVE" && archiveReadback !== "UNKNOWN") {
       return prisma.gmailLabelOperation.findUnique({ where: { id: operation.id } });
     }
+    if (permanent) throw new UnrecoverableError(errorCode);
     throw error;
   } finally {
     await imapLease?.release().catch(() => undefined);

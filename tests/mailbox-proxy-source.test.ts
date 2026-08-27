@@ -101,7 +101,7 @@ describe("mailbox proxy source", () => {
 
     expect(source).toContain("/skip-sender");
     expect(body).toContain("mailboxSkippedSender.upsert");
-    expect(body).toContain("reportThreadSpam");
+    expect(body).toContain('action: "REPORT_SPAM"');
     expect(body).toContain("mailbox.skip_sender");
     expect(body).toContain("senderEmail");
     expect(body).not.toContain("Skip sender requires Gmail");

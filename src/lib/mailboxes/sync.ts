@@ -6,18 +6,20 @@ import { prisma } from "@/lib/db";
 import { findMailgateIdentity, getTicket, setTicketGmailLabels } from "@/lib/rt/client";
 import { provisionMailbox } from "@/lib/rt/provisioning";
 import { getDecryptedAppPassword } from "./credentials";
-import {
-  isAutomatedInboundMessage,
-  shouldRefreshConversationCustomer,
-} from "./customer-identity";
+import { isAutomatedInboundMessage, shouldRefreshConversationCustomer } from "./customer-identity";
 import { htmlToReadableText, isHtmlEmail } from "./email-body-renderer";
-import { GMAIL_RATE_LIMIT_ERROR_CODE, gmailErrorDetails, isGmailRateLimitError } from "./gmail-errors";
 import { createGmailAdapter } from "./gmail-client";
+import { recordGmailImapCooldown } from "./gmail-cooldown";
+import { GMAIL_RATE_LIMIT_ERROR_CODE, gmailErrorDetails, isGmailRateLimitError } from "./gmail-errors";
 import { persistInboundGmailAttachments, type GmailAttachmentPersistenceSummary } from "./gmail-inbound-attachments";
-import { acquireMailboxImapLock, type MailboxImapLease } from "./imap-lock";
 import { parseEmailIdentity } from "./identity";
-import { mailboxResponseMetrics } from "./response-metrics";
+import {
+  acquireMailboxImapLock,
+  isMailboxImapRetryableError,
+  type MailboxImapLease,
+} from "./imap-lock";
 import { enqueueGmailLabelOperation, enqueueMailboxBackfill } from "./queue";
+import { mailboxResponseMetrics } from "./response-metrics";
 import { writeRuntimeMailboxConfig } from "./runtime-config";
 import {
   enqueueShopifyOrderArchiveOperations,
@@ -646,12 +648,25 @@ export async function syncMailbox(
       lastCommittedUid: reconciled.lastCommittedUid,
     };
   } catch (error) {
+    if (isMailboxImapRetryableError(error)) {
+      console.log(
+        `[MailboxSync] deferred mailboxId=${mailboxId} reason=${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw error;
+    }
     const code = safeSyncErrorCode(error);
     const details = gmailErrorDetails(error);
     console.log(
       `[MailboxSync] failed mailboxId=${mailboxId} code=${code} errorCode=${details.code ?? ""} reason=${details.reason ?? ""} message=${details.message} elapsedMs=${Date.now() - startedAt}`,
     );
     await deps.markError(mailboxId, code, isPermanentSyncError(code));
+    if (isGmailRateLimitError(error)) {
+      try {
+        await recordGmailImapCooldown(mailboxId);
+      } catch (cooldownError) {
+        console.warn(`[MailboxSync] cooldown_record_failed mailboxId=${mailboxId} message=${gmailErrorDetails(cooldownError).message}`);
+      }
+    }
     if (code === GMAIL_RATE_LIMIT_ERROR_CODE) {
       return {
         mailboxId,
@@ -795,6 +810,12 @@ export async function backfillMailbox(
     );
     return { mailboxId, skipped: false, ...persisted, backfillNext, backfillDone: !backfillNext };
   } catch (error) {
+    if (isMailboxImapRetryableError(error)) {
+      console.log(
+        `[MailboxBackfill] deferred mailboxId=${mailboxId} folder=${folder} reason=${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw error;
+    }
     const code = safeSyncErrorCode(error);
     const details = gmailErrorDetails(error);
     console.log(
@@ -883,16 +904,9 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
   persistAttachments: persistInboundGmailAttachments,
 
   acquireImapLock: async (mailboxId) => {
-    try {
-      return await acquireMailboxImapLock(mailboxId, {
-        onLost: () => { void activeMailboxGmailAdapters.get(mailboxId)?.closeActiveConnection(); },
-      });
-    } catch (error) {
-      if (error instanceof Error && error.message === "gmail_imap_lock_busy") {
-        return null;
-      }
-      throw error;
-    }
+    return acquireMailboxImapLock(mailboxId, {
+      onLost: () => { void activeMailboxGmailAdapters.get(mailboxId)?.closeActiveConnection(); },
+    });
   },
 
   scanInbox: ({ email, appPassword, initialSyncAfter, lastCommittedUid, limit, oldestFirst }) =>

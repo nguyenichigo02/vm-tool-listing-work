@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { createGmailAdapter } from "./gmail-client";
+import { runGmailImapOperation } from "./gmail-imap-operation";
 import type { GmailMessageMetadata } from "./types";
 
 export type GmailThreadFetchResult = { messages: GmailMessageMetadata[] };
@@ -56,22 +57,31 @@ export async function fetchGmailThreadMessages(
   const existing = inFlightGmailThreadFetches.get(key);
   if (existing) return existing;
 
-  const gmailAdapter = createGmailAdapter({
-    email: input.email,
-    appPassword: input.appPassword,
-  });
-  options.onAdapterReady?.(gmailAdapter);
-
-  const operation = gmailAdapter.fetchThreadMessages(input.gmailThreadId);
-  const fetchPromise =
-    options.timeoutMs == null
-      ? operation
-      : withTimeout(
-          operation,
-          options.timeoutMs,
-          options.timeoutMessage ?? "Gmail thread fetch timed out",
-          () => gmailAdapter.closeActiveConnection(),
-        );
+  let gmailAdapter: ReturnType<typeof createGmailAdapter> | undefined;
+  const fetchPromise = runGmailImapOperation(
+    input.mailboxId,
+    async () => {
+      gmailAdapter = createGmailAdapter({
+        email: input.email,
+        appPassword: input.appPassword,
+      });
+      options.onAdapterReady?.(gmailAdapter);
+      const operation = gmailAdapter.fetchThreadMessages(input.gmailThreadId);
+      return options.timeoutMs == null
+        ? operation
+        : withTimeout(
+            operation,
+            options.timeoutMs,
+            options.timeoutMessage ?? "Gmail thread fetch timed out",
+            () => gmailAdapter?.closeActiveConnection(),
+          );
+    },
+    {
+      onLost: () => {
+        void gmailAdapter?.closeActiveConnection();
+      },
+    },
+  );
   inFlightGmailThreadFetches.set(key, fetchPromise);
   try {
     return await fetchPromise;

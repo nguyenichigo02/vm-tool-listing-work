@@ -626,6 +626,59 @@ describe("mailbox sync state machine", () => {
     expect(deps.releaseLease).not.toHaveBeenCalled();
   });
 
+  it("propagates IMAP contention so the worker can delay the sync job", async () => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date(),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName: null,
+      syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
+    };
+    const imapBusy = new Error("gmail_imap_lock_busy");
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      acquireImapLock: vi.fn().mockRejectedValue(imapBusy),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+    } as unknown as MailboxSyncDeps;
+
+    await expect(syncMailbox("mailbox-1", deps)).rejects.toBe(imapBusy);
+    expect(deps.markError).not.toHaveBeenCalled();
+    expect(deps.releaseLease).toHaveBeenCalledWith("mailbox-1", expect.any(String));
+  });
+
+  it("propagates IMAP cooldown so a backfill cursor is not lost", async () => {
+    const mailbox = {
+      id: "mailbox-1",
+      tenantId: "tenant-1",
+      storeId: "store-1",
+      email: "support@example.com",
+      initialSyncAfter: new Date(),
+      rtQueueId: 7,
+      isActive: true,
+      shopifyStoreName: null,
+      syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
+    };
+    const cooldown = new Error("gmail_imap_cooldown");
+    const deps = {
+      findMailbox: vi.fn().mockResolvedValue(mailbox),
+      acquireLease: vi.fn().mockResolvedValue(true),
+      acquireImapLock: vi.fn().mockRejectedValue(cooldown),
+      releaseLease: vi.fn().mockResolvedValue(undefined),
+      markError: vi.fn(),
+    } as unknown as MailboxSyncDeps;
+
+    await expect(backfillMailbox({ mailboxId: "mailbox-1", folder: "INBOX", lastCommittedUid: "41" }, deps))
+      .rejects.toBe(cooldown);
+    expect(deps.markError).not.toHaveBeenCalled();
+    expect(deps.releaseLease).toHaveBeenCalledWith("mailbox-1", expect.any(String));
+  });
+
   it("records retryable delivery failures without permanently degrading the mailbox", async () => {
     const deps: MailboxSyncDeps = {
       findMailbox: vi.fn().mockResolvedValue({

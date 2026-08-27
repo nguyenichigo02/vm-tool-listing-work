@@ -19,13 +19,13 @@ import {
 import { loadInboundAttachmentForMailbox } from "@/lib/mailboxes/gmail-inbound-attachment-download";
 import { persistInboundGmailAttachments } from "@/lib/mailboxes/gmail-inbound-attachments";
 import { inspectGmailThreadCache } from "@/lib/mailboxes/gmail-thread-cache";
+import { runGmailThreadAction } from "@/lib/mailboxes/gmail-thread-action";
 import {
   fetchGmailThreadMessages,
   persistFetchedGmailThreadBodies,
   type GmailThreadFetchResult,
 } from "@/lib/mailboxes/gmail-thread-fetch";
 import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
-import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
 import { isAutomatedInboundMessage } from "@/lib/mailboxes/customer-identity";
 import { parseEmailIdentity } from "@/lib/mailboxes/identity";
 import {
@@ -59,7 +59,6 @@ import {
   statusSchema,
 } from "@/lib/mailboxes/validation";
 import {
-  comment,
   getTicket,
   getTicketAttachmentDetails,
   getTicketTransactions,
@@ -1831,10 +1830,13 @@ async function handleMarkConversationRead(
 
   try {
     const appPassword = await getDecryptedAppPassword(mailbox.id);
-    await createGmailAdapter({
+    await runGmailThreadAction({
+      mailboxId: mailbox.id,
       email: mailbox.email,
       appPassword,
-    }).markThreadRead(conversation.gmailThreadId);
+      gmailThreadId: conversation.gmailThreadId,
+      action: "MARK_READ",
+    });
 
     await prisma.mailboxConversation.updateMany({
       where: { id: conversation.id },
@@ -1864,10 +1866,13 @@ async function handleMarkConversationUnread(
 
   try {
     const appPassword = await getDecryptedAppPassword(mailbox.id);
-    await createGmailAdapter({
+    await runGmailThreadAction({
+      mailboxId: mailbox.id,
       email: mailbox.email,
       appPassword,
-    }).markThreadUnread(conversation.gmailThreadId);
+      gmailThreadId: conversation.gmailThreadId,
+      action: "MARK_UNREAD",
+    });
 
     await prisma.mailboxConversation.update({
       where: { id: conversation.id },
@@ -1897,10 +1902,13 @@ async function handleReportConversationSpam(
   const { storeId, mailbox, conversation } = resolved;
 
   const appPassword = await getDecryptedAppPassword(mailbox.id);
-  await createGmailAdapter({
+  await runGmailThreadAction({
+    mailboxId: mailbox.id,
     email: mailbox.email,
     appPassword,
-  }).reportThreadSpam(conversation.gmailThreadId);
+    gmailThreadId: conversation.gmailThreadId,
+    action: "REPORT_SPAM",
+  });
 
   await prisma.$transaction(async (tx) => {
     const inboxLabels = await tx.gmailLabel.findMany({
@@ -1992,10 +2000,13 @@ async function handleDeleteConversation(
   const { storeId, mailbox, conversation } = resolved;
 
   const appPassword = await getDecryptedAppPassword(mailbox.id);
-  await createGmailAdapter({
+  await runGmailThreadAction({
+    mailboxId: mailbox.id,
     email: mailbox.email,
     appPassword,
-  }).moveThreadToTrash(conversation.gmailThreadId);
+    gmailThreadId: conversation.gmailThreadId,
+    action: "MOVE_TO_TRASH",
+  });
 
   await prisma.$transaction(async (tx) => {
     const sourceLabels = await tx.gmailLabel.findMany({
@@ -2055,10 +2066,13 @@ async function handleSkipSender(
   if (senderEmail === mailbox.email.trim().toLowerCase()) return errorJson("Cannot skip the mailbox sender", 422);
 
   const appPassword = await getDecryptedAppPassword(mailbox.id);
-  await createGmailAdapter({
+  await runGmailThreadAction({
+    mailboxId: mailbox.id,
     email: mailbox.email,
     appPassword,
-  }).reportThreadSpam(conversation.gmailThreadId);
+    gmailThreadId: conversation.gmailThreadId,
+    action: "REPORT_SPAM",
+  });
 
   await prisma.$transaction(async (tx) => {
     await tx.mailboxSkippedSender.upsert({
