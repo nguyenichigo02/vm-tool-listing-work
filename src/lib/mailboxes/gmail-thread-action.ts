@@ -1,7 +1,26 @@
+import { prisma } from "@/lib/db";
+import { getDecryptedAppPassword } from "./credentials";
 import { createGmailAdapter } from "./gmail-client";
 import { runGmailImapOperation } from "./gmail-imap-operation";
 
 export type GmailThreadAction = "MARK_READ" | "MARK_UNREAD" | "REPORT_SPAM" | "MOVE_TO_TRASH";
+
+export type GmailThreadActionJobInput = {
+  mailboxId: string;
+  conversationId: string;
+  gmailThreadId: string;
+  action: GmailThreadAction;
+};
+
+type GmailThreadActionJobDependencies = {
+  findMailbox: (mailboxId: string) => Promise<{
+    id: string;
+    email: string;
+    isActive: boolean;
+  } | null>;
+  getAppPassword: (mailboxId: string) => Promise<string>;
+  runAction: typeof runGmailThreadAction;
+};
 
 export async function runGmailThreadAction(input: {
   mailboxId: string;
@@ -34,4 +53,32 @@ export async function runGmailThreadAction(input: {
       },
     },
   );
+}
+
+const gmailThreadActionJobDependencies: GmailThreadActionJobDependencies = {
+  findMailbox: (mailboxId) =>
+    prisma.mailbox.findUnique({
+      where: { id: mailboxId },
+      select: { id: true, email: true, isActive: true },
+    }),
+  getAppPassword: getDecryptedAppPassword,
+  runAction: runGmailThreadAction,
+};
+
+export async function processGmailThreadActionJob(
+  input: GmailThreadActionJobInput,
+  dependencies: GmailThreadActionJobDependencies = gmailThreadActionJobDependencies,
+) {
+  const mailbox = await dependencies.findMailbox(input.mailboxId);
+  if (!mailbox) throw new Error("mailbox_not_found");
+  if (!mailbox.isActive) throw new Error("mailbox_disabled");
+  const appPassword = await dependencies.getAppPassword(mailbox.id);
+  await dependencies.runAction({
+    mailboxId: mailbox.id,
+    email: mailbox.email,
+    appPassword,
+    gmailThreadId: input.gmailThreadId,
+    action: input.action,
+  });
+  return input;
 }

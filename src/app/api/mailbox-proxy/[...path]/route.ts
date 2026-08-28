@@ -19,7 +19,6 @@ import {
 import { loadInboundAttachmentForMailbox } from "@/lib/mailboxes/gmail-inbound-attachment-download";
 import { persistInboundGmailAttachments } from "@/lib/mailboxes/gmail-inbound-attachments";
 import { inspectGmailThreadCache } from "@/lib/mailboxes/gmail-thread-cache";
-import { runGmailThreadAction } from "@/lib/mailboxes/gmail-thread-action";
 import {
   fetchGmailThreadMessages,
   persistFetchedGmailThreadBodies,
@@ -29,6 +28,7 @@ import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName }
 import { isAutomatedInboundMessage } from "@/lib/mailboxes/customer-identity";
 import { parseEmailIdentity } from "@/lib/mailboxes/identity";
 import {
+  enqueueGmailThreadAction,
   enqueueGmailThreadRepair,
   enqueueMailboxReply,
   type MailboxReplyConfirmationJobPayload,
@@ -1829,11 +1829,9 @@ async function handleMarkConversationRead(
   const { mailbox, conversation } = resolved;
 
   try {
-    const appPassword = await getDecryptedAppPassword(mailbox.id);
-    await runGmailThreadAction({
+    const job = await enqueueGmailThreadAction({
       mailboxId: mailbox.id,
-      email: mailbox.email,
-      appPassword,
+      conversationId: conversation.id,
       gmailThreadId: conversation.gmailThreadId,
       action: "MARK_READ",
     });
@@ -1842,6 +1840,7 @@ async function handleMarkConversationRead(
       where: { id: conversation.id },
       data: { isUnread: false },
     });
+    return json({ ok: true, queued: true, jobId: job.id }, 202);
   } catch (error) {
     console.error("[MailboxProxy] markThreadRead failed", {
       mailboxId: mailbox.id,
@@ -1851,8 +1850,6 @@ async function handleMarkConversationRead(
     });
     return errorJson(error instanceof Error ? error.message : "mark_thread_read_failed", 502);
   }
-
-  return json({ ok: true });
 }
 
 async function handleMarkConversationUnread(
@@ -1865,11 +1862,9 @@ async function handleMarkConversationUnread(
   const { mailbox, conversation } = resolved;
 
   try {
-    const appPassword = await getDecryptedAppPassword(mailbox.id);
-    await runGmailThreadAction({
+    const job = await enqueueGmailThreadAction({
       mailboxId: mailbox.id,
-      email: mailbox.email,
-      appPassword,
+      conversationId: conversation.id,
       gmailThreadId: conversation.gmailThreadId,
       action: "MARK_UNREAD",
     });
@@ -1878,6 +1873,7 @@ async function handleMarkConversationUnread(
       where: { id: conversation.id },
       data: { isUnread: true },
     });
+    return json({ ok: true, queued: true, jobId: job.id }, 202);
   } catch (error) {
     console.error("[MailboxProxy] markThreadUnread failed", {
       mailboxId: mailbox.id,
@@ -1887,8 +1883,6 @@ async function handleMarkConversationUnread(
     });
     return errorJson(error instanceof Error ? error.message : "mark_thread_unread_failed", 502);
   }
-
-  return json({ ok: true });
 }
 
 async function handleReportConversationSpam(
@@ -1901,11 +1895,9 @@ async function handleReportConversationSpam(
   if (resolved instanceof NextResponse) return resolved;
   const { storeId, mailbox, conversation } = resolved;
 
-  const appPassword = await getDecryptedAppPassword(mailbox.id);
-  await runGmailThreadAction({
+  const job = await enqueueGmailThreadAction({
     mailboxId: mailbox.id,
-    email: mailbox.email,
-    appPassword,
+    conversationId: conversation.id,
     gmailThreadId: conversation.gmailThreadId,
     action: "REPORT_SPAM",
   });
@@ -1943,7 +1935,7 @@ async function handleReportConversationSpam(
     metadata: { mailboxId: mailbox.id, storeId },
   });
 
-  return json({ ok: true });
+  return json({ ok: true, queued: true, jobId: job.id }, 202);
 }
 
 async function handleArchiveConversation(
@@ -1999,11 +1991,9 @@ async function handleDeleteConversation(
   if (resolved instanceof NextResponse) return resolved;
   const { storeId, mailbox, conversation } = resolved;
 
-  const appPassword = await getDecryptedAppPassword(mailbox.id);
-  await runGmailThreadAction({
+  const job = await enqueueGmailThreadAction({
     mailboxId: mailbox.id,
-    email: mailbox.email,
-    appPassword,
+    conversationId: conversation.id,
     gmailThreadId: conversation.gmailThreadId,
     action: "MOVE_TO_TRASH",
   });
@@ -2049,7 +2039,7 @@ async function handleDeleteConversation(
     },
   });
 
-  return json({ ok: true });
+  return json({ ok: true, queued: true, jobId: job.id }, 202);
 }
 
 async function handleSkipSender(
@@ -2065,11 +2055,9 @@ async function handleSkipSender(
   if (!senderEmail || !senderEmail.includes("@")) return errorJson("Conversation sender email is missing", 422);
   if (senderEmail === mailbox.email.trim().toLowerCase()) return errorJson("Cannot skip the mailbox sender", 422);
 
-  const appPassword = await getDecryptedAppPassword(mailbox.id);
-  await runGmailThreadAction({
+  const job = await enqueueGmailThreadAction({
     mailboxId: mailbox.id,
-    email: mailbox.email,
-    appPassword,
+    conversationId: conversation.id,
     gmailThreadId: conversation.gmailThreadId,
     action: "REPORT_SPAM",
   });
@@ -2123,7 +2111,7 @@ async function handleSkipSender(
     },
   });
 
-  return json({ ok: true, senderEmail });
+  return json({ ok: true, queued: true, jobId: job.id, senderEmail }, 202);
 }
 
 async function handleStatusUpdate(

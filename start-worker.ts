@@ -15,6 +15,7 @@ let gmailThreadRepairWorker: ClosableWorker | null = null;
 let mailboxBackfillWorker: ClosableWorker | null = null;
 let mailboxResponseMetricsWorker: ClosableWorker | null = null;
 let gmailLabelOperationsWorker: ClosableWorker | null = null;
+let gmailThreadActionWorker: ClosableWorker | null = null;
 let mailboxReplyWorker: ClosableWorker | null = null;
 let mailboxReplyConfirmationWorker: ClosableWorker | null = null;
 let publishWorker: ClosableWorker | null = null;
@@ -59,6 +60,7 @@ async function startWorkers() {
       startMailboxBackfillWorker,
       startMailboxResponseMetricsWorker,
       startGmailLabelOperationsWorker,
+      startGmailThreadActionWorker,
       startMailboxReplyConfirmationWorker,
       startMailboxReplyWorker,
     },
@@ -85,6 +87,7 @@ async function startWorkers() {
   mailboxBackfillWorker = startMailboxBackfillWorker();
   mailboxResponseMetricsWorker = startMailboxResponseMetricsWorker();
   gmailLabelOperationsWorker = startGmailLabelOperationsWorker();
+  gmailThreadActionWorker = startGmailThreadActionWorker();
   mailboxReplyWorker = startMailboxReplyWorker();
   mailboxReplyConfirmationWorker = startMailboxReplyConfirmationWorker();
   publishWorker = startPublishWorker();
@@ -132,6 +135,10 @@ async function startWorkers() {
 
   gmailLabelOperationsWorker.on("ready", () => {
     console.log("Gmail label operations worker is ready and listening to queue.");
+  });
+
+  gmailThreadActionWorker.on("ready", () => {
+    console.log("Gmail thread action worker is ready and listening to queue.");
   });
 
   mailboxReplyWorker.on("ready", () => {
@@ -197,6 +204,7 @@ async function shutdown() {
     mailboxBackfillWorker?.close(),
     mailboxResponseMetricsWorker?.close(),
     gmailLabelOperationsWorker?.close(),
+    gmailThreadActionWorker?.close(),
     mailboxReplyWorker?.close(),
     mailboxReplyConfirmationWorker?.close(),
     publishWorker?.close(),

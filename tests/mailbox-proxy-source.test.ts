@@ -54,6 +54,27 @@ describe("mailbox proxy source", () => {
     expect(source).not.toContain("countInboxUnread()");
   });
 
+  it("queues interactive Gmail thread actions instead of acquiring the IMAP lock in the request", () => {
+    const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
+    const handlers = [
+      "handleMarkConversationRead",
+      "handleMarkConversationUnread",
+      "handleReportConversationSpam",
+      "handleDeleteConversation",
+      "handleSkipSender",
+    ].map((name) => functionBody(source, name));
+
+    expect(source).toContain("enqueueGmailThreadAction");
+    expect(source).not.toContain('import { runGmailThreadAction } from "@/lib/mailboxes/gmail-thread-action";');
+    for (const body of handlers) {
+      expect(body).toContain("await enqueueGmailThreadAction({");
+      expect(body).not.toContain("runGmailThreadAction({");
+      expect(body).not.toContain("getDecryptedAppPassword(mailbox.id)");
+      expect(body).toContain("queued: true");
+      expect(body).toContain("}, 202)");
+    }
+  });
+
   it("refreshes cached Gmail threads when an inline CID image is still unresolved", () => {
     const source = readFileSync("src/app/api/mailbox-proxy/[...path]/route.ts", "utf8");
 

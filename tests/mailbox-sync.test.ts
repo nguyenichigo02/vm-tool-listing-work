@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as mailboxSyncModule from "../src/lib/mailboxes/sync";
 import { backfillMailbox, observedGmailLabelNames, syncMailbox, type MailboxSyncDeps } from "../src/lib/mailboxes/sync";
 import type { GmailMessageMetadata } from "../src/lib/mailboxes/types";
 
@@ -18,6 +19,34 @@ function gmailMessage(overrides: Partial<GmailMessageMetadata>): GmailMessageMet
 }
 
 describe("mailbox sync state machine", () => {
+  it("preserves safe getmail exit diagnostics while redacting credentials", async () => {
+    const runGetmailCommand = (mailboxSyncModule as {
+      runGetmailCommand?: (
+        configPath: string,
+        execute: (...args: unknown[]) => Promise<unknown>,
+      ) => Promise<void>;
+    }).runGetmailCommand;
+    expect(runGetmailCommand).toBeTypeOf("function");
+    if (!runGetmailCommand) return;
+
+    const execute = vi.fn().mockRejectedValue(Object.assign(new Error("Command failed"), {
+      code: 75,
+      stderr: `Delivery rejected\npassword = top-secret\n${"x".repeat(2_000)}`,
+    }));
+
+    const failure = await runGetmailCommand(
+      "/runtime/configs/mailbox-1.getmailrc",
+      execute,
+    ).catch((error) => error as Error & { code?: string; reason?: string });
+
+    expect(failure.message).toBe("getmail_delivery_failed");
+    expect(failure.code).toBe("75");
+    expect(failure.reason).toContain("Delivery rejected");
+    expect(failure.reason).toContain("password = [redacted]");
+    expect(failure.reason).not.toContain("top-secret");
+    expect(failure.reason?.length).toBeLessThanOrEqual(1_000);
+  });
+
   it("does not assign Inbox to a Sent-only message", () => {
     expect(observedGmailLabelNames(gmailMessage({ labels: ["sent"], sourceFolder: "SENT" }))).toEqual(["sent"]);
   });
@@ -294,10 +323,15 @@ describe("mailbox sync state machine", () => {
       shopifyStoreName: null,
       syncCursor: { lastCommittedUid: BigInt(41), uidValidity: BigInt(9) },
     };
-    const imapLease = {
+    const scanImapLease = {
       assertOwned: vi.fn().mockResolvedValue(undefined),
       release: vi.fn().mockResolvedValue(undefined),
       fencingToken: 1,
+    };
+    const getmailImapLease = {
+      assertOwned: vi.fn().mockResolvedValue(undefined),
+      release: vi.fn().mockResolvedValue(undefined),
+      fencingToken: 2,
     };
     const deps: MailboxSyncDeps = {
       findMailbox: vi.fn().mockResolvedValue(mailbox),
@@ -331,7 +365,9 @@ describe("mailbox sync state machine", () => {
       runGetmail: vi.fn().mockResolvedValue(undefined),
       acquireLease: vi.fn().mockResolvedValue(true),
       releaseLease: vi.fn().mockResolvedValue(undefined),
-      acquireImapLock: vi.fn().mockResolvedValue(imapLease),
+      acquireImapLock: vi.fn()
+        .mockResolvedValueOnce(scanImapLease)
+        .mockResolvedValueOnce(getmailImapLease),
       markError: vi.fn(),
     };
 
@@ -356,11 +392,24 @@ describe("mailbox sync state machine", () => {
     });
     expect(deps.runGetmail).toHaveBeenCalledWith("/runtime/configs/mailbox-1.getmailrc");
     expect(deps.releaseLease).toHaveBeenCalledWith("mailbox-1", expect.any(String));
-    expect(deps.acquireImapLock).toHaveBeenCalledWith("mailbox-1");
-    expect(imapLease.assertOwned).toHaveBeenCalled();
-    expect(imapLease.release).toHaveBeenCalled();
-    expect(imapLease.assertOwned.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(deps.acquireImapLock).toHaveBeenCalledTimes(2);
+    expect(deps.acquireImapLock).toHaveBeenNthCalledWith(1, "mailbox-1");
+    expect(deps.acquireImapLock).toHaveBeenNthCalledWith(2, "mailbox-1");
+    expect(scanImapLease.assertOwned).toHaveBeenCalled();
+    expect(scanImapLease.release).toHaveBeenCalledTimes(1);
+    expect(getmailImapLease.assertOwned).toHaveBeenCalled();
+    expect(getmailImapLease.release).toHaveBeenCalledTimes(1);
+    expect(scanImapLease.assertOwned.mock.invocationCallOrder[0]).toBeLessThan(
       (deps.persist as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    );
+    expect(scanImapLease.release.mock.invocationCallOrder[0]).toBeLessThan(
+      (deps.persist as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    );
+    expect(getmailImapLease.assertOwned.mock.invocationCallOrder[0]).toBeLessThan(
+      (deps.runGetmail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    );
+    expect(getmailImapLease.release.mock.invocationCallOrder[0]).toBeLessThan(
+      (deps.persist as ReturnType<typeof vi.fn>).mock.invocationCallOrder[1],
     );
     expect(result).toEqual({ mailboxId: "mailbox-1", skipped: false, imported: 1, inherited: 0, lastCommittedUid: BigInt(42) });
   });

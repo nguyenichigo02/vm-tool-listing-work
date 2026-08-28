@@ -2,6 +2,7 @@ import { DelayedError, type Job, type Queue } from "bullmq";
 import { prisma } from "@/lib/db";
 import {
   getGmailLabelOperationsQueue,
+  getGmailThreadActionsQueue,
   getMailboxBackfillQueue,
   getMailboxGmailThreadRepairQueue,
   getMailboxReplyConfirmationQueue,
@@ -19,6 +20,7 @@ import {
   recordGmailImapCooldown,
 } from "./gmail-cooldown";
 import { GMAIL_RATE_LIMIT_ERROR_CODE, isGmailRateLimitError } from "./gmail-errors";
+import type { GmailThreadAction } from "./gmail-thread-action";
 import { isMailboxImapRetryableError, mailboxImapRetryAfterMs } from "./imap-lock";
 import type { MailboxReplyConfirmationStatus } from "./reply-status";
 
@@ -40,6 +42,13 @@ export interface MailboxBackfillJobPayload {
 
 export interface GmailLabelOperationJobPayload {
   operationId: string;
+}
+
+export interface GmailThreadActionJobPayload {
+  mailboxId: string;
+  conversationId: string;
+  gmailThreadId: string;
+  action: GmailThreadAction;
 }
 
 export interface MailboxResponseMetricsJobPayload {
@@ -127,10 +136,12 @@ export async function deferMailboxJob<TData>(
   token: string | undefined,
   error: unknown,
 ): Promise<never> {
-  const mailboxId = typeof job.data === "object" && job.data !== null
-    && typeof (job.data as { mailboxId?: unknown }).mailboxId === "string"
-    ? (job.data as unknown as { mailboxId: string }).mailboxId
-    : undefined;
+  const mailboxId =
+    typeof job.data === "object" &&
+    job.data !== null &&
+    typeof (job.data as { mailboxId?: unknown }).mailboxId === "string"
+      ? (job.data as unknown as { mailboxId: string }).mailboxId
+      : undefined;
   let cooldownDelay = mailboxImapRetryAfterMs(error);
   if (isGmailRateLimitError(error) && mailboxId) {
     const recordedDelay = recordedGmailImapCooldown(error);
@@ -165,6 +176,31 @@ export async function enqueueMailboxReply(
   return queue.add("send-mailbox-reply", input, {
     jobId: `reply-${input.idempotencyKey}`,
     attempts: 1,
+    removeOnComplete: 100,
+    removeOnFail: 100,
+  });
+}
+
+export function gmailThreadActionDeduplicationId(
+  input: Pick<GmailThreadActionJobPayload, "mailboxId" | "gmailThreadId">,
+) {
+  return `gmail-thread-action-${input.mailboxId}-${input.gmailThreadId}`;
+}
+
+export async function enqueueGmailThreadAction(
+  input: GmailThreadActionJobPayload,
+  queue: Queue<GmailThreadActionJobPayload> = getGmailThreadActionsQueue(),
+) {
+  return queue.add("gmail-thread-action", input, {
+    delay: 250,
+    priority: 1,
+    attempts: 8,
+    backoff: { type: "fixed", delay: 5_000 },
+    deduplication: {
+      id: gmailThreadActionDeduplicationId(input),
+      replace: true,
+      keepLastIfActive: true,
+    },
     removeOnComplete: 100,
     removeOnFail: 100,
   });

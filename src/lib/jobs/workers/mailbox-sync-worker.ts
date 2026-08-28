@@ -1,4 +1,5 @@
 import { type Job, Worker } from "bullmq";
+import { processGmailThreadActionJob } from "@/lib/mailboxes/gmail-thread-action";
 import { repairGmailThread } from "@/lib/mailboxes/gmail-thread-repair";
 import { processGmailLabelOperation } from "@/lib/mailboxes/labels";
 import {
@@ -7,6 +8,7 @@ import {
   enqueueMailboxBackfill,
   enqueueMailboxResponseMetricsRebuild,
   type GmailLabelOperationJobPayload,
+  type GmailThreadActionJobPayload,
   type GmailThreadRepairJobPayload,
   isMailboxJobDeferrableError,
   type MailboxBackfillJobPayload,
@@ -25,6 +27,7 @@ import { rebuildMailboxResponseMetricsBatch } from "@/lib/mailboxes/response-met
 import { backfillMailbox, type SyncMailboxResult, syncMailbox } from "@/lib/mailboxes/sync";
 import {
   GMAIL_LABEL_OPERATIONS_QUEUE_NAME,
+  GMAIL_THREAD_ACTIONS_QUEUE_NAME,
   getMailboxBackfillQueue,
   MAILBOX_BACKFILL_QUEUE_NAME,
   MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME,
@@ -41,6 +44,7 @@ const globalForMailboxWorkers = globalThis as unknown as {
   mailboxBackfillWorker?: Worker<MailboxBackfillJobPayload>;
   mailboxResponseMetricsWorker?: Worker<MailboxResponseMetricsJobPayload>;
   gmailLabelOperationsWorker?: Worker<GmailLabelOperationJobPayload>;
+  gmailThreadActionWorker?: Worker<GmailThreadActionJobPayload>;
   mailboxReplyWorker?: Worker<MailboxReplyJobPayload>;
   mailboxReplyConfirmationWorker?: Worker<MailboxReplyConfirmationJobPayload>;
 };
@@ -86,6 +90,9 @@ export const MAILBOX_RESPONSE_METRICS_WORKER_CONCURRENCY = Number(
 );
 export const GMAIL_LABEL_OPERATIONS_WORKER_CONCURRENCY = Number(
   process.env.GMAIL_LABEL_OPERATIONS_WORKER_CONCURRENCY ?? 2,
+);
+export const GMAIL_THREAD_ACTIONS_WORKER_CONCURRENCY = Number(
+  process.env.GMAIL_THREAD_ACTIONS_WORKER_CONCURRENCY ?? 4,
 );
 export const MAILBOX_REPLY_WORKER_CONCURRENCY = Number(
   process.env.MAILBOX_REPLY_WORKER_CONCURRENCY ?? 1,
@@ -216,6 +223,24 @@ export function startGmailLabelOperationsWorker() {
     { connection: redisConnection, concurrency: GMAIL_LABEL_OPERATIONS_WORKER_CONCURRENCY },
   );
   return globalForMailboxWorkers.gmailLabelOperationsWorker;
+}
+
+export function startGmailThreadActionWorker() {
+  if (globalForMailboxWorkers.gmailThreadActionWorker) {
+    return globalForMailboxWorkers.gmailThreadActionWorker;
+  }
+  globalForMailboxWorkers.gmailThreadActionWorker = new Worker<GmailThreadActionJobPayload>(
+    GMAIL_THREAD_ACTIONS_QUEUE_NAME,
+    (job: Job<GmailThreadActionJobPayload>, token) =>
+      withMailboxJobDeferral(job, token, () => processGmailThreadActionJob(job.data)),
+    {
+      connection: redisConnection,
+      concurrency: GMAIL_THREAD_ACTIONS_WORKER_CONCURRENCY,
+      lockDuration: MAILBOX_SYNC_WORKER_LOCK_DURATION_MS,
+      maxStalledCount: 1,
+    },
+  );
+  return globalForMailboxWorkers.gmailThreadActionWorker;
 }
 
 export function startMailboxReplyWorker() {

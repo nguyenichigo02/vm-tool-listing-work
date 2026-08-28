@@ -43,6 +43,7 @@ const globalForQueues = globalThis as unknown as {
   mailboxBackfillQueue?: Queue;
   mailboxResponseMetricsQueue?: Queue;
   gmailLabelOperationsQueue?: Queue;
+  gmailThreadActionsQueue?: Queue;
   mailboxReplyQueue?: Queue;
   mailboxReplyConfirmationQueue?: Queue;
 };
@@ -139,6 +140,7 @@ export const MAILBOX_GMAIL_THREAD_REPAIR_QUEUE_NAME = "mailbox-gmail-thread-repa
 export const MAILBOX_BACKFILL_QUEUE_NAME = "mailbox-backfill";
 export const MAILBOX_RESPONSE_METRICS_QUEUE_NAME = "mailbox-response-metrics";
 export const GMAIL_LABEL_OPERATIONS_QUEUE_NAME = "gmail-label-operations";
+export const GMAIL_THREAD_ACTIONS_QUEUE_NAME = "gmail-thread-actions";
 export const MAILBOX_REPLY_QUEUE_NAME = "mailbox-reply";
 export const MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME = "mailbox-reply-confirmation";
 
@@ -233,6 +235,24 @@ export function getGmailLabelOperationsQueue(): Queue {
     });
   }
   return globalForQueues.gmailLabelOperationsQueue;
+}
+
+export function getGmailThreadActionsQueue(): Queue {
+  if (!globalForQueues.gmailThreadActionsQueue) {
+    globalForQueues.gmailThreadActionsQueue = new Queue(GMAIL_THREAD_ACTIONS_QUEUE_NAME, {
+      connection: redisConnection,
+      defaultJobOptions: {
+        removeOnComplete: 100,
+        removeOnFail: 100,
+        attempts: 8,
+        backoff: { type: "fixed" as const, delay: 5_000 },
+      },
+    });
+    globalForQueues.gmailThreadActionsQueue.on("error", (err) => {
+      console.error("[Queue/gmail-thread-actions] Redis error:", err.message);
+    });
+  }
+  return globalForQueues.gmailThreadActionsQueue;
 }
 
 export function getMailboxReplyQueue(): Queue {

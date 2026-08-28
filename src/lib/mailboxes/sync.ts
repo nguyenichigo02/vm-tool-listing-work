@@ -37,6 +37,61 @@ const MAILBOX_BACKFILL_CHUNK_SIZE = Number(process.env.MAILBOX_BACKFILL_CHUNK_SI
 const RECENT_ORPHAN_BACKFILL_LIMIT = Number(process.env.MAILBOX_RECENT_ORPHAN_BACKFILL_LIMIT ?? 0);
 const ORPHAN_BACKFILL_FETCH_BATCH_SIZE = Number(process.env.MAILBOX_ORPHAN_BACKFILL_FETCH_BATCH_SIZE ?? 100);
 
+function safeGetmailDiagnostic(value: unknown): string | undefined {
+  if (typeof value !== "string" && !Buffer.isBuffer(value)) return undefined;
+  const normalized = String(value)
+    .replace(/(password(?:eval)?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi, "$1[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized ? normalized.slice(0, 1_000) : undefined;
+}
+
+export async function runGetmailCommand(
+  configPath: string,
+  execute: typeof execFileAsync = execFileAsync,
+): Promise<void> {
+  try {
+    await execute(
+      "getmail",
+      [`--getmaildir=${dirname(configPath)}`, `--rcfile=${basename(configPath)}`],
+      {
+        timeout: GETMAIL_TIMEOUT_MS,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+        env: { ...process.env, GETMAIL_VERBOSE: "0" },
+      },
+    );
+  } catch (error) {
+    const candidate = error as {
+      code?: unknown;
+      killed?: unknown;
+      signal?: unknown;
+      stderr?: unknown;
+      message?: unknown;
+    } | null;
+    const timedOut = candidate?.killed === true;
+    const missingBinary = candidate?.code === "ENOENT";
+    const failure = new Error(
+      missingBinary
+        ? "getmail_not_found"
+        : timedOut
+          ? "getmail_timeout"
+          : "getmail_delivery_failed",
+    ) as Error & { code?: string; reason?: string; signal?: string };
+    const code =
+      typeof candidate?.code === "string" || typeof candidate?.code === "number"
+        ? String(candidate.code)
+        : undefined;
+    const signal = typeof candidate?.signal === "string" ? candidate.signal : undefined;
+    const reason =
+      safeGetmailDiagnostic(candidate?.stderr) ?? safeGetmailDiagnostic(candidate?.message);
+    if (code) failure.code = code;
+    if (signal) failure.signal = signal;
+    if (reason) failure.reason = reason;
+    throw failure;
+  }
+}
+
 export interface MailboxBackfillCursor {
   mailboxId: string;
   folder?: "INBOX" | "SENT";
@@ -450,9 +505,12 @@ export async function syncMailbox(
   const startedAt = Date.now();
   let mailbox = await deps.findMailbox(mailboxId);
   if (!mailbox || !mailbox.isActive) {
-    console.log(`[MailboxSync] skip mailboxId=${mailboxId} reason=${mailbox ? "inactive" : "missing"}`);
+    console.log(
+      `[MailboxSync] skip mailboxId=${mailboxId} reason=${mailbox ? "inactive" : "missing"}`,
+    );
     return { mailboxId, skipped: true, imported: 0, inherited: 0, lastCommittedUid: BigInt(0) };
   }
+  const activeMailboxId = mailbox.id;
   console.log(
     `[MailboxSync] start mailboxId=${mailbox.id} storeId=${mailbox.storeId} rtQueueId=${mailbox.rtQueueId ?? "none"} lastCommittedUid=${mailbox.syncCursor?.lastCommittedUid ?? BigInt(0)}`,
   );
@@ -475,21 +533,22 @@ export async function syncMailbox(
   }
 
   let imapLease: MailboxImapLease | null = null;
+  const acquireImapLease = async () => {
+    if (!deps.acquireImapLock) return true;
+    imapLease = await deps.acquireImapLock(activeMailboxId);
+    return Boolean(imapLease);
+  };
+  const assertImapOwnership = async () => imapLease?.assertOwned();
+  const releaseImapLease = async () => {
+    const lease = imapLease;
+    imapLease = null;
+    await lease?.release().catch((error) => {
+      console.warn(
+        `[MailboxSync] imap_lock_release_failed mailboxId=${mailboxId} message=${gmailErrorDetails(error).message}`,
+      );
+    });
+  };
   try {
-    if (deps.acquireImapLock) {
-      imapLease = await deps.acquireImapLock(mailbox.id);
-      if (!imapLease) {
-        console.log(`[MailboxSync] skip mailboxId=${mailbox.id} reason=imap_lock_active`);
-        return {
-          mailboxId: mailbox.id,
-          skipped: true,
-          imported: 0,
-          inherited: 0,
-          lastCommittedUid: mailbox.syncCursor?.lastCommittedUid ?? BigInt(0),
-        };
-      }
-    }
-    const assertImapOwnership = async () => imapLease?.assertOwned();
     if (!mailbox.rtQueueId) {
       console.log(
         `[MailboxSync] auto-provision mailboxId=${mailbox.id} email=${mailbox.email} reason=missing_rt_queue`,
@@ -505,11 +564,24 @@ export async function syncMailbox(
       }
     }
 
+    const skippedSenders = deps.loadSkippedSenders
+      ? await deps.loadSkippedSenders(mailbox.id)
+      : new Set<string>();
+    if (!(await acquireImapLease())) {
+      console.log(`[MailboxSync] skip mailboxId=${mailbox.id} reason=imap_lock_active`);
+      return {
+        mailboxId: mailbox.id,
+        skipped: true,
+        imported: 0,
+        inherited: 0,
+        lastCommittedUid: mailbox.syncCursor?.lastCommittedUid ?? BigInt(0),
+      };
+    }
     const appPassword = await deps.getAppPassword(mailbox.id);
     const discoveredLabels = await deps.discoverLabels({ email: mailbox.email, appPassword });
-    console.log(`[MailboxSync] labels_discovered mailboxId=${mailbox.id} count=${discoveredLabels.length}`);
-    await assertImapOwnership();
-    await deps.persistLabelCatalog(mailbox.id, discoveredLabels);
+    console.log(
+      `[MailboxSync] labels_discovered mailboxId=${mailbox.id} count=${discoveredLabels.length}`,
+    );
     await backfillRecentOrphanLinks(mailbox, appPassword);
     let effectiveLastCommittedUid = mailbox.syncCursor?.lastCommittedUid ?? BigInt(0);
     let scan = await deps.scanInbox({
@@ -522,9 +594,9 @@ export async function syncMailbox(
       `[MailboxSync] inbox_scanned mailboxId=${mailbox.id} messages=${scan.messages.length} uidValidity=${scan.uidValidity} lastCommittedUid=${effectiveLastCommittedUid}`,
     );
     if (
-      mailbox.syncCursor?.uidValidity
-      && mailbox.syncCursor.uidValidity !== scan.uidValidity
-      && mailbox.syncCursor.lastCommittedUid > BigInt(0)
+      mailbox.syncCursor?.uidValidity &&
+      mailbox.syncCursor.uidValidity !== scan.uidValidity &&
+      mailbox.syncCursor.lastCommittedUid > BigInt(0)
     ) {
       effectiveLastCommittedUid = BigInt(0);
       scan = await deps.scanInbox({
@@ -543,18 +615,25 @@ export async function syncMailbox(
     };
     if (deps.scanSent) {
       try {
-        sentScan = await deps.scanSent({ email: mailbox.email, appPassword, initialSyncAfter: mailbox.initialSyncAfter });
+        sentScan = await deps.scanSent({
+          email: mailbox.email,
+          appPassword,
+          initialSyncAfter: mailbox.initialSyncAfter,
+        });
       } catch (error) {
         // ponytail: Sent scan is best-effort; never drop already-scanned Inbox messages because Gmail closed this connection.
-        console.warn(`[MailboxSync] sent_scan_failed mailboxId=${mailbox.id} message=${gmailErrorDetails(error).message}`);
+        console.warn(
+          `[MailboxSync] sent_scan_failed mailboxId=${mailbox.id} message=${gmailErrorDetails(error).message}`,
+        );
       }
     }
-    console.log(`[MailboxSync] sent_scanned mailboxId=${mailbox.id} messages=${sentScan.messages.length}`);
-    const skippedSenders = deps.loadSkippedSenders
-      ? await deps.loadSkippedSenders(mailbox.id)
-      : new Set<string>();
+    console.log(
+      `[MailboxSync] sent_scanned mailboxId=${mailbox.id} messages=${sentScan.messages.length}`,
+    );
     if (skippedSenders.size > 0) {
-      const skippedMessages = scan.messages.filter((message) => skippedSenders.has(normalizedSenderEmail(message)));
+      const skippedMessages = scan.messages.filter((message) =>
+        skippedSenders.has(normalizedSenderEmail(message)),
+      );
       if (skippedMessages.length > 0) {
         if (!deps.moveInboxMessagesToSpam) throw new Error("gmail_spam_move_unavailable");
         await deps.moveInboxMessagesToSpam({
@@ -562,7 +641,9 @@ export async function syncMailbox(
           appPassword,
           uids: skippedMessages.map((message) => Number(message.uid)),
         });
-        console.log(`[MailboxSync] skipped_senders_moved mailboxId=${mailbox.id} count=${skippedMessages.length}`);
+        console.log(
+          `[MailboxSync] skipped_senders_moved mailboxId=${mailbox.id} count=${skippedMessages.length}`,
+        );
         scan = {
           ...scan,
           messages: scan.messages.filter((message) => !skippedMessages.includes(message)),
@@ -572,14 +653,20 @@ export async function syncMailbox(
         }
       }
     }
+    await assertImapOwnership();
+    await releaseImapLease();
+    await deps.persistLabelCatalog(mailbox.id, discoveredLabels);
     const suppressInboxThreadIds = shopifyOrderAutoArchiveThreadIds(deps, mailbox, scan.messages);
     const mailboxAtEffectiveCursor: SyncMailboxRecord = {
       ...mailbox,
-      syncCursor: mailbox.syncCursor || effectiveLastCommittedUid > BigInt(0)
-        ? { uidValidity: mailbox.syncCursor?.uidValidity ?? null, lastCommittedUid: effectiveLastCommittedUid }
-        : null,
+      syncCursor:
+        mailbox.syncCursor || effectiveLastCommittedUid > BigInt(0)
+          ? {
+              uidValidity: mailbox.syncCursor?.uidValidity ?? null,
+              lastCommittedUid: effectiveLastCommittedUid,
+            }
+          : null,
     };
-    await assertImapOwnership();
     const indexed = await deps.persist({
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
@@ -595,7 +682,6 @@ export async function syncMailbox(
       `[MailboxSync] persisted mailboxId=${mailbox.id} imported=${indexed.imported} inherited=${indexed.inherited} lastCommittedUid=${indexed.lastCommittedUid}`,
     );
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...indexed });
-    await assertImapOwnership();
     await deps.reconcileInboxState({
       mailbox: mailboxAtEffectiveCursor,
       messages: scan.messages,
@@ -607,7 +693,9 @@ export async function syncMailbox(
     });
     const hasNewMessages = scan.messages.some((message) => message.uid > effectiveLastCommittedUid);
     if (!hasNewMessages) {
-      console.log(`[MailboxSync] done mailboxId=${mailbox.id} reason=no_new_messages elapsedMs=${Date.now() - startedAt}`);
+      console.log(
+        `[MailboxSync] done mailboxId=${mailbox.id} reason=no_new_messages elapsedMs=${Date.now() - startedAt}`,
+      );
       return { mailboxId, skipped: false, ...indexed };
     }
 
@@ -615,10 +703,17 @@ export async function syncMailbox(
       mailbox,
       lastCommittedUid: effectiveLastCommittedUid,
     });
-    console.log(`[MailboxSync] getmail_start mailboxId=${mailbox.id} config=${basename(configPath)}`);
+    if (!(await acquireImapLease())) {
+      throw new Error("gmail_imap_lock_busy");
+    }
+    await assertImapOwnership();
+    console.log(
+      `[MailboxSync] getmail_start mailboxId=${mailbox.id} config=${basename(configPath)}`,
+    );
     await deps.runGetmail(configPath);
     console.log(`[MailboxSync] getmail_done mailboxId=${mailbox.id}`);
     await assertImapOwnership();
+    await releaseImapLease();
     const reconciled = await deps.persist({
       mailbox: mailboxAtEffectiveCursor,
       uidValidity: scan.uidValidity,
@@ -631,7 +726,6 @@ export async function syncMailbox(
       messages: [...scan.messages, ...sentScan.messages],
     });
     await recordResponseMetrics(deps, { mailboxId: mailbox.id, ...reconciled });
-    await assertImapOwnership();
     await deps.reconcileInboxState({
       mailbox: mailboxAtEffectiveCursor,
       messages: scan.messages,
@@ -664,7 +758,9 @@ export async function syncMailbox(
       try {
         await recordGmailImapCooldown(mailboxId);
       } catch (cooldownError) {
-        console.warn(`[MailboxSync] cooldown_record_failed mailboxId=${mailboxId} message=${gmailErrorDetails(cooldownError).message}`);
+        console.warn(
+          `[MailboxSync] cooldown_record_failed mailboxId=${mailboxId} message=${gmailErrorDetails(cooldownError).message}`,
+        );
       }
     }
     if (code === GMAIL_RATE_LIMIT_ERROR_CODE) {
@@ -678,7 +774,7 @@ export async function syncMailbox(
     }
     throw error;
   } finally {
-    await imapLease?.release().catch(() => undefined);
+    await releaseImapLease();
     if (mailbox) await deps.releaseLease(mailbox.id, leaseOwner).catch(() => undefined);
   }
 }
@@ -1092,24 +1188,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
     return config.getmailConfigPath;
   },
 
-  runGetmail: async (configPath) => {
-    try {
-      await execFileAsync(
-        "getmail",
-        [`--getmaildir=${dirname(configPath)}`, `--rcfile=${basename(configPath)}`],
-        {
-          timeout: GETMAIL_TIMEOUT_MS,
-          maxBuffer: 64 * 1024,
-          windowsHide: true,
-          env: { ...process.env, GETMAIL_VERBOSE: "0" },
-        },
-      );
-    } catch (error) {
-      const timedOut = error instanceof Error && "killed" in error && error.killed === true;
-      const missingBinary = error instanceof Error && "code" in error && error.code === "ENOENT";
-      throw new Error(missingBinary ? "getmail_not_found" : timedOut ? "getmail_timeout" : "getmail_delivery_failed");
-    }
-  },
+  runGetmail: runGetmailCommand,
 
   acquireLease: async (mailboxId, owner, expiresAt) => {
     await prisma.mailboxSyncCursor.upsert({

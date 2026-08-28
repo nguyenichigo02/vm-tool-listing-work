@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as mailboxQueue from "../src/lib/mailboxes/queue";
 import {
   dispatchStaleGmailAttachmentRepairs,
   enqueueGmailLabelOperation,
@@ -17,6 +18,50 @@ import {
 } from "../src/lib/queue/queue";
 
 describe("mailbox queue contracts", () => {
+  it("coalesces interactive Gmail thread actions while preserving the latest desired state", async () => {
+    const enqueueGmailThreadAction = (mailboxQueue as {
+      enqueueGmailThreadAction?: (
+        input: {
+          mailboxId: string;
+          conversationId: string;
+          gmailThreadId: string;
+          action: "MARK_READ" | "MARK_UNREAD" | "REPORT_SPAM" | "MOVE_TO_TRASH";
+        },
+        queue: unknown,
+      ) => Promise<unknown>;
+    }).enqueueGmailThreadAction;
+    expect(enqueueGmailThreadAction).toBeTypeOf("function");
+    if (!enqueueGmailThreadAction) return;
+
+    const queue = { add: vi.fn().mockResolvedValue({ id: "thread-action-1" }) };
+    const input = {
+      mailboxId: "mailbox-1",
+      conversationId: "conversation-1",
+      gmailThreadId: "thread-1",
+      action: "MARK_UNREAD" as const,
+    };
+
+    await enqueueGmailThreadAction(input, queue);
+
+    expect(queue.add).toHaveBeenCalledWith(
+      "gmail-thread-action",
+      input,
+      expect.objectContaining({
+        delay: 250,
+        priority: 1,
+        attempts: 8,
+        backoff: { type: "fixed", delay: 5_000 },
+        deduplication: {
+          id: "gmail-thread-action-mailbox-1-thread-1",
+          replace: true,
+          keepLastIfActive: true,
+        },
+        removeOnComplete: 100,
+        removeOnFail: 100,
+      }),
+    );
+  });
+
   it("enqueues replies with a stable idempotency job id and no retry by default", async () => {
     const queue = { add: vi.fn().mockResolvedValue({ id: "reply-key-1" }) };
     const input = {

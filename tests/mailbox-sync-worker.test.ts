@@ -63,4 +63,19 @@ describe("mailbox sync worker", () => {
     );
     expect(entrypointSource).toContain("gmailThreadRepairWorker?.close()");
   });
+
+  it("registers the interactive Gmail thread action worker in both standalone entrypoints", () => {
+    const workerSource = readFileSync("src/lib/jobs/workers/mailbox-sync-worker.ts", "utf8");
+    const primaryEntrypoint = readFileSync("start-worker.ts", "utf8");
+    const mailboxEntrypoint = readFileSync("start-mailbox-worker.ts", "utf8");
+
+    expect(workerSource).toContain("startGmailThreadActionWorker");
+    expect(workerSource).toContain("processGmailThreadActionJob");
+    expect(workerSource).toContain("GMAIL_THREAD_ACTIONS_QUEUE_NAME");
+    for (const entrypoint of [primaryEntrypoint, mailboxEntrypoint]) {
+      expect(entrypoint).toContain("startGmailThreadActionWorker");
+      expect(entrypoint).toContain("gmailThreadActionWorker = startGmailThreadActionWorker();");
+      expect(entrypoint).toContain("gmailThreadActionWorker?.close()");
+    }
+  });
 });
