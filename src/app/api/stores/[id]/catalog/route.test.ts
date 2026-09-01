@@ -28,6 +28,7 @@ vi.mock("@/lib/printify/catalog-service", () => ({
   getCatalogVariants: mocks.getCatalogVariants,
 }));
 
+import { CatalogUnavailableError } from "@/lib/printify/catalog-types";
 import { GET } from "./route";
 
 describe("store catalog variants route", () => {
@@ -91,6 +92,27 @@ describe("store catalog variants route", () => {
           variants: [{ id: 101 }, { id: 102 }],
         },
       ],
+    });
+  });
+
+  it("returns an explicit retryable 503 when no catalog snapshot exists", async () => {
+    mocks.getCatalogVariants.mockRejectedValue(
+      new CatalogUnavailableError(new Date("2026-09-01T10:20:00.000Z")),
+    );
+
+    const response = await GET(
+      new Request(
+        "http://localhost/api/stores/store-1/catalog?action=variants&blueprintId=3851&printProviderId=52",
+      ),
+      { params: Promise.resolve({ id: "store-1" }) },
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBeTruthy();
+    expect(await response.json()).toMatchObject({
+      code: "PRINTIFY_CATALOG_REFRESH_PENDING",
+      retryAt: "2026-09-01T10:20:00.000Z",
+      retryable: true,
     });
   });
 });

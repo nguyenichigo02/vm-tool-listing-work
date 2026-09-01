@@ -8,7 +8,9 @@ import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { getClientForStore } from "@/lib/printify/account";
+import { catalogRefreshPendingResponse } from "@/lib/printify/catalog-http-response";
 import { getCatalogVariants } from "@/lib/printify/catalog-service";
+import { CatalogUnavailableError } from "@/lib/printify/catalog-types";
 import {
   ensureVariantCostCache,
   groupSizes,
@@ -89,13 +91,24 @@ export async function GET(
   } catch (err) {
     // Fallback: return catalog-based sizes without cost data
     console.error(`[sizes] Cost cache failed for store ${storeId}:`, err);
+    if (err instanceof CatalogUnavailableError) {
+      return catalogRefreshPendingResponse(err);
+    }
 
-    const catalogResponse = await getCatalogVariants({
-      tenantId: session.tenantId,
-      blueprintId,
-      printProviderId,
-      preferredAccountId: null,
-    });
+    let catalogResponse: Awaited<ReturnType<typeof getCatalogVariants>>;
+    try {
+      catalogResponse = await getCatalogVariants({
+        tenantId: session.tenantId,
+        blueprintId,
+        printProviderId,
+        preferredAccountId: null,
+      });
+    } catch (catalogError) {
+      if (catalogError instanceof CatalogUnavailableError) {
+        return catalogRefreshPendingResponse(catalogError);
+      }
+      throw catalogError;
+    }
 
     // Extract unique sizes from catalog variant titles
     const sizeSet = new Map<string, number>();

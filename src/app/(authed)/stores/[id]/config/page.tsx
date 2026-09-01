@@ -45,6 +45,7 @@ import {
   VIEW_LABELS,
 } from "@/lib/placement/views";
 import {
+  CatalogVariantRefreshPendingError,
   type CatalogVariantGroup,
   readCatalogVariantResponse,
 } from "@/lib/printify/catalog-variant-response";
@@ -2408,6 +2409,9 @@ function EditorVariantsStep({
   const [variantGroups, setVariantGroups] = useState<CatalogVariantGroup[]>([]);
   const [loadingVariants, setLoadingVariants] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
+  const [variantRefreshPending, setVariantRefreshPending] = useState(false);
+  const [variantRetryAfterMs, setVariantRetryAfterMs] = useState<number | null>(null);
+  const [loadedCatalogKey, setLoadedCatalogKey] = useState<string | null>(null);
   const [colorSearch, setColorSearch] = useState("");
 
   const [sizes, setSizes] = useState<SizeOption[]>([]);
@@ -2426,6 +2430,9 @@ function EditorVariantsStep({
   const fetchVariants = useCallback(async (signal?: AbortSignal) => {
     setLoadingVariants(true);
     setVariantError(null);
+    setVariantRefreshPending(false);
+    setVariantRetryAfterMs(null);
+    setLoadedCatalogKey(null);
     try {
       const response = await fetch(
         `/api/stores/${store.id}/catalog?action=variants&blueprintId=${value.printifyBlueprintId}&printProviderId=${value.printifyPrintProviderId}`,
@@ -2434,9 +2441,18 @@ function EditorVariantsStep({
       const data = await readCatalogVariantResponse(response);
       if (signal?.aborted) return;
       setVariantGroups(data.variantGroups);
+      setLoadedCatalogKey(
+        `${value.printifyBlueprintId}:${value.printifyPrintProviderId}`,
+      );
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") return;
       console.error("Failed to load variants:", error);
+      if (error instanceof CatalogVariantRefreshPendingError) {
+        setVariantRefreshPending(true);
+        setVariantRetryAfterMs(error.retryAfterMs);
+        setVariantError("Printify đang cập nhật catalog. Hệ thống sẽ tự thử lại.");
+        return;
+      }
       setVariantError(
         error instanceof Error ? error.message : "Không tải được màu từ Printify.",
       );
@@ -2453,6 +2469,14 @@ function EditorVariantsStep({
     void fetchVariants(controller.signal);
     return () => controller.abort();
   }, [fetchVariants]);
+
+  useEffect(() => {
+    if (variantRetryAfterMs === null) return;
+    const timeout = window.setTimeout(() => {
+      void fetchVariants();
+    }, variantRetryAfterMs);
+    return () => window.clearTimeout(timeout);
+  }, [fetchVariants, variantRetryAfterMs]);
 
   // 2. Fetch sizes (cost cache lazy loaded)
   const fetchSizes = useCallback(async (signal?: AbortSignal) => {
@@ -2474,10 +2498,18 @@ function EditorVariantsStep({
   }, [store.id, value.printifyBlueprintId, value.printifyPrintProviderId]);
 
   useEffect(() => {
+    const currentCatalogKey =
+      `${value.printifyBlueprintId}:${value.printifyPrintProviderId}`;
+    if (loadedCatalogKey !== currentCatalogKey) return;
     const controller = new AbortController();
-    fetchSizes(controller.signal);
+    void fetchSizes(controller.signal);
     return () => controller.abort();
-  }, [fetchSizes]);
+  }, [
+    fetchSizes,
+    loadedCatalogKey,
+    value.printifyBlueprintId,
+    value.printifyPrintProviderId,
+  ]);
 
   // Per-color sizes map: { colorName → Set<string> }
   // Auto-fills from enabledSizes[] (global) when enabledSizesByColor is null (legacy templates)
@@ -2627,7 +2659,11 @@ function EditorVariantsStep({
             }}
           >
             <AlertTriangle size={14} style={{ color: "#ef4444", flexShrink: 0 }} />
-            <span style={{ flex: 1 }}>Không tải được màu từ Printify. {variantError}</span>
+            <span style={{ flex: 1 }}>
+              {variantRefreshPending
+                ? variantError
+                : `Không tải được màu từ Printify. ${variantError}`}
+            </span>
             <button
               type="button"
               onClick={() => void fetchVariants()}

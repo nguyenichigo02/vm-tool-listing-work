@@ -1,13 +1,13 @@
+import type { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { requireFeature } from "@/lib/auth/guards";
-import { updateTemplate, deleteTemplate } from "@/lib/stores/store-service";
 import { prisma } from "@/lib/db";
-
 import {
   normalizeMoneyValue,
   normalizePriceBySizeDefault,
 } from "@/lib/pricing/template-pricing";
-import type { Prisma } from "@prisma/client";
+import { enqueueCatalogRefresh } from "@/lib/printify/catalog-queue";
+import { deleteTemplate, updateTemplate } from "@/lib/stores/store-service";
 
 export async function PATCH(
   request: Request,
@@ -21,6 +21,9 @@ export async function PATCH(
   // Verify store belongs to tenant
   const store = await prisma.store.findFirst({
     where: { id: storeId, tenantId: session.tenantId },
+    include: {
+      printifyShop: { select: { printifyAccountId: true } },
+    },
   });
   if (!store) {
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
@@ -79,6 +82,28 @@ export async function PATCH(
     defaultCollections: body.defaultCollections,
     colorIds: body.colorIds,
   });
+
+  const nextBlueprintId = body.printifyBlueprintId ?? template.printifyBlueprintId;
+  const nextPrintProviderId =
+    body.printifyPrintProviderId ?? template.printifyPrintProviderId;
+  const catalogPairChanged =
+    nextBlueprintId !== template.printifyBlueprintId ||
+    nextPrintProviderId !== template.printifyPrintProviderId;
+  if (catalogPairChanged) {
+    await enqueueCatalogRefresh({
+      tenantId: session.tenantId,
+      blueprintId: nextBlueprintId,
+      printProviderId: nextPrintProviderId,
+      includeOutOfStock: true,
+      preferredAccountId: store.printifyShop?.printifyAccountId ?? null,
+    }).catch((error) => {
+      console.warn("[PrintifyCatalog] Failed to enqueue template catalog prewarm:", {
+        blueprintId: nextBlueprintId,
+        printProviderId: nextPrintProviderId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
 
   return NextResponse.json(result);
 }

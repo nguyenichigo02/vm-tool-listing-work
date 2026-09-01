@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { type CatalogServiceDependencies, getCatalogVariants } from "./catalog-service";
 import { CatalogUnavailableError } from "./catalog-types";
-import { getCatalogVariants, type CatalogServiceDependencies } from "./catalog-service";
 
 const input = {
   tenantId: "tenant-1",
@@ -76,4 +76,49 @@ test("emergency snapshot is returned only after refresh fails", async () => {
   );
   assert.equal(result.freshness, "emergency-stale");
   assert.equal(refreshed, 1);
+});
+
+test("concurrent cache misses share one in-flight refresh", async () => {
+  let refreshed = 0;
+  let resolveRefresh: ((value: ReturnType<typeof snapshot>) => void) | undefined;
+  const refreshResult = new Promise<ReturnType<typeof snapshot>>((resolve) => {
+    resolveRefresh = resolve;
+  });
+  const dependencies = deps({
+    refresh: async () => {
+      refreshed += 1;
+      return refreshResult;
+    },
+  });
+
+  const first = getCatalogVariants(input, dependencies);
+  const second = getCatalogVariants(input, dependencies);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(refreshed, 1);
+  resolveRefresh?.(snapshot(new Date("2026-08-11T08:00:00.000Z")));
+  assert.deepEqual(await first, await second);
+});
+
+test("failed cache miss enqueues a deduplicated background refresh", async () => {
+  let enqueued = 0;
+  const unavailable = new CatalogUnavailableError(new Date("2026-08-11T09:00:00.000Z"));
+
+  await assert.rejects(
+    () =>
+      getCatalogVariants(
+        { ...input, blueprintId: 707 },
+        deps({
+          enqueueRefresh: async () => {
+            enqueued += 1;
+          },
+          refresh: async () => {
+            throw unavailable;
+          },
+        }),
+      ),
+    unavailable,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(enqueued, 1);
 });

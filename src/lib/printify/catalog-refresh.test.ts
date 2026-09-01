@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CatalogUnavailableError, type CatalogRefreshPayload } from "./catalog-types";
-import { refreshCatalogSnapshot, type CatalogRefreshDependencies } from "./catalog-refresh";
-import { PrintifyRateLimitError } from "./client";
+import { type CatalogRefreshDependencies, refreshCatalogSnapshot } from "./catalog-refresh";
+import {
+  type CatalogRefreshPayload,
+  type CatalogSnapshotVariant,
+  CatalogUnavailableError,
+} from "./catalog-types";
+import { PrintifyRateLimitError, PrintifyServerError } from "./client";
 
 const payload: CatalogRefreshPayload = {
   tenantId: "tenant-1",
@@ -23,9 +27,20 @@ function rateLimitError(retryAfterMs: number) {
   });
 }
 
+function serverError() {
+  return new PrintifyServerError("Printify server error (500).", {
+    status: 500,
+    endpoint: "/catalog/blueprints/706/print_providers/99/variants.json",
+    method: "GET",
+    responseBody: '{"request_id":"request-500"}',
+    retryAfterMs: null,
+    requestId: "request-500",
+  });
+}
+
 function dependencies(input: {
   accounts: string[];
-  fetch: (accountId: string) => Promise<{ variants: Array<any> }>;
+  fetch: (accountId: string) => Promise<{ variants: CatalogSnapshotVariant[] }>;
   calls: string[];
 }): CatalogRefreshDependencies {
   return {
@@ -78,6 +93,45 @@ test("never makes a third external attempt", async () => {
           fetch: async (accountId) => {
             calls.push(accountId);
             throw rateLimitError(120_000);
+          },
+        }),
+      ),
+    CatalogUnavailableError,
+  );
+  assert.deepEqual(calls, ["preferred", "alternate"]);
+});
+
+test("500 tries one alternate and persists the alternate snapshot", async () => {
+  const calls: string[] = [];
+  const result = await refreshCatalogSnapshot(
+    payload,
+    dependencies({
+      accounts: ["preferred", "alternate", "third"],
+      calls,
+      fetch: async (accountId) => {
+        calls.push(accountId);
+        if (accountId === "preferred") throw serverError();
+        return { variants: [] };
+      },
+    }),
+  );
+
+  assert.deepEqual(calls, ["preferred", "alternate"]);
+  assert.equal(result.freshness, "fresh");
+});
+
+test("500 never makes a third external attempt", async () => {
+  const calls: string[] = [];
+  await assert.rejects(
+    () =>
+      refreshCatalogSnapshot(
+        payload,
+        dependencies({
+          accounts: ["preferred", "alternate", "third"],
+          calls,
+          fetch: async (accountId) => {
+            calls.push(accountId);
+            throw serverError();
           },
         }),
       ),

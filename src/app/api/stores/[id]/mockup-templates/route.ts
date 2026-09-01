@@ -4,21 +4,23 @@
  * PATCH /api/stores/:id/mockup-templates — Update default template placement
  */
 
+import type { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { requireFeature } from "@/lib/auth/guards";
 import { validateSession } from "@/lib/auth/session";
+import { prisma } from "@/lib/db";
+import {
+  normalizeMoneyValue,
+  normalizePriceBySizeDefault,
+} from "@/lib/pricing/template-pricing";
+import { enqueueCatalogRefresh } from "@/lib/printify/catalog-queue";
+import { enrichColorHex } from "@/lib/printify/color-hex";
 import {
   createTemplate,
   loadTemplateDefaultCollections,
   loadTemplateDefaultTags,
   updateTemplatePlacement,
 } from "@/lib/stores/store-service";
-import { prisma } from "@/lib/db";
-import { enrichColorHex } from "@/lib/printify/color-hex";
-import {
-  normalizeMoneyValue,
-  normalizePriceBySizeDefault,
-} from "@/lib/pricing/template-pricing";
 import {
   getTemplateReadiness,
   getTemplateReadinessLabel,
@@ -27,7 +29,6 @@ import {
   normalizeOrganizationCollections,
   normalizeTags,
 } from "@/lib/wizard/product-organization";
-import type { Prisma } from "@prisma/client";
 
 export async function GET(
   request: Request,
@@ -152,6 +153,9 @@ export async function POST(
   // Verify store belongs to tenant
   const store = await prisma.store.findFirst({
     where: { id, tenantId: session.tenantId },
+    include: {
+      printifyShop: { select: { printifyAccountId: true } },
+    },
   });
   if (!store) {
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
@@ -213,6 +217,12 @@ export async function POST(
     defaultTags: normalizeTags(data.defaultTags),
     defaultCollections: normalizeOrganizationCollections(data.defaultCollections),
   });
+  await enqueueTemplateCatalogPrewarm({
+    tenantId: session.tenantId,
+    blueprintId: data.printifyBlueprintId,
+    printProviderId: data.printifyPrintProviderId,
+    preferredAccountId: store.printifyShop?.printifyAccountId ?? null,
+  });
   return NextResponse.json(result);
 }
 
@@ -259,4 +269,22 @@ export async function PATCH(
 
   const result = await updateTemplatePlacement(defaultTemplate.id, defaultPlacement as Prisma.InputJsonValue);
   return NextResponse.json(result);
+}
+
+async function enqueueTemplateCatalogPrewarm(input: {
+  tenantId: string;
+  blueprintId: number;
+  printProviderId: number;
+  preferredAccountId: string | null;
+}): Promise<void> {
+  await enqueueCatalogRefresh({
+    ...input,
+    includeOutOfStock: true,
+  }).catch((error) => {
+    console.warn("[PrintifyCatalog] Failed to enqueue template catalog prewarm:", {
+      blueprintId: input.blueprintId,
+      printProviderId: input.printProviderId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }

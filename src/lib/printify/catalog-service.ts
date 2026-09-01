@@ -1,16 +1,9 @@
-import {
-  classifyCatalogSnapshot,
-  readCatalogSnapshot,
-} from "./catalog-snapshot";
-import type {
-  CatalogFreshness,
-  CatalogReadResult,
-  CatalogRefreshPayload,
-} from "./catalog-types";
-import { CatalogUnavailableError } from "./catalog-types";
+import { recordCatalogEvent } from "./catalog-observability";
 import { enqueueCatalogRefresh } from "./catalog-queue";
 import { refreshCatalogSnapshot } from "./catalog-refresh";
-import { recordCatalogEvent } from "./catalog-observability";
+import { classifyCatalogSnapshot, readCatalogSnapshot } from "./catalog-snapshot";
+import type { CatalogFreshness, CatalogReadResult, CatalogRefreshPayload } from "./catalog-types";
+import { CatalogUnavailableError } from "./catalog-types";
 
 type CatalogRefresh = (payload: CatalogRefreshPayload) => Promise<CatalogReadResult>;
 
@@ -26,6 +19,8 @@ const defaultDependencies: CatalogServiceDependencies = {
   enqueueRefresh: enqueueCatalogRefresh,
   refresh: refreshCatalogSnapshot,
 };
+
+const inFlightMissingSnapshotRefreshes = new Map<string, Promise<CatalogReadResult>>();
 
 export async function getCatalogVariants(
   input: {
@@ -51,7 +46,7 @@ export async function getCatalogVariants(
 
   if (!snapshot) {
     recordCatalogEvent(eventInput(input, { type: "cache.miss" }));
-    return dependencies.refresh(payload);
+    return refreshMissingSnapshot(payload, dependencies);
   }
 
   const now = dependencies.now?.() ?? new Date();
@@ -98,6 +93,37 @@ export async function getCatalogVariants(
       }),
     );
     return toReadResult(snapshot, "emergency-stale");
+  }
+}
+
+async function refreshMissingSnapshot(
+  payload: CatalogRefreshPayload,
+  dependencies: CatalogServiceDependencies,
+): Promise<CatalogReadResult> {
+  const key = `${payload.blueprintId}:${payload.printProviderId}:oos`;
+  const existing = inFlightMissingSnapshotRefreshes.get(key);
+  if (existing) return existing;
+
+  const refreshPromise = Promise.resolve().then(() => dependencies.refresh(payload));
+  inFlightMissingSnapshotRefreshes.set(key, refreshPromise);
+
+  try {
+    return await refreshPromise;
+  } catch (error) {
+    if (error instanceof CatalogUnavailableError) {
+      void dependencies.enqueueRefresh(payload).catch((enqueueError) => {
+        console.warn("[PrintifyCatalog] Failed to enqueue missing snapshot refresh:", {
+          blueprintId: payload.blueprintId,
+          printProviderId: payload.printProviderId,
+          error: enqueueError instanceof Error ? enqueueError.message : String(enqueueError),
+        });
+      });
+    }
+    throw error;
+  } finally {
+    if (inFlightMissingSnapshotRefreshes.get(key) === refreshPromise) {
+      inFlightMissingSnapshotRefreshes.delete(key);
+    }
   }
 }
 

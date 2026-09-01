@@ -7,7 +7,9 @@ import { NextResponse } from "next/server";
 import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { getClientForStore } from "@/lib/printify/account";
+import { catalogRefreshPendingResponse } from "@/lib/printify/catalog-http-response";
 import { getCatalogVariants } from "@/lib/printify/catalog-service";
+import { CatalogUnavailableError } from "@/lib/printify/catalog-types";
 import { colorToHex } from "@/lib/printify/color-hex";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -144,6 +146,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         return NextResponse.json({ error: "Invalid action" }, { status: 400 });
     }
   } catch (error) {
+    if (error instanceof CatalogUnavailableError) {
+      return catalogRefreshPendingResponse(error);
+    }
     console.error("[Catalog] Error:", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Catalog fetch failed" },

@@ -1,29 +1,29 @@
 import { getClientForPrintifyAccount } from "./account";
+import { listEligibleCatalogAccounts } from "./catalog-account-pool";
 import {
   acquireCatalogRefreshLease,
+  type CatalogRedis,
   markCatalogAccountUsed,
   reserveCatalogBudget,
-  type CatalogLease,
-  type CatalogRedis,
 } from "./catalog-coordination";
-import { listEligibleCatalogAccounts } from "./catalog-account-pool";
+import { recordCatalogEvent } from "./catalog-observability";
 import {
   hashCatalogVariants,
   readCatalogSnapshot,
   replaceCatalogSnapshot,
 } from "./catalog-snapshot";
 import {
-  CatalogUnavailableError,
   type CatalogReadResult,
   type CatalogRefreshPayload,
   type CatalogSnapshotVariant,
+  CatalogUnavailableError,
 } from "./catalog-types";
 import {
   PrintifyAuthenticationError,
   PrintifyPermissionError,
   PrintifyRateLimitError,
+  PrintifyServerError,
 } from "./client";
-import { recordCatalogEvent } from "./catalog-observability";
 
 type CatalogAccountClient = {
   client: {
@@ -163,7 +163,10 @@ export async function refreshCatalogSnapshot(
               blueprintId: payload.blueprintId,
               printProviderId: payload.printProviderId,
               accountId,
-              reason: "account_unavailable",
+              reason:
+                error instanceof PrintifyServerError
+                  ? "provider_unavailable"
+                  : "account_unavailable",
             });
           }
           continue;
@@ -216,6 +219,7 @@ function isAccountFailoverError(error: unknown): boolean {
   return (
     error instanceof PrintifyAuthenticationError ||
     error instanceof PrintifyPermissionError ||
+    error instanceof PrintifyServerError ||
     (error instanceof TypeError && error.message === "fetch failed")
   );
 }
