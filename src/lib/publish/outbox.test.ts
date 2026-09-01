@@ -52,5 +52,14 @@ describe("publish outbox contract", () => {
     assert.match(source, /export function startPublishOutboxDispatcher/);
     assert.match(source, /close\(\)/);
     assert.match(source, /rescueStaleDispatchingPublishOutbox/);
+    assert.match(source, /rescueWaitingExternalPublishJobs/);
+  });
+
+  it("rescues due WAITING_EXTERNAL jobs without duplicating live BullMQ jobs", () => {
+    assert.match(source, /status:\s*"WAITING_EXTERNAL"/);
+    assert.match(source, /nextRetryAt:\s*\{ lte: new Date\(\) \}/);
+    assert.match(source, /existingJob\.getState\(\)/);
+    assert.match(source, /\["completed", "failed", "unknown"\]\.includes\(state\)/);
+    assert.match(source, /activePublishAttemptId !== publishAttemptId/);
   });
 });

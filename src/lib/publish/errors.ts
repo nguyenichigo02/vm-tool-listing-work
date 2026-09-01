@@ -87,3 +87,13 @@ export class AmbiguousExternalWriteError extends Error {
     this.operation = input.operation;
   }
 }
+
+export class ShopifyExternalPendingError extends Error {
+  public readonly retryAt: Date;
+
+  constructor(retryAt: Date) {
+    super("Printify accepted the publish request and is still syncing the product to Shopify.");
+    this.name = "ShopifyExternalPendingError";
+    this.retryAt = retryAt;
+  }
+}

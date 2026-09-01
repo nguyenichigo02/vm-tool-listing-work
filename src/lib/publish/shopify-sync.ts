@@ -362,6 +362,7 @@ export async function waitForPrintifyShopifySync(input: {
   title?: string;
   targetedSearchIntervalMs?: number;
   externalValidationIntervalMs?: number;
+  singleAttempt?: boolean;
   log?: (message: string, data?: Record<string, unknown>) => void;
   onPoll?: (snapshot: ShopifySyncPollSnapshot) => Promise<void> | void;
   onShopifyProductFound?: (product: {
@@ -528,13 +529,14 @@ export async function waitForPrintifyShopifySync(input: {
       const targetedSearchDue =
         sentinelSku !== null &&
         currentTime >= targetedBackoffUntilMs &&
-        isTargetedSearchDue(
-          currentTime,
-          startedAt,
-          lastTargetedSearchAtMs,
-          jitterMs,
-          targetedSearchIntervalMs,
-        );
+        (input.singleAttempt ||
+          isTargetedSearchDue(
+            currentTime,
+            startedAt,
+            lastTargetedSearchAtMs,
+            jitterMs,
+            targetedSearchIntervalMs,
+          ));
 
       if (targetedSearchDue) {
         lastTargetedSearchAtMs = currentTime;
@@ -644,6 +646,7 @@ export async function waitForPrintifyShopifySync(input: {
         errorCode: safeShopifyErrorCode(err),
       });
     }
+    if (input.singleAttempt) break;
     await sleep(input.intervalMs);
   }
 

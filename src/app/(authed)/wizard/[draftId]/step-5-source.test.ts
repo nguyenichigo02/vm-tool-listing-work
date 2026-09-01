@@ -96,6 +96,14 @@ test("step 5 renders retry-scheduled jobs as Vietnamese pending progress", () =>
   assert.match(source, /Đang publish lại/);
 });
 
+test("step 5 presents WAITING_EXTERNAL as background Shopify sync", () => {
+  assert.match(source, /WAITING_EXTERNAL/);
+  assert.match(source, /Đã gửi lên Printify\. Đang đồng bộ sản phẩm sang Shopify trong nền/);
+  assert.match(source, /Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất/);
+  assert.match(source, /Đang đồng bộ Shopify/);
+  assert.match(source, /waitingExternal:\s*true/);
+});
+
 test("step 5 renders live publish phase progress from SSE", () => {
   assert.match(source, /getPublishPhaseLabel/);
   assert.match(source, /eventType === "publish\.progress"/);

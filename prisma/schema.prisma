@@ -940,6 +940,7 @@ model PublishJob {
   @@unique([publishAttemptId, stage], name: "attempt_stage")
   @@index([listingId])
   @@index([listingId, publishAttemptId])
+  @@index([stage, status, nextRetryAt])
   @@map("publish_jobs")
 }
 

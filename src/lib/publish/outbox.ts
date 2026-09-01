@@ -3,12 +3,15 @@ import { hostname } from "node:os";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { finalizeFailedPublishAttemptInTransaction } from "@/lib/jobs/workers/publish-worker";
-import { enqueuePublishJob } from "@/lib/publish/queue";
+import { enqueuePublishJob, getPublishQueue } from "@/lib/publish/queue";
 
 const PUBLISH_OUTBOX_BATCH_SIZE = Number(process.env.PUBLISH_OUTBOX_BATCH_SIZE ?? 25);
 const PUBLISH_OUTBOX_INTERVAL_MS = Number(process.env.PUBLISH_OUTBOX_INTERVAL_MS ?? 5_000);
 const PUBLISH_OUTBOX_STALE_MS = Number(process.env.PUBLISH_OUTBOX_STALE_MS ?? 60_000);
 const PUBLISH_OUTBOX_MAX_ATTEMPTS = Number(process.env.PUBLISH_OUTBOX_MAX_ATTEMPTS ?? 10);
+const WAITING_EXTERNAL_RESCUE_INTERVAL_MS = Number(
+  process.env.WAITING_EXTERNAL_RESCUE_INTERVAL_MS ?? 60_000,
+);
 const WORKER_INSTANCE_ID = randomUUID();
 
 type ClaimedPublishOutboxRow = {
@@ -149,11 +152,16 @@ export async function markPublishOutboxDead(id: string, error: unknown): Promise
 
 export function startPublishOutboxDispatcher(): { close: () => Promise<void> } {
   let closed = false;
+  let lastWaitingExternalRescueAt = 0;
   const tick = async () => {
     if (closed) return;
     try {
       await rescueStaleDispatchingPublishOutbox();
       await dispatchPendingPublishOutbox();
+      if (Date.now() - lastWaitingExternalRescueAt >= WAITING_EXTERNAL_RESCUE_INTERVAL_MS) {
+        lastWaitingExternalRescueAt = Date.now();
+        await rescueWaitingExternalPublishJobs();
+      }
     } catch (error) {
       console.error("[PublishOutbox] Dispatcher tick failed:", error);
     }
@@ -169,6 +177,62 @@ export function startPublishOutboxDispatcher(): { close: () => Promise<void> } {
       clearInterval(timer);
     },
   };
+}
+
+export async function rescueWaitingExternalPublishJobs(limit = 25): Promise<number> {
+  const dueJobs = await prisma.publishJob.findMany({
+    where: {
+      stage: "SHOPIFY",
+      status: "WAITING_EXTERNAL",
+      nextRetryAt: { lte: new Date() },
+      publishAttemptId: { not: null },
+      attempt: { status: { in: ["PENDING", "RUNNING"] } },
+    },
+    orderBy: { nextRetryAt: "asc" },
+    take: limit,
+    select: {
+      publishAttemptId: true,
+      listing: {
+        select: {
+          id: true,
+          tenantId: true,
+          wizardDraftId: true,
+          activePublishAttemptId: true,
+        },
+      },
+    },
+  });
+
+  const queue = getPublishQueue();
+  let rescued = 0;
+  for (const dueJob of dueJobs) {
+    const publishAttemptId = dueJob.publishAttemptId;
+    const draftId = dueJob.listing.wizardDraftId;
+    if (
+      !publishAttemptId ||
+      !draftId ||
+      dueJob.listing.activePublishAttemptId !== publishAttemptId
+    ) {
+      continue;
+    }
+
+    const bullJobId = `publish-${dueJob.listing.id}-${publishAttemptId}`;
+    const existingJob = await queue.getJob(bullJobId);
+    if (existingJob) {
+      const state = await existingJob.getState();
+      if (!["completed", "failed", "unknown"].includes(state)) continue;
+      await existingJob.remove();
+    }
+
+    await enqueuePublishJob({
+      listingId: dueJob.listing.id,
+      draftId,
+      tenantId: dueJob.listing.tenantId,
+      publishAttemptId,
+    });
+    rescued += 1;
+  }
+  return rescued;
 }
 
 async function rescueStaleDispatchingPublishOutbox(): Promise<void> {

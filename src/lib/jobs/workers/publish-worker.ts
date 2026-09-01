@@ -9,6 +9,7 @@ import {
   isNonRetryablePrintifyPublishError,
   type PublishErrorCode,
   publishUserMessageForCode,
+  ShopifyExternalPendingError,
 } from "@/lib/publish/errors";
 import { MerchantAccountLockUnavailableError } from "@/lib/publish/merchant-account-lock";
 import { PUBLISH_QUEUE_NAME, type PublishJobPayload } from "@/lib/publish/queue";
@@ -420,6 +421,15 @@ async function delayPublishAttemptJob(input: {
   throw new DelayedError();
 }
 
+async function delayShopifyExternalReconcile(input: {
+  job: Job<PublishJobPayload>;
+  token: string;
+  retryAt: Date;
+}): Promise<never> {
+  await input.job.moveToDelayed(input.retryAt.getTime(), input.token);
+  throw new DelayedError();
+}
+
 export function startPublishWorker(): Worker<PublishJobPayload> {
   const worker = new Worker<PublishJobPayload>(
     PUBLISH_QUEUE_NAME,
@@ -447,6 +457,14 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
           publishAttemptId: job.data.publishAttemptId,
         });
       } catch (error) {
+        if (token && error instanceof ShopifyExternalPendingError) {
+          await delayShopifyExternalReconcile({
+            job,
+            token,
+            retryAt: error.retryAt,
+          });
+        }
+
         if (
           token &&
           (error instanceof MerchantAccountLockUnavailableError ||

@@ -121,6 +121,7 @@ interface PublishDesignState {
   logs: PublishLog[];
   alreadyPublished?: boolean;
   retrying?: boolean;
+  waitingExternal?: boolean;
 }
 
 interface PublishResponseEntry {
@@ -286,6 +287,13 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
         status: "error",
       };
     }
+    if (status === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL") {
+      return {
+        stage: "WAITING_EXTERNAL",
+        message: `${getPublishPhaseLabel("WAITING_EXTERNAL")}.${nextRetrySuffix} Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất.`,
+        status: "pending",
+      };
+    }
     if (job.progressMessage) {
       const phaseMessage = getPublishPhaseLabel(job.phase) ?? job.progressMessage;
       return {
@@ -364,7 +372,12 @@ function publishStateFromPersistedListing(listing: PersistedPublishListing): Pub
   const jobs = selectPublishJobsForDisplay(listing);
   const isTerminalListing = isTerminalPublishListingStatus(listing.status);
   const hasRunningJob = jobs.some((job) =>
-    ["PENDING", "RUNNING", "RETRY_SCHEDULED"].includes(job.status),
+    ["PENDING", "RUNNING", "WAITING_EXTERNAL", "RETRY_SCHEDULED"].includes(job.status),
+  );
+  const isWaitingExternal = jobs.some(
+    (job) =>
+      job.stage.toUpperCase() === "SHOPIFY" &&
+      (job.status.toUpperCase() === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL"),
   );
   const hasFailedJob = jobs.some((job) => job.status === "FAILED");
   const hasActiveRetry =
@@ -379,6 +392,7 @@ function publishStateFromPersistedListing(listing: PersistedPublishListing): Pub
       listingId: listing.id,
       status: "SUCCESS",
       alreadyPublished: true,
+      waitingExternal: isWaitingExternal,
       logs:
         successLogs.length > 0
           ? successLogs
@@ -804,6 +818,9 @@ export default function Step5ReviewPage() {
   const allListingsPublished = overallPublishStatus === "SUCCESS";
   const hasPublishingListings = publishing || overallPublishStatus === "PUBLISHING";
   const hasRetryingListings = designPublishEntries.some((entry) => entry.publish.retrying);
+  const hasWaitingExternalListings = designPublishEntries.some(
+    (entry) => entry.publish.waitingExternal,
+  );
   const canPublish = Boolean(
     localChecklist?.readyToPublish &&
       selectedDraftDesigns.length > 0 &&
@@ -811,9 +828,11 @@ export default function Step5ReviewPage() {
       !allListingsPublished,
   );
   const publishButtonLabel = hasPublishingListings
-    ? hasRetryingListings
-      ? "Đang publish lại..."
-      : "Đang publish..."
+    ? hasWaitingExternalListings
+      ? "Đang đồng bộ Shopify..."
+      : hasRetryingListings
+        ? "Đang publish lại..."
+        : "Đang publish..."
     : allListingsPublished
       ? `Đã publish ${summaryListingsCount} listings`
       : `Publish ${summaryListingsCount} listings`;
@@ -943,6 +962,19 @@ export default function Step5ReviewPage() {
               message: "Đang publish lên Shopify...",
               status: "pending",
             });
+          }
+
+          if (eventType === "publish.shopify.waiting") {
+            return {
+              ...appendPublishLog(next, {
+                stage: "WAITING_EXTERNAL",
+                message:
+                  "Đã gửi lên Printify. Đang đồng bộ sản phẩm sang Shopify trong nền. Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất.",
+                status: "pending",
+              }),
+              status: "PUBLISHING",
+              waitingExternal: true,
+            };
           }
 
           if (eventType === "publish.progress") {
@@ -1921,7 +1953,9 @@ export default function Step5ReviewPage() {
                     lineHeight: 1.35,
                   }}
                 >
-                  Theo dõi từng listing theo design
+                  {hasWaitingExternalListings
+                    ? "Printify đã nhận sản phẩm. Shopify đang đồng bộ trong nền; bạn có thể rời trang."
+                    : "Theo dõi từng listing theo design"}
                 </p>
               </div>
               <span

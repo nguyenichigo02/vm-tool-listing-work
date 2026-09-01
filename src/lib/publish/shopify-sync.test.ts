@@ -1003,6 +1003,50 @@ describe("Printify external Shopify sync", () => {
     assert.equal(toShopifyProductGid("gid://shopify/Product/123"), "gid://shopify/Product/123");
   });
 
+  it("runs one reconciliation check without sleeping and includes targeted SKU fallback", async () => {
+    let printifyChecks = 0;
+    let targetedChecks = 0;
+    let sleeps = 0;
+
+    await assert.rejects(
+      waitForPrintifyShopifySync({
+        listingId: "listing-single-reconcile",
+        printifyRows,
+        printifyShopId: 1,
+        printifyProductId: "printify-product",
+        syncWindowStartedAt: "2026-07-07T00:00:00Z",
+        timeoutMs: 0,
+        intervalMs: 0,
+        targetedSearchIntervalMs: 0,
+        singleAttempt: true,
+        sleep: async () => {
+          sleeps += 1;
+        },
+        printifyClient: {
+          getProduct: async () => {
+            printifyChecks += 1;
+            return { id: "printify-product", external: [] } as any;
+          },
+        },
+        shopifyClient: {
+          graphql: async () => ({ product: null }) as any,
+          graphqlWithMetadata: async <T>() => {
+            targetedChecks += 1;
+            return {
+              data: { products: { nodes: [] } } as T,
+              cost: null,
+            };
+          },
+        },
+      }),
+      ShopifySyncTimeoutError,
+    );
+
+    assert.equal(printifyChecks, 1);
+    assert.equal(targetedChecks, 1);
+    assert.equal(sleeps, 0);
+  });
+
   it("polls Printify external before falling back to Shopify search", async () => {
     let now = 0;
     let productPolls = 0;

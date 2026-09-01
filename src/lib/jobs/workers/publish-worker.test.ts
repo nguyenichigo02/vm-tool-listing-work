@@ -17,6 +17,13 @@ test("publish worker rethrows retryable errors so BullMQ owns retries", () => {
   assert.match(source, /PublishAttemptDidNotCompleteError/);
 });
 
+test("publish worker moves unresolved Printify Shopify sync to a delayed job", () => {
+  assert.match(source, /ShopifyExternalPendingError/);
+  assert.match(source, /delayShopifyExternalReconcile/);
+  assert.match(source, /moveToDelayed\(input\.retryAt\.getTime\(\), input\.token\)/);
+  assert.match(source, /throw new DelayedError\(\)/);
+});
+
 test("publish worker terminalizes Shopify sync timeout before BullMQ retries", () => {
   assert.match(
     source,

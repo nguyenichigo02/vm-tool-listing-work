@@ -73,6 +73,7 @@ import {
 import {
   isNonRetryablePrintifyPublishError,
   publishUserMessageForCode,
+  ShopifyExternalPendingError,
 } from "@/lib/publish/errors";
 import {
   acquireMerchantAccountLock,
@@ -115,6 +116,22 @@ type StoreColorForGrouping = {
 
 const MAX_RETRIES = 5;
 const BACKOFF_BASE_MS = 2000;
+const SHOPIFY_EXTERNAL_INITIAL_DELAY_MS = readPositiveDuration(
+  "SHOPIFY_EXTERNAL_INITIAL_DELAY_MS",
+  3 * 60_000,
+);
+const SHOPIFY_EXTERNAL_SECOND_DELAY_MS = readPositiveDuration(
+  "SHOPIFY_EXTERNAL_SECOND_DELAY_MS",
+  5 * 60_000,
+);
+const SHOPIFY_EXTERNAL_RETRY_DELAY_MS = readPositiveDuration(
+  "SHOPIFY_EXTERNAL_RETRY_DELAY_MS",
+  10 * 60_000,
+);
+const SHOPIFY_EXTERNAL_MAX_WAIT_MS = readPositiveDuration(
+  "SHOPIFY_EXTERNAL_MAX_WAIT_MS",
+  24 * 60 * 60_000,
+);
 const INTERNAL_TAG_DENYLIST = new Set(["mockupai", "draft-preview"]);
 const CUSTOM_MOCKUP_REFERENCE_PRINT_AREA = { widthMm: 340, heightMm: 420 };
 const CLEAR_PUBLISH_JOB_PHASE = {
@@ -122,6 +139,47 @@ const CLEAR_PUBLISH_JOB_PHASE = {
   progressMessage: null,
   phaseStartedAt: null,
 };
+
+function readPositiveDuration(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export function getPrintifyShopifyReconcileDelayMs(completedChecks: number): number {
+  if (completedChecks <= 0) return SHOPIFY_EXTERNAL_INITIAL_DELAY_MS;
+  if (completedChecks === 1) return SHOPIFY_EXTERNAL_SECOND_DELAY_MS;
+  return SHOPIFY_EXTERNAL_RETRY_DELAY_MS;
+}
+
+type ShopifyExternalReconcileState = {
+  completedChecks: number;
+  waitingSince: string;
+};
+
+function readShopifyExternalReconcileState(
+  progressData: Prisma.JsonValue | null,
+  fallbackWaitingSince: string,
+): ShopifyExternalReconcileState {
+  if (!progressData || typeof progressData !== "object" || Array.isArray(progressData)) {
+    return { completedChecks: 0, waitingSince: fallbackWaitingSince };
+  }
+
+  const reconcile = (progressData as Prisma.JsonObject).externalReconcile;
+  if (!reconcile || typeof reconcile !== "object" || Array.isArray(reconcile)) {
+    return { completedChecks: 0, waitingSince: fallbackWaitingSince };
+  }
+
+  const completedChecks = Number((reconcile as Prisma.JsonObject).completedChecks);
+  const waitingSince = (reconcile as Prisma.JsonObject).waitingSince;
+  return {
+    completedChecks:
+      Number.isInteger(completedChecks) && completedChecks >= 0 ? completedChecks : 0,
+    waitingSince:
+      typeof waitingSince === "string" && !Number.isNaN(Date.parse(waitingSince))
+        ? waitingSince
+        : fallbackWaitingSince,
+  };
+}
 
 function mergeProgressData(
   current: Prisma.JsonValue | null,
@@ -132,6 +190,52 @@ function mergeProgressData(
       ? (current as Prisma.JsonObject)
       : {};
   return { ...existing, ...next };
+}
+
+async function scheduleShopifyExternalReconcile(input: {
+  jobId: string;
+  progressData: Prisma.JsonValue | null;
+  completedChecks: number;
+  waitingSince: string;
+  latestShopifySyncProgress?: Prisma.InputJsonObject | null;
+  emitEvent: (type: string, data?: Record<string, unknown>) => void;
+}): Promise<Date> {
+  const retryAt = new Date(
+    Date.now() + getPrintifyShopifyReconcileDelayMs(input.completedChecks),
+  );
+  const externalReconcile: Prisma.InputJsonObject = {
+    completedChecks: input.completedChecks,
+    waitingSince: input.waitingSince,
+    nextCheckAt: retryAt.toISOString(),
+    ...(input.completedChecks > 0 ? { lastCheckedAt: new Date().toISOString() } : {}),
+  };
+
+  await prisma.publishJob.update({
+    where: { id: input.jobId },
+    data: {
+      status: "WAITING_EXTERNAL",
+      completedAt: null,
+      nextRetryAt: retryAt,
+      reasonCode: "SHOPIFY_EXTERNAL_PENDING",
+      lastErrorCode: null,
+      lastError: null,
+      phase: "WAITING_EXTERNAL",
+      progressMessage: PUBLISH_PHASE_LABELS.WAITING_EXTERNAL,
+      phaseStartedAt: new Date(),
+      progressData: mergeProgressData(input.progressData, {
+        ...(input.latestShopifySyncProgress
+          ? { shopifySync: input.latestShopifySyncProgress }
+          : {}),
+        externalReconcile,
+      }),
+    },
+  });
+  input.emitEvent("publish.shopify.waiting", {
+    phase: "WAITING_EXTERNAL",
+    message: PUBLISH_PHASE_LABELS.WAITING_EXTERNAL,
+    nextRetryAt: retryAt.toISOString(),
+  });
+  return retryAt;
 }
 
 async function setPublishJobPhase(input: {
@@ -1605,7 +1709,7 @@ async function runPrintifyShopifyChannelPublish(input: {
       lastError: null,
       phase: "WAITING_EXTERNAL",
       progressMessage: PUBLISH_PHASE_LABELS.WAITING_EXTERNAL,
-      progressData: Prisma.DbNull,
+      ...(!resumeExistingPrintify ? { progressData: Prisma.DbNull } : {}),
       phaseStartedAt: new Date(),
     },
   });
@@ -1953,6 +2057,22 @@ async function runPrintifyShopifyChannelPublish(input: {
       emitEvent,
     });
 
+    const fallbackWaitingSince = new Date().toISOString();
+    const reconcileState = readShopifyExternalReconcileState(
+      shopifyJob.progressData,
+      fallbackWaitingSince,
+    );
+    if (!resumeExistingPrintify) {
+      const retryAt = await scheduleShopifyExternalReconcile({
+        jobId: shopifyJob.id,
+        progressData: shopifyJob.progressData,
+        completedChecks: 0,
+        waitingSince: fallbackWaitingSince,
+        emitEvent,
+      });
+      throw new ShopifyExternalPendingError(retryAt);
+    }
+
     let syncMatch: ShopifySyncMatch;
     let latestShopifySyncProgress: Prisma.InputJsonObject | null = null;
     try {
@@ -1966,8 +2086,10 @@ async function runPrintifyShopifyChannelPublish(input: {
         printifyRows: resolvedPrintifyRows,
         syncWindowStartedAt,
         title: listing.title,
-        timeoutMs: 600_000,
-        intervalMs: 5_000,
+        timeoutMs: 0,
+        intervalMs: 0,
+        targetedSearchIntervalMs: 0,
+        singleAttempt: true,
         onPoll: async (snapshot) => {
           const shopifySync = {
             elapsedMs: snapshot.elapsedMs,
@@ -2010,8 +2132,26 @@ async function runPrintifyShopifyChannelPublish(input: {
         log: (message, data) => console.log(message, { listingId, ...data }),
       });
     } catch (err) {
-      const technicalError = err instanceof Error ? err.message : null;
       const isSyncTimeout = err instanceof ShopifySyncTimeoutError;
+      const completedChecks = reconcileState.completedChecks + 1;
+      const totalWaitMs = Date.now() - Date.parse(reconcileState.waitingSince);
+      if (isSyncTimeout && totalWaitMs < SHOPIFY_EXTERNAL_MAX_WAIT_MS) {
+        const retryAt = await scheduleShopifyExternalReconcile({
+          jobId: shopifyJob.id,
+          progressData: shopifyJob.progressData,
+          completedChecks,
+          waitingSince: reconcileState.waitingSince,
+          latestShopifySyncProgress,
+          emitEvent,
+        });
+        throw new ShopifyExternalPendingError(retryAt);
+      }
+
+      const technicalError = isSyncTimeout
+        ? `Shopify external product was not available after ${Math.max(0, totalWaitMs)}ms`
+        : err instanceof Error
+          ? err.message
+          : null;
       const message = isSyncTimeout
         ? publishUserMessageForCode("SHOPIFY_SYNC_TIMEOUT")
         : "Chưa xác nhận được sản phẩm Shopify sau khi Printify publish";

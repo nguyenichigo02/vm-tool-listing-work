@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { ShopifyMockupImage } from "./shopify";
 import {
+  getPrintifyShopifyReconcileDelayMs,
   normalizeExternalTags,
   orderColorsByPrimary,
   orderMockupImagesByPrimary,
@@ -17,6 +18,13 @@ import {
 } from "./worker";
 
 describe("Shopify sync window lineage", () => {
+  it("uses 3m, 5m, then 10m delayed reconciliation", () => {
+    assert.equal(getPrintifyShopifyReconcileDelayMs(0), 3 * 60_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(1), 5 * 60_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(2), 10 * 60_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(20), 10 * 60_000);
+  });
+
   it("uses the earliest external-write timestamp across a retry lineage", () => {
     const value = resolveShopifySyncWindowStartedAt({
       listingCreatedAt: "2026-08-27T08:14:19.183Z",
@@ -234,7 +242,9 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
       source,
       /printifyClient,\s*printifyShopId:\s*externalShopId,\s*printifyProductId:\s*resolvedPrintifyProductResult\.productId/s,
     );
-    assert.match(source, /timeoutMs:\s*600_000/);
+    assert.match(source, /timeoutMs:\s*0/);
+    assert.match(source, /singleAttempt:\s*true/);
+    assert.match(channelSource, /throw new ShopifyExternalPendingError\(retryAt\)/);
   });
 
   it("passes the lineage-derived Shopify sync window to the optimized poller", () => {
@@ -293,13 +303,16 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
     assert.match(channelSource, /finally\s*\{\s*closePrintifyClient\(\);\s*\}/);
   });
 
-  it("classifies a bounded Shopify sync timeout with a stable terminal code", () => {
+  it("delays an unresolved Shopify external sync before the 24 hour terminal timeout", () => {
     const shopifySyncImport =
       source.match(/import\s*\{([\s\S]*?)\}\s*from "\.\/shopify-sync"/)?.[1] ?? "";
     assert.match(shopifySyncImport, /ShopifySyncTimeoutError/);
     assert.match(shopifySyncImport, /type ShopifySyncMatch/);
     assert.match(shopifySyncImport, /waitForPrintifyShopifySync/);
     assert.match(channelSource, /const isSyncTimeout = err instanceof ShopifySyncTimeoutError/);
+    assert.match(channelSource, /totalWaitMs < SHOPIFY_EXTERNAL_MAX_WAIT_MS/);
+    assert.match(channelSource, /scheduleShopifyExternalReconcile/);
+    assert.match(source, /status:\s*"WAITING_EXTERNAL"/);
     assert.match(
       channelSource,
       /const lastErrorCode = isSyncTimeout \? "SHOPIFY_SYNC_TIMEOUT" : null/,
