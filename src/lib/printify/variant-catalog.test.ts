@@ -3,6 +3,7 @@ import { describe, it, test } from "node:test";
 import { PlacementPosition } from "@prisma/client";
 import type { Variant } from "./types";
 import {
+  buildDummyPrintAreas,
   buildShopifyVariantInputs,
   computeEnabledVariantSelection,
   ensureVariantCostCache,
@@ -18,15 +19,63 @@ const variant: Variant = {
   id: 1,
   title: "Black / S",
   options: { color: "Black", size: "S" },
-  placeholders: [],
+  placeholders: [{ position: "front", width: 1000, height: 1200 }],
 };
 
 const secondVariant: Variant = {
   id: 2,
   title: "Black / M",
   options: { color: "Black", size: "M" },
-  placeholders: [],
+  placeholders: [{ position: "front", width: 1000, height: 1200 }],
 };
+
+test("dummy print areas prefer raw front_dtg and fall back per variant", () => {
+  const printAreas = buildDummyPrintAreas(
+    [
+      {
+        id: 1,
+        placeholders: [
+          { position: "back_dtg", width: 1000, height: 1200 },
+          { position: "front", width: 1000, height: 1200 },
+          { position: "front_dtg", width: 1000, height: 1200 },
+        ],
+      },
+      {
+        id: 2,
+        placeholders: [{ position: "front", width: 1000, height: 1200 }],
+      },
+      {
+        id: 3,
+        placeholders: [{ position: "front_dtf", width: 1000, height: 1200 }],
+      },
+      {
+        id: 4,
+        placeholders: [{ position: "sleeve", width: 500, height: 800 }],
+      },
+    ],
+    "image-1",
+  );
+
+  assert.deepEqual(
+    printAreas.map((area) => ({
+      position: area.placeholders[0]?.position,
+      variantIds: area.variant_ids,
+    })),
+    [
+      { position: "front_dtg", variantIds: [1] },
+      { position: "front", variantIds: [2] },
+      { position: "front_dtf", variantIds: [3] },
+      { position: "sleeve", variantIds: [4] },
+    ],
+  );
+});
+
+test("dummy print areas reject variants without a catalog placeholder", () => {
+  assert.throws(
+    () => buildDummyPrintAreas([{ id: 9, placeholders: [] }], "image-1"),
+    /No Printify placeholder found for variant IDs: 9/,
+  );
+});
 
 function freshRow(shopId: string, costCents: number): VariantCatalogCommercialRow {
   return {

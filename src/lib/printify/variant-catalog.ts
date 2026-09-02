@@ -45,6 +45,78 @@ const MAX_ENABLED_VARIANTS = 100;
 /** Delay between batch dummy product creations to avoid overloading Printify */
 const BATCH_DELAY_MS = 2000;
 
+const DUMMY_FRONT_POSITION_PRIORITY = ["front_dtg", "front"] as const;
+
+type DummyPrintArea = {
+  variant_ids: number[];
+  placeholders: Array<{
+    position: string;
+    images: Array<{
+      id: string;
+      x: number;
+      y: number;
+      scale: number;
+      angle: number;
+    }>;
+  }>;
+};
+
+/**
+ * Build Printify print areas from the raw placeholder positions supported by
+ * each catalog variant. Position names are provider-specific, so never
+ * translate `front_dtg` (or another front variant) to a hard-coded `front`.
+ */
+export function buildDummyPrintAreas(
+  catalogVariants: Array<Pick<CatalogReadResult["variants"][number], "id" | "placeholders">>,
+  imageId: string,
+  variantIds: number[] = catalogVariants.map((variant) => variant.id),
+): DummyPrintArea[] {
+  const variantById = new Map(catalogVariants.map((variant) => [variant.id, variant]));
+  const idsByPosition = new Map<string, number[]>();
+  const missingPlaceholderIds: number[] = [];
+
+  for (const variantId of variantIds) {
+    const placeholders = variantById.get(variantId)?.placeholders ?? [];
+    const positions = placeholders
+      .map((placeholder) => ({
+        raw: placeholder.position.trim(),
+        normalized: placeholder.position.trim().toLowerCase(),
+      }))
+      .filter((position) => position.raw.length > 0);
+    const selectedPosition =
+      DUMMY_FRONT_POSITION_PRIORITY.map((preferred) =>
+        positions.find((position) => position.normalized === preferred),
+      ).find((position) => Boolean(position)) ??
+      positions.find((position) => position.normalized.startsWith("front")) ??
+      positions[0];
+
+    if (!selectedPosition) {
+      missingPlaceholderIds.push(variantId);
+      continue;
+    }
+
+    const ids = idsByPosition.get(selectedPosition.raw) ?? [];
+    ids.push(variantId);
+    idsByPosition.set(selectedPosition.raw, ids);
+  }
+
+  if (missingPlaceholderIds.length > 0) {
+    throw new Error(
+      `No Printify placeholder found for variant IDs: ${missingPlaceholderIds.join(", ")}`,
+    );
+  }
+
+  return [...idsByPosition.entries()].map(([position, ids]) => ({
+    variant_ids: ids,
+    placeholders: [
+      {
+        position,
+        images: [{ id: imageId, x: 0.5, y: 0.5, scale: 0.1, angle: 0 }],
+      },
+    ],
+  }));
+}
+
 // ─── Public types ──────────────────────────────────────────────────────────────
 
 export interface CachedVariant {
@@ -451,25 +523,7 @@ async function _buildVariantCostCache(input: {
       price: 100, // $1.00 placeholder — Printify requires non-zero
       is_enabled: idx < MAX_ENABLED_VARIANTS,
     })),
-    print_areas: [
-      {
-        variant_ids: catalogVariants.map((v) => v.id),
-        placeholders: [
-          {
-            position: "front",
-            images: [
-              {
-                id: dummyImageId,
-                x: 0.5,
-                y: 0.5,
-                scale: 0.1,
-                angle: 0,
-              },
-            ],
-          },
-        ],
-      },
-    ],
+    print_areas: buildDummyPrintAreas(catalogVariants, dummyImageId),
   };
 
   // 5. Create dummy product → response includes cost, sku, is_available per variant
@@ -515,17 +569,7 @@ async function _buildVariantCostCache(input: {
           blueprint_id: blueprintId,
           print_provider_id: printProviderId,
           variants: chunk.map((id) => ({ id, price: 100, is_enabled: true })),
-          print_areas: [
-            {
-              variant_ids: chunk,
-              placeholders: [
-                {
-                  position: "front",
-                  images: [{ id: dummyImageId, x: 0.5, y: 0.5, scale: 0.1, angle: 0 }],
-                },
-              ],
-            },
-          ],
+          print_areas: buildDummyPrintAreas(catalogVariants, dummyImageId, chunk),
         };
 
         try {
