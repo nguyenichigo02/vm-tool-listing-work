@@ -244,10 +244,11 @@ export class PrintifyClient {
     printProviderId: number,
     _options: { includeOutOfStock?: boolean } = {},
   ): Promise<{ variants: Variant[] }> {
-    // Printify's documented endpoint returns all blueprint/provider variants.
-    // `show-out-of-stock` is undocumented and currently causes provider 500s.
+    // Printify expects the numeric value `1` for this flag. The boolean strings
+    // `true` and `false` return provider 500s for some blueprint/provider pairs.
+    const query = _options.includeOutOfStock ? "?show-out-of-stock=1" : "";
     return this.request<{ variants: Variant[] }>(
-      `/catalog/blueprints/${blueprintId}/print_providers/${printProviderId}/variants.json`,
+      `/catalog/blueprints/${blueprintId}/print_providers/${printProviderId}/variants.json${query}`,
     );
   }
 

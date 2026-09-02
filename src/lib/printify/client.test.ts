@@ -55,7 +55,7 @@ test("PrintifyClient retries transient network failures for GET catalog requests
   }
 });
 
-test("catalog variants request uses the documented all-variants endpoint", async () => {
+test("catalog variants request uses Printify's numeric out-of-stock flag", async () => {
   const originalFetch = globalThis.fetch;
   let requestedUrl = "";
   globalThis.fetch = (async (url) => {
@@ -66,6 +66,26 @@ test("catalog variants request uses the documented all-variants endpoint", async
   try {
     const client = new PrintifyClient("token");
     await client.getBlueprintVariants(706, 99, { includeOutOfStock: true });
+    assert.equal(
+      requestedUrl,
+      "https://api.printify.com/v1/catalog/blueprints/706/print_providers/99/variants.json?show-out-of-stock=1",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("catalog variants request omits the flag for an available-only read", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = "";
+  globalThis.fetch = (async (url) => {
+    requestedUrl = String(url);
+    return new Response(JSON.stringify({ variants: [] }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const client = new PrintifyClient("token");
+    await client.getBlueprintVariants(706, 99);
     assert.equal(
       requestedUrl,
       "https://api.printify.com/v1/catalog/blueprints/706/print_providers/99/variants.json",
