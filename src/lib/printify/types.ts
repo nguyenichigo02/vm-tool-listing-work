@@ -36,7 +36,7 @@ export interface Placeholder {
   position: string;
   height: number;
   width: number;
-  images: {
+  images?: {
     id: string;
     name: string;
     type: string;

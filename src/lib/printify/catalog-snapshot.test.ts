@@ -44,6 +44,17 @@ test("normalization makes hashes stable across provider ordering", () => {
   assert.equal(hashCatalogVariants(a), hashCatalogVariants(b));
 });
 
+test("normalization accepts catalog placeholders without images", () => {
+  const input = {
+    ...variant(1),
+    placeholders: [{ position: "front", height: 3_000, width: 3_000 }],
+  };
+
+  const [normalized] = normalizeCatalogVariants([input]);
+
+  assert.deepEqual(normalized?.placeholders[0]?.images, []);
+});
+
 test("freshness boundaries are exact", () => {
   const now = new Date("2026-08-11T08:00:00.000Z");
   assert.equal(

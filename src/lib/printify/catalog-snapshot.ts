@@ -26,7 +26,9 @@ export function normalizeCatalogVariants(
       placeholders: [...variant.placeholders]
         .map((placeholder) => ({
           ...placeholder,
-          images: [...placeholder.images].sort((left, right) => left.id.localeCompare(right.id)),
+          images: [...(placeholder.images ?? [])].sort((left, right) =>
+            left.id.localeCompare(right.id),
+          ),
         }))
         .sort((left, right) => left.position.localeCompare(right.position)),
     }))
