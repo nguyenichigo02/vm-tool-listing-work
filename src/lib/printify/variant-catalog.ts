@@ -236,7 +236,9 @@ export async function ensureVariantCostCache(input: {
   if (!forceRefresh) {
     if (isWithinFreshWindow(cached)) {
       const catalog = await dependencies.readCatalog(catalogInput(input));
-      return mergeCatalogAndCommercialRows(catalog.variants, cached);
+      if (commercialRowsCoverCatalog(catalog.variants, cached)) {
+        return mergeCatalogAndCommercialRows(catalog.variants, cached);
+      }
     }
   }
 
@@ -319,7 +321,9 @@ async function _buildVariantCostCache(input: {
     });
     if (concurrentRows.length > 0) {
       const catalog = await dependencies.readCatalog(catalogInput(input));
-      return mergeCatalogAndCommercialRows(catalog.variants, concurrentRows);
+      if (commercialRowsCoverCatalog(catalog.variants, concurrentRows)) {
+        return mergeCatalogAndCommercialRows(catalog.variants, concurrentRows);
+      }
     }
     throw new CatalogUnavailableError(null);
   }
@@ -334,7 +338,9 @@ async function _buildVariantCostCache(input: {
     });
     if (!forceRefresh && isWithinFreshWindow(rowsAfterLock)) {
       const catalog = await dependencies.readCatalog(catalogInput(input));
-      return mergeCatalogAndCommercialRows(catalog.variants, rowsAfterLock);
+      if (commercialRowsCoverCatalog(catalog.variants, rowsAfterLock)) {
+        return mergeCatalogAndCommercialRows(catalog.variants, rowsAfterLock);
+      }
     }
 
     // 2. Fetch catalog variants through the cache-first global service.
@@ -481,7 +487,7 @@ async function _buildVariantCostCache(input: {
         costMap.set(sv.id, {
           cost: sv.cost,
           sku: sv.sku ?? null,
-          isAvailable: sv.is_available ?? true,
+          isAvailable: sv.is_available ?? false,
         });
       }
     }
@@ -531,7 +537,7 @@ async function _buildVariantCostCache(input: {
               costMap.set(sv.id, {
                 cost: sv.cost,
                 sku: sv.sku ?? null,
-                isAvailable: sv.is_available ?? true,
+                isAvailable: sv.is_available ?? false,
               });
             }
           }
@@ -575,7 +581,7 @@ async function _buildVariantCostCache(input: {
         variantId: cv.id,
         sku: costData?.sku ?? sv?.sku ?? null,
         costCents: costData?.cost ?? sv?.cost ?? 0,
-        isAvailable: costData?.isAvailable ?? sv?.is_available ?? true,
+        isAvailable: costData?.isAvailable ?? sv?.is_available ?? false,
         fetchedAt: new Date(),
       };
     });
@@ -644,6 +650,14 @@ function isWithinStaleWindow(rows: VariantCatalogCommercialRow[]): boolean {
   return Date.now() - oldestFetchedAt.getTime() <= COMMERCIAL_STALE_TTL_MS;
 }
 
+function commercialRowsCoverCatalog(
+  catalogVariants: CatalogReadResult["variants"],
+  commercialRows: VariantCatalogCommercialRow[],
+): boolean {
+  const commercialIds = new Set(commercialRows.map((row) => row.variantId));
+  return catalogVariants.every((variant) => commercialIds.has(variant.id));
+}
+
 function mergeCatalogAndCommercialRows(
   catalogVariants: CatalogReadResult["variants"],
   commercialRows: VariantCatalogCommercialRow[],
@@ -661,7 +675,7 @@ function mergeCatalogAndCommercialRows(
       size: variant.options.size ?? "ONE_SIZE",
       sku: commercial?.sku ?? null,
       costCents: commercial?.costCents ?? 0,
-      isAvailable: commercial?.isAvailable ?? true,
+      isAvailable: commercial?.isAvailable ?? false,
     };
   });
 }

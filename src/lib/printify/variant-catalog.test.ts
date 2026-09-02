@@ -21,6 +21,13 @@ const variant: Variant = {
   placeholders: [],
 };
 
+const secondVariant: Variant = {
+  id: 2,
+  title: "Black / M",
+  options: { color: "Black", size: "M" },
+  placeholders: [],
+};
+
 function freshRow(shopId: string, costCents: number): VariantCatalogCommercialRow {
   return {
     printifyShopId: shopId,
@@ -59,6 +66,13 @@ function fakeClient(input: { createProductCalls: number[] }): PrintifyClient {
             is_available: true,
             options: [10],
           },
+          {
+            id: 2,
+            sku: "SKU-current-shop-m",
+            cost: 700,
+            is_available: false,
+            options: [10],
+          },
         ],
       };
     },
@@ -66,11 +80,15 @@ function fakeClient(input: { createProductCalls: number[] }): PrintifyClient {
   } as unknown as PrintifyClient;
 }
 
-function dependencies(rows: VariantCatalogCommercialRow[], calls: number[]) {
+function dependencies(
+  rows: VariantCatalogCommercialRow[],
+  _calls: number[],
+  catalogVariants: Variant[] = [variant],
+) {
   const storedRows = [...rows];
   const deps: VariantCatalogDependencies = {
     readCatalog: async () => ({
-      variants: [variant],
+      variants: catalogVariants,
       freshness: "fresh",
       fetchedAt: new Date(),
       snapshotHash: "catalog-hash",
@@ -199,6 +217,43 @@ test("fresh rows for the same shop avoid dummy products", async () => {
   assert.equal(createProductCalls.length, 0);
   assert.equal(result[0]?.costCents, 500);
   assert.equal(result[0]?.sku, "SKU-shop-a");
+});
+
+test("fresh commercial rows are rebuilt when they do not cover the full catalog", async () => {
+  const createProductCalls: number[] = [];
+  const { deps } = dependencies([freshRow("shop-a", 500)], createProductCalls, [
+    variant,
+    secondVariant,
+  ]);
+
+  const result = await ensureVariantCostCache(
+    input(fakeClient({ createProductCalls }), "shop-a"),
+    deps,
+  );
+
+  assert.equal(createProductCalls.length, 1);
+  assert.equal(result.length, 2);
+  assert.equal(result.find((item) => item.variantId === 2)?.isAvailable, false);
+});
+
+test("missing commercial availability is fail-safe unavailable while retaining the size", async () => {
+  const { deps } = dependencies([freshRow("shop-a", 500)], [], [variant, secondVariant]);
+
+  const result = await readVariantCatalogForSelection(
+    {
+      printifyShopId: "shop-a",
+      tenantId: "tenant-1",
+      blueprintId: 706,
+      printProviderId: 99,
+      preferredAccountId: "account-1",
+    },
+    deps,
+    { allowStaleCommercialRows: true },
+  );
+
+  assert.equal(result.length, 2);
+  assert.equal(result.find((item) => item.variantId === 2)?.size, "M");
+  assert.equal(result.find((item) => item.variantId === 2)?.isAvailable, false);
 });
 
 const variants: CachedVariant[] = [
