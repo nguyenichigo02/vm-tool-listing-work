@@ -32,6 +32,15 @@ const placementData = {
   },
 };
 
+const frontPlacementData = {
+  version: "2.1" as const,
+  variants: {
+    _default: {
+      front: { ...DEFAULT_PLACEMENT, xMm: 120 },
+    },
+  },
+};
+
 test("parsePrintifyMockupImages keeps real image urls and camera metadata", () => {
   const images = parsePrintifyMockupImages("product-1", [
     {
@@ -166,6 +175,146 @@ test("createOrUpdatePrintifyProduct loads catalog placeholders for new products"
   assert.deepEqual(
     printAreas.map((area) => area.variant_ids),
     [[11], [21]],
+  );
+});
+
+test("createOrUpdatePrintifyProduct drops stale disabled variants missing from the live catalog", async () => {
+  let createdPayload: Record<string, unknown> | null = null;
+  const client = {
+    getBlueprintVariants: async () => ({
+      variants: [
+        { id: 11, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
+        { id: 21, placeholders: [{ position: "front", width: 2835, height: 3225 }] },
+      ],
+    }),
+    createProduct: async (_shopId: number, payload: Record<string, unknown>) => {
+      createdPayload = payload;
+      return { id: "product", title: "Product", images: [] };
+    },
+  } as unknown as PrintifyClient;
+
+  await createOrUpdatePrintifyProduct({
+    client,
+    shopId: 1,
+    blueprintId: 972,
+    printProviderId: 39,
+    variantIds: [11, 21],
+    variants: [
+      { id: 11, price: 2100, is_enabled: true, sku: "SKU-11", is_default: true },
+      { id: 21, price: 2200, is_enabled: true, sku: "SKU-21" },
+      { id: 999, price: 2300, is_enabled: false, sku: "STALE-999" },
+    ],
+    imageId: "normalized-image",
+    placementData: frontPlacementData,
+    title: "V-neck",
+    description: "V-neck",
+  });
+
+  assert.ok(createdPayload);
+  const payload = createdPayload as {
+    variants: Array<{ id: number; price: number; is_enabled: boolean; sku?: string }>;
+    print_areas: Array<{ variant_ids: number[] }>;
+  };
+  assert.deepEqual(payload.variants, [
+    { id: 11, price: 2100, is_enabled: true, sku: "SKU-11", is_default: true },
+    { id: 21, price: 2200, is_enabled: true, sku: "SKU-21" },
+  ]);
+  assert.deepEqual(
+    payload.print_areas.map((area) => area.variant_ids),
+    [[11], [21]],
+  );
+});
+
+test("createOrUpdatePrintifyProduct rejects a selected variant missing from the live catalog", async () => {
+  let createCalls = 0;
+  const client = {
+    getBlueprintVariants: async () => ({
+      variants: [{ id: 11, placeholders: [{ position: "front", width: 2681, height: 3051 }] }],
+    }),
+    createProduct: async () => {
+      createCalls += 1;
+      return { id: "unexpected", title: "Unexpected", images: [] };
+    },
+  } as unknown as PrintifyClient;
+
+  await assert.rejects(
+    createOrUpdatePrintifyProduct({
+      client,
+      shopId: 1,
+      blueprintId: 972,
+      printProviderId: 39,
+      variantIds: [11, 999],
+      variants: [
+        { id: 11, price: 2100, is_enabled: true },
+        { id: 999, price: 2300, is_enabled: true },
+      ],
+      imageId: "normalized-image",
+      placementData: frontPlacementData,
+      title: "V-neck",
+      description: "V-neck",
+    }),
+    /Selected Printify variants are no longer available in the live catalog: 999/,
+  );
+  assert.equal(createCalls, 0);
+});
+
+test("createOrUpdatePrintifyProduct removes stale IDs from paired image groups", async () => {
+  let createdPayload: Record<string, unknown> | null = null;
+  const client = {
+    getBlueprintVariants: async () => ({
+      variants: [
+        { id: 11, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
+        { id: 21, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
+      ],
+    }),
+    createProduct: async (_shopId: number, payload: Record<string, unknown>) => {
+      createdPayload = payload;
+      return { id: "product", title: "Product", images: [] };
+    },
+  } as unknown as PrintifyClient;
+
+  await createOrUpdatePrintifyProduct({
+    client,
+    shopId: 1,
+    blueprintId: 972,
+    printProviderId: 39,
+    variantIds: [11, 21],
+    variants: [
+      { id: 11, price: 2100, is_enabled: true },
+      { id: 21, price: 2200, is_enabled: true },
+      { id: 999, price: 2300, is_enabled: false },
+    ],
+    imageId: "",
+    imageGroups: [
+      { imageId: "light-image", variantIds: [11, 999] },
+      { imageId: "dark-image", variantIds: [21] },
+    ],
+    placementData: frontPlacementData,
+    title: "Paired V-neck",
+    description: "Paired V-neck",
+  });
+
+  assert.ok(createdPayload);
+  const payload = createdPayload as {
+    variants: Array<{ id: number }>;
+    print_areas: Array<{
+      variant_ids: number[];
+      placeholders: Array<{ images: Array<{ id: string }> }>;
+    }>;
+  };
+  assert.deepEqual(
+    payload.variants.map((variant) => variant.id),
+    [11, 21],
+  );
+  assert.deepEqual(
+    payload.print_areas.map((area) => ({
+      variantIds: area.variant_ids,
+      imageId: area.placeholders[0]?.images[0]?.id,
+    })),
+    [
+      { variantIds: [11], imageId: "light-image" },
+      { variantIds: [21], imageId: "dark-image" },
+    ],
   );
 });
 

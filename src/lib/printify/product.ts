@@ -14,10 +14,12 @@ import {
   type PrintifyClient,
   PrintifyNotFoundError,
   type PrintifyProductImage,
+  type PrintifyProductResponse,
   PrintifyValidationError,
 } from "./client";
 import { assertPrintifyVariantLimit } from "./variant-limit";
 import {
+  PrintifyPlaceholderValidationError,
   printifyPlaceholderToPrintArea,
   splitImageGroupsByPlaceholder,
 } from "./variant-placement-groups";
@@ -305,38 +307,46 @@ export async function createOrUpdatePrintifyProduct(input: {
       : input.variantIds,
   );
 
-  // Fetch full catalog variants for this blueprint+provider.
-  // Printify requires ALL variants to be present in the payload (especially for PUT).
-  // Selected variants → is_enabled: true, rest → is_enabled: false.
-  // For PUT updates, ALWAYS fetch full catalog even if input.variants is provided,
-  // because the local cost cache may be stale/incomplete vs the live Printify catalog.
-  let fullVariants:
-    | Array<{ id: number; price: number; is_enabled: boolean; sku?: string; is_default?: boolean }>
-    | undefined;
+  // The live catalog is the source of truth for both POST and PUT. Local
+  // commercial rows can retain variants that Printify has removed, so carrying
+  // their IDs into variants[] or print_areas[] makes an otherwise valid publish
+  // fail before product creation.
   const { variants: catalogPlacementVariants } = await input.client.getBlueprintVariants(
     input.blueprintId,
     input.printProviderId,
   );
 
-  if (!input.variants || input.productId) {
-    const enabledSet = new Set(input.variantIds);
-    // Merge provided variant prices/SKUs with the full catalog
-    const providedMap = new Map((input.variants ?? []).map((v) => [v.id, v]));
-    fullVariants = catalogPlacementVariants.map((v) => {
-      const provided = providedMap.get(v.id);
-      return {
-        id: v.id,
-        price: provided?.price ?? 2000,
-        is_enabled: provided?.is_enabled ?? enabledSet.has(v.id),
-        ...(provided?.sku ? { sku: provided.sku } : {}),
-        ...(provided?.is_default ? { is_default: true } : {}),
-      };
-    });
+  const catalogVariantIds = new Set(catalogPlacementVariants.map((variant) => variant.id));
+  const selectedVariantIdsMissingFromCatalog = input.variantIds.filter(
+    (variantId) => !catalogVariantIds.has(variantId),
+  );
+  if (selectedVariantIdsMissingFromCatalog.length > 0) {
+    throw new PrintifyPlaceholderValidationError(
+      `Selected Printify variants are no longer available in the live catalog: ${selectedVariantIdsMissingFromCatalog.join(", ")}.`,
+    );
   }
+
+  const enabledSet = new Set(input.variantIds);
+  const providedMap = new Map((input.variants ?? []).map((variant) => [variant.id, variant]));
+  const fullVariants = catalogPlacementVariants.map((variant) => {
+    const provided = providedMap.get(variant.id);
+    return {
+      id: variant.id,
+      price: provided?.price ?? 2000,
+      is_enabled: provided?.is_enabled ?? enabledSet.has(variant.id),
+      ...(provided?.sku ? { sku: provided.sku } : {}),
+      ...(provided?.is_default ? { is_default: true } : {}),
+    };
+  });
+  const imageGroups = reconcileImageGroupsWithLiveCatalog(
+    input.imageGroups,
+    catalogPlacementVariants.map((variant) => variant.id),
+  );
 
   const payloadInput = {
     ...input,
-    ...(fullVariants ? { variants: fullVariants } : {}),
+    variants: fullVariants,
+    imageGroups,
     catalogVariants: catalogPlacementVariants,
   };
 
@@ -400,7 +410,7 @@ export async function createOrUpdatePrintifyProduct(input: {
     ),
   );
 
-  let product;
+  let product: PrintifyProductResponse;
   if (input.productId) {
     const existing = await input.client.getProduct(input.shopId, input.productId).catch((err) => {
       if (err instanceof PrintifyNotFoundError) return null;
@@ -460,6 +470,45 @@ export async function createOrUpdatePrintifyProduct(input: {
     productId: product.id,
     images: parsePrintifyMockupImages(product.id, product.images ?? []),
   };
+}
+
+function reconcileImageGroupsWithLiveCatalog(
+  imageGroups: Array<{ imageId: string; variantIds: number[] }> | undefined,
+  catalogVariantIds: number[],
+): Array<{ imageId: string; variantIds: number[] }> | undefined {
+  if (!imageGroups?.length) return undefined;
+
+  const catalogVariantIdSet = new Set(catalogVariantIds);
+  const assignedVariantIds = new Set<number>();
+  const duplicateVariantIds = new Set<number>();
+  const reconciledGroups = imageGroups
+    .map((group) => ({
+      ...group,
+      variantIds: group.variantIds.filter((variantId) => {
+        if (!catalogVariantIdSet.has(variantId)) return false;
+        if (assignedVariantIds.has(variantId)) duplicateVariantIds.add(variantId);
+        assignedVariantIds.add(variantId);
+        return true;
+      }),
+    }))
+    .filter((group) => group.variantIds.length > 0);
+
+  if (duplicateVariantIds.size > 0) {
+    throw new PrintifyPlaceholderValidationError(
+      `Printify image groups assign variants more than once: ${Array.from(duplicateVariantIds).join(", ")}.`,
+    );
+  }
+
+  const unassignedVariantIds = catalogVariantIds.filter(
+    (variantId) => !assignedVariantIds.has(variantId),
+  );
+  if (unassignedVariantIds.length > 0) {
+    throw new PrintifyPlaceholderValidationError(
+      `Printify image groups are missing live catalog variants: ${unassignedVariantIds.join(", ")}.`,
+    );
+  }
+
+  return reconciledGroups;
 }
 
 export async function pollPrintifyMockups(input: {
