@@ -1,6 +1,10 @@
 import type { Placement, PlacementData, PrintArea } from "../placement/types";
 import { createEmptyPlacementData, setPlacementForView } from "../placement/views";
 
+const PRINTIFY_NORMALIZED_DESIGN_WIDTH_IN = 14;
+const PRINTIFY_NORMALIZED_DESIGN_HEIGHT_IN = 16;
+const PRINTIFY_CATALOG_DPI = 300;
+
 export type PrintifyGarmentType =
   | "T-Shirt"
   | "Comfort Colors"
@@ -16,7 +20,7 @@ export interface PrintifyProductTypeInput {
 }
 
 export interface PrintifyPlacementProfile {
-  /** Artwork width / print-area width (the Printify editor's Scale). */
+  /** Artwork width / normalized 4200px canvas width (the Printify editor's Scale). */
   scale: number;
   /** Artwork top-left / print-area size on the X axis. */
   left: number;
@@ -66,6 +70,63 @@ export function getPrintifyPlacementProfile(
 }
 
 /**
+ * Resolve the approved profile marker stored on Placement.presetKey.
+ * This lets the Printify payload builder retain the provider-specific editor
+ * intent without changing the shared Shopify placement model.
+ */
+export function getPrintifyPlacementProfileForPlacement(
+  placement: Pick<Placement, "presetKey"> | null | undefined,
+): PrintifyPlacementProfile | null {
+  const presetKey = placement?.presetKey?.toLowerCase();
+  if (!presetKey?.startsWith("printify-")) return null;
+
+  const garment = Object.keys(PRINTIFY_PLACEMENT_PROFILES).find(
+    (candidate) => `printify-${candidate.toLowerCase().replaceAll(" ", "-")}` === presetKey,
+  );
+  return garment ? getPrintifyPlacementProfile(garment) : null;
+}
+
+export interface PrintifyImageCoordinates {
+  x: number;
+  y: number;
+  scale: number;
+  angle: number;
+}
+
+/**
+ * Convert the approved Product Creator values to the API's native placeholder
+ * coordinates. The API scale is relative to the catalog placeholder, while
+ * the approved editor scale is relative to the normalized 4200x4800 (14x16in)
+ * artwork canvas. The two scales are therefore intentionally different.
+ */
+export function buildPrintifyEditorCoordinates(input: {
+  placement?: Pick<Placement, "presetKey"> | null;
+  product?: PrintifyProductTypeInput | null;
+  nativePlaceholder: { width: number; height: number };
+}): PrintifyImageCoordinates | null {
+  const profile =
+    getPrintifyPlacementProfileForPlacement(input.placement) ??
+    getPrintifyPlacementProfile(resolvePrintifyGarmentType(input.product ?? {}));
+  if (!profile) return null;
+
+  const normalizedWidthPx = PRINTIFY_NORMALIZED_DESIGN_WIDTH_IN * PRINTIFY_CATALOG_DPI;
+  const normalizedHeightPx = PRINTIFY_NORMALIZED_DESIGN_HEIGHT_IN * PRINTIFY_CATALOG_DPI;
+  const artworkWidthPx = normalizedWidthPx * profile.scale;
+  const artworkHeightPx = normalizedHeightPx * profile.scale;
+
+  return {
+    x: roundPrintifyCoordinate(profile.left + artworkWidthPx / input.nativePlaceholder.width / 2),
+    y: roundPrintifyCoordinate(profile.top + artworkHeightPx / input.nativePlaceholder.height / 2),
+    scale: roundPrintifyCoordinate(artworkWidthPx / input.nativePlaceholder.width),
+    angle: 0,
+  };
+}
+
+function roundPrintifyCoordinate(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+/**
  * Convert the approved Printify editor values into the app's mm placement model.
  * Published artwork is normalized to the approved 4200x4800 canvas first, so
  * width and height use the same scale against the Printify print area.
@@ -81,8 +142,11 @@ export function buildPrintifyPlacementData(input: {
   const profile = getPrintifyPlacementProfile(garment);
   if (!profile) return null;
 
-  const widthMm = input.printArea.widthMm * profile.scale;
-  const heightMm = input.printArea.heightMm * profile.scale;
+  // Keep the placement model in the same physical units as the normalized
+  // 4200x4800 artwork. Printify API serialization converts this to the
+  // catalog placeholder ratio later, using buildPrintifyEditorCoordinates.
+  const widthMm = PRINTIFY_NORMALIZED_DESIGN_WIDTH_IN * 25.4 * profile.scale;
+  const heightMm = PRINTIFY_NORMALIZED_DESIGN_HEIGHT_IN * 25.4 * profile.scale;
 
   const placement: Placement = {
     xMm: input.printArea.widthMm * profile.left,

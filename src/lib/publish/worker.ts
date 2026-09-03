@@ -1586,6 +1586,11 @@ export async function runPrintifyStage(
               selectedMockupIds,
               placementMm: resolvePlacement(printifyPlacementData, "front") ?? undefined,
               printAreaMm: printAreaForView(printAreaByView, "front"),
+              product: {
+                productType: draft.productType,
+                blueprintTitle: template?.blueprintTitle,
+                blueprintBrand: template?.blueprintBrand,
+              },
               imageGroups,
             });
           },

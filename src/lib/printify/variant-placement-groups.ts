@@ -99,9 +99,11 @@ export function resolveNativePrintifyPlaceholder(input: {
 }
 
 /**
- * Preserve design/color assignment while splitting variants by the complete
- * native placeholder contract (position and dimensions) for every enabled
- * placement view.
+ * Preserve design/color assignment while splitting variants by the native
+ * placeholder position for every enabled placement view. Placeholder
+ * dimensions vary by garment size; the largest live catalog placeholder for a
+ * native position is used as the reference so Printify can scale the same
+ * design down for smaller sizes.
  *
  * When catalog data cannot be fetched, retain the legacy unsplit groups. When
  * catalog data is present, fail locally on missing or ambiguous positions so
@@ -140,13 +142,19 @@ export function splitImageGroupsByPlaceholder(input: {
         }),
       );
       const key = placeholders
-        .map(
-          (placeholder) =>
-            `${placeholder.view}:${normalizePosition(placeholder.position)}:` +
-            `${placeholder.width}x${placeholder.height}`,
-        )
+        .map((placeholder) => `${placeholder.view}:${normalizePosition(placeholder.position)}`)
         .join("|");
-      const bucket = buckets.get(key) ?? { variantIds: [], placeholders };
+      const bucket = buckets.get(key) ?? {
+        variantIds: [],
+        placeholders: placeholders.map(
+          (placeholder) =>
+            findLargestPlaceholder({
+              catalogVariants: input.catalogVariants ?? [],
+              view: placeholder.view,
+              position: placeholder.position,
+            }) ?? placeholder,
+        ),
+      };
       bucket.variantIds.push(variantId);
       buckets.set(key, bucket);
     }
@@ -161,6 +169,29 @@ export function splitImageGroupsByPlaceholder(input: {
   }
 
   return result;
+}
+
+function findLargestPlaceholder(input: {
+  catalogVariants: PrintifyCatalogPlacementVariant[];
+  view: ViewKey;
+  position: string;
+}): ResolvedPrintifyPlaceholder | null {
+  let largest: ResolvedPrintifyPlaceholder | null = null;
+
+  for (const variant of input.catalogVariants) {
+    const placeholder = resolveNativePrintifyPlaceholder({
+      variantId: variant.id,
+      placeholders: variant.placeholders,
+      view: input.view,
+    });
+    if (normalizePosition(placeholder.position) !== normalizePosition(input.position)) continue;
+
+    if (!largest || placeholder.width * placeholder.height > largest.width * largest.height) {
+      largest = placeholder;
+    }
+  }
+
+  return largest;
 }
 
 function normalizePosition(position: string): string {

@@ -3,6 +3,7 @@ import test from "node:test";
 import type { PlacementData } from "../placement/types";
 import { getPlacementForView } from "../placement/views";
 import {
+  buildPrintifyEditorCoordinates,
   buildPrintifyPlacementData,
   getPrintifyPlacementProfile,
   resolvePrintifyGarmentType,
@@ -137,6 +138,57 @@ test("serializes each approved profile to Printify center coordinates", () => {
   }
 });
 
+test("converts all six approved editor profiles against their live catalog reference areas", () => {
+  const expected = [
+    {
+      product: "T-Shirt",
+      placeholder: { width: 3951, height: 4800 },
+      coordinates: { x: 0.5, y: 0.42, scale: 0.8929 },
+    },
+    {
+      product: "Comfort Colors",
+      placeholder: { width: 4200, height: 4800 },
+      coordinates: { x: 0.5, y: 0.39, scale: 0.78 },
+    },
+    {
+      product: "V-Neck",
+      placeholder: { width: 3000, height: 3413 },
+      coordinates: { x: 0.5, y: 0.4571, scale: 0.91 },
+    },
+    {
+      product: "Long Sleeve",
+      placeholder: { width: 4494, height: 5100 },
+      coordinates: { x: 0.52, y: 0.4047, scale: 0.8037 },
+    },
+    {
+      product: "Sweatshirt",
+      placeholder: { width: 3852, height: 4398 },
+      coordinates: { x: 0.5, y: 0.4529, scale: 0.905 },
+    },
+    {
+      product: "Hoodie",
+      placeholder: { width: 3531, height: 2352 },
+      coordinates: { x: 0.5, y: 0.5306, scale: 0.6185 },
+    },
+  ] as const;
+
+  for (const item of expected) {
+    const placementData = buildPrintifyPlacementData({
+      printArea: PRINT_AREA,
+      product: { productType: item.product },
+    });
+    assert.ok(placementData);
+    const placement = getPlacementForView(placementData, "front");
+    assert.ok(placement);
+
+    const coordinates = buildPrintifyEditorCoordinates({
+      placement,
+      nativePlaceholder: item.placeholder,
+    });
+    assert.deepEqual(coordinates, { ...item.coordinates, angle: 0 });
+  }
+});
+
 test("keeps normalized V-neck placement on the production print area", () => {
   const placementData = buildPrintifyPlacementData({
     printArea: { widthMm: 227, heightMm: 258.3, safeMarginMm: 3 },
@@ -166,7 +218,7 @@ test("keeps normalized V-neck placement on the production print area", () => {
   const image = payload.print_areas[0].placeholders[0].images[0];
   assert.deepEqual(
     { x: image.x, y: image.y, scale: image.scale, angle: image.angle },
-    { x: 0.37, y: 0.325, scale: 0.65, angle: 0 },
+    { x: 0.5541, y: 0.5113, scale: 1.0182, angle: 0 },
   );
 });
 

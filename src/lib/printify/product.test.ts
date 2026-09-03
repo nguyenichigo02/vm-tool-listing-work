@@ -174,7 +174,7 @@ test("createOrUpdatePrintifyProduct loads catalog placeholders for new products"
     .print_areas;
   assert.deepEqual(
     printAreas.map((area) => area.variant_ids),
-    [[11], [21]],
+    [[11, 21]],
   );
 });
 
@@ -221,7 +221,7 @@ test("createOrUpdatePrintifyProduct drops stale disabled variants missing from t
   ]);
   assert.deepEqual(
     payload.print_areas.map((area) => area.variant_ids),
-    [[11], [21]],
+    [[11, 21]],
   );
 });
 
@@ -486,7 +486,7 @@ test("buildPrintifyProductPayload legacy single image still creates one print_ar
   assert.equal(printAreas[0].placeholders[0].images[0].id, "single-image");
 });
 
-test("buildPrintifyProductPayload isolates variants with different placeholder dimensions", () => {
+test("buildPrintifyProductPayload uses the largest placeholder for all size variants", () => {
   const payload = buildPrintifyProductPayload({
     title: "V-neck placement groups",
     description: "Description",
@@ -516,18 +516,18 @@ test("buildPrintifyProductPayload isolates variants with different placeholder d
   }>;
   assert.deepEqual(
     printAreas.map((area) => area.variant_ids),
-    [[11, 12], [21], [31]],
+    [[11, 12, 21, 31]],
   );
   assert.ok(printAreas.every((area) => area.placeholders[0].images[0].id === "normalized-image"));
 });
 
-test("buildPrintifyProductPayload emits native DTG placeholders and native-size coordinates", () => {
+test("buildPrintifyProductPayload emits native DTG placeholders and reference-size coordinates", () => {
   const payload = buildPrintifyProductPayload({
     title: "Lady V-neck",
     description: "Description",
     blueprintId: 3851,
     printProviderId: 52,
-    variantIds: [11, 21],
+    variantIds: [11, 21, 31],
     imageId: "normalized-image",
     placementData: {
       version: "2.1" as const,
@@ -539,6 +539,7 @@ test("buildPrintifyProductPayload emits native DTG placeholders and native-size 
             yMm: 20,
             widthMm: 100,
             heightMm: 100,
+            presetKey: "printify-v-neck",
           },
         },
       },
@@ -546,6 +547,7 @@ test("buildPrintifyProductPayload emits native DTG placeholders and native-size 
     catalogVariants: [
       { id: 11, placeholders: [{ position: "front_dtg", width: 2681, height: 3051 }] },
       { id: 21, placeholders: [{ position: "front_dtg", width: 2835, height: 3225 }] },
+      { id: 31, placeholders: [{ position: "front_dtg", width: 3000, height: 3413 }] },
     ],
   });
 
@@ -561,22 +563,12 @@ test("buildPrintifyProductPayload emits native DTG placeholders and native-size 
       variantIds: area.variant_ids,
       position: area.placeholders[0]?.position,
     })),
-    [
-      { variantIds: [11], position: "front_dtg" },
-      { variantIds: [21], position: "front_dtg" },
-    ],
+    [{ variantIds: [11, 21, 31], position: "front_dtg" }],
   );
   assert.deepEqual(printAreas[0]?.placeholders[0]?.images[0], {
-    x: 0.2643,
-    y: 0.271,
-    scale: 0.4405,
-    angle: 0,
-    id: "normalized-image",
-  });
-  assert.deepEqual(printAreas[1]?.placeholders[0]?.images[0], {
-    x: 0.25,
-    y: 0.2564,
-    scale: 0.4166,
+    x: 0.5,
+    y: 0.4571,
+    scale: 0.91,
     angle: 0,
     id: "normalized-image",
   });

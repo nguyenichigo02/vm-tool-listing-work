@@ -9,6 +9,10 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
+  buildPrintifyEditorCoordinates,
+  type PrintifyProductTypeInput,
+} from "../printify/placement-profile";
+import {
   type PrintifyImageVariantGroup,
   printifyPlaceholderToPrintArea,
   splitImageGroupsByPlaceholder,
@@ -37,6 +41,7 @@ export interface PrintifyPublishInput {
   selectedMockupIds?: string[]; // Printify mockup IDs selected by user
   designPath?: string; // original design file path (optional if imageGroups provided)
   imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
+  product?: PrintifyProductTypeInput;
   // Phase 6.10: placement from store preset
   placementMm?: {
     xMm: number;
@@ -119,12 +124,19 @@ export async function publishToPrintify(
         images: [
           {
             id: group.imageId,
-            ...mmToPrintifyCoords(
-              input.placementMm,
-              group.placeholders?.[0]
-                ? printifyPlaceholderToPrintArea(group.placeholders[0])
-                : input.printAreaMm ?? { widthMm: 355.6, heightMm: 406.4 },
-            ),
+            ...(group.placeholders?.[0]
+              ? (buildPrintifyEditorCoordinates({
+                  product: input.product,
+                  nativePlaceholder: group.placeholders[0],
+                }) ??
+                mmToPrintifyCoords(
+                  input.placementMm,
+                  printifyPlaceholderToPrintArea(group.placeholders[0]),
+                ))
+              : mmToPrintifyCoords(
+                  input.placementMm,
+                  input.printAreaMm ?? { widthMm: 355.6, heightMm: 406.4 },
+                )),
           },
         ],
       },

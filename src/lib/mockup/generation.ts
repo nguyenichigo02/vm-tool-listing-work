@@ -19,6 +19,7 @@ import { buildListingReadyPlacementData } from "@/lib/placement/auto-place";
 import { DEFAULT_PLACEMENT, DEFAULT_PRINT_AREA } from "@/lib/placement/types";
 import { getClientForStore } from "@/lib/printify/account";
 import { buildVariantColorLookup } from "@/lib/printify/catalog-variant-lookup";
+import { buildPrintifyPlacementData } from "@/lib/printify/placement-profile";
 import { createOrUpdatePrintifyProduct, ensurePrintifyImage } from "@/lib/printify/product";
 import { sseChannels } from "@/lib/sse/channel";
 import { formatTemplateMissing, getTemplateReadiness } from "@/lib/stores/template-readiness";
@@ -329,6 +330,16 @@ export async function createMockupJobForDraftDesign(
     cachedImageId: draftDesign.printifyImageId,
   });
 
+  const printifyPlacementData =
+    buildPrintifyPlacementData({
+      printArea: DEFAULT_PRINT_AREA,
+      product: {
+        blueprintTitle: prepared.template.blueprintTitle,
+        blueprintBrand: prepared.template.blueprintBrand,
+      },
+      basePlacementData: prepared.effectivePlacementData,
+    }) ?? prepared.effectivePlacementData;
+
   const product = await createOrUpdatePrintifyProduct({
     client: prepared.client,
     shopId: prepared.externalShopId,
@@ -337,7 +348,7 @@ export async function createMockupJobForDraftDesign(
     printProviderId: prepared.template.printifyPrintProviderId,
     variantIds,
     imageId,
-    placementData: prepared.effectivePlacementData,
+    placementData: printifyPlacementData,
     title: `[DRAFT] ${draftDesign.design.originalFilename ?? draftDesign.design.id}`,
     description: "MockupAI draft product for preview generation",
     tags: ["mockupai", "draft-preview"],

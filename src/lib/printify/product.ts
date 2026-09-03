@@ -17,6 +17,7 @@ import {
   type PrintifyProductResponse,
   PrintifyValidationError,
 } from "./client";
+import { buildPrintifyEditorCoordinates } from "./placement-profile";
 import { assertPrintifyVariantLimit } from "./variant-limit";
 import {
   PrintifyPlaceholderValidationError,
@@ -226,12 +227,18 @@ export function buildPrintifyProductPayload(input: {
       const printArea = nativePlaceholder
         ? printifyPlaceholderToPrintArea(nativePlaceholder)
         : (input.printAreaByView?.[view] ?? DEFAULT_PRINT_AREA);
+      const editorCoordinates = nativePlaceholder
+        ? buildPrintifyEditorCoordinates({
+            placement,
+            nativePlaceholder,
+          })
+        : null;
       return {
         position: nativePlaceholder?.position ?? view,
         images: [
           {
             id: imageId,
-            ...mmToPrintifyCoords(placement ?? undefined, printArea),
+            ...(editorCoordinates ?? mmToPrintifyCoords(placement ?? undefined, printArea)),
           },
         ],
       };

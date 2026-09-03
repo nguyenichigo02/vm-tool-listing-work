@@ -13,19 +13,18 @@ const catalogVariants = [
   { id: 31, placeholders: [{ position: "front", width: 3000, height: 3413 }] },
 ];
 
-test("splits a single design by native Printify placeholder dimensions", () => {
+test("keeps size variants together and uses the largest native placeholder as reference", () => {
   const groups = splitImageGroupsByPlaceholder({
     imageGroups: [{ imageId: "design", variantIds: [11, 12, 21, 31] }],
     catalogVariants,
   });
   assert.deepEqual(
     groups.map(({ imageId, variantIds }) => ({ imageId, variantIds })),
-    [
-      { imageId: "design", variantIds: [11, 12] },
-      { imageId: "design", variantIds: [21] },
-      { imageId: "design", variantIds: [31] },
-    ],
+    [{ imageId: "design", variantIds: [11, 12, 21, 31] }],
   );
+  assert.deepEqual(groups[0]?.placeholders, [
+    { view: "front", position: "front", width: 3000, height: 3413 },
+  ]);
 });
 
 test("preserves light/dark image assignments while splitting placement groups", () => {
@@ -39,10 +38,8 @@ test("preserves light/dark image assignments while splitting placement groups", 
   assert.deepEqual(
     groups.map(({ imageId, variantIds }) => ({ imageId, variantIds })),
     [
-      { imageId: "light", variantIds: [11] },
-      { imageId: "light", variantIds: [21] },
-      { imageId: "dark", variantIds: [12] },
-      { imageId: "dark", variantIds: [31] },
+      { imageId: "light", variantIds: [11, 21] },
+      { imageId: "dark", variantIds: [12, 31] },
     ],
   );
 });
@@ -74,7 +71,7 @@ test("resolves provider-native DTG positions without canonicalizing the payload 
   });
 });
 
-test("groups by native positions and dimensions across every configured view", () => {
+test("groups by native positions across every configured view", () => {
   const groups = splitImageGroupsByPlaceholder({
     imageGroups: [{ imageId: "design", variantIds: [1, 2] }],
     views: ["front", "back"],
@@ -98,13 +95,20 @@ test("groups by native positions and dimensions across every configured view", (
 
   assert.deepEqual(
     groups.map((group) => group.variantIds),
-    [[1], [2]],
+    [[1, 2]],
   );
   assert.deepEqual(
     groups[0]?.placeholders?.map(({ view, position }) => ({ view, position })),
     [
       { view: "front", position: "front_dtg" },
       { view: "back", position: "back_dtg" },
+    ],
+  );
+  assert.deepEqual(
+    groups[0]?.placeholders?.map(({ view, width, height }) => ({ view, width, height })),
+    [
+      { view: "front", width: 2835, height: 3225 },
+      { view: "back", width: 2681, height: 3051 },
     ],
   );
 });
