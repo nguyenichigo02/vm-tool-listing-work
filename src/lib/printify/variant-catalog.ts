@@ -28,7 +28,11 @@ import { CatalogUnavailableError, type CatalogReadResult } from "./catalog-types
 // Exported so tests can verify the mapping independently.
 export const PRINTIFY_POSITION_TO_ENUM: Partial<Record<string, PlacementPosition>> = {
   front: PlacementPosition.FRONT,
+  front_dtg: PlacementPosition.FRONT,
+  front_dtf: PlacementPosition.FRONT,
   back: PlacementPosition.BACK,
+  back_dtg: PlacementPosition.BACK,
+  back_dtf: PlacementPosition.BACK,
   neck: PlacementPosition.NECK_LABEL,
   left_sleeve: PlacementPosition.SLEEVE_LEFT,
   right_sleeve: PlacementPosition.SLEEVE_RIGHT,

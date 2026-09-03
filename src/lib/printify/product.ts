@@ -17,7 +17,10 @@ import {
   PrintifyValidationError,
 } from "./client";
 import { assertPrintifyVariantLimit } from "./variant-limit";
-import { splitImageGroupsByPlaceholder } from "./variant-placement-groups";
+import {
+  printifyPlaceholderToPrintArea,
+  splitImageGroupsByPlaceholder,
+} from "./variant-placement-groups";
 
 const MAX_PRINTIFY_BASE64_FALLBACK_BYTES = Number(
   process.env.MAX_PRINTIFY_BASE64_FALLBACK_BYTES ?? 5 * 1024 * 1024,
@@ -202,12 +205,27 @@ export function buildPrintifyProductPayload(input: {
     placeholders?: Array<{ position: string; width: number; height: number }>;
   }>;
 }): Record<string, unknown> {
-  function buildPlaceholders(imageId: string): Array<Record<string, unknown>> {
-    return resolvePlacementViews(input.placementData).map((view) => {
+  const placementViews = resolvePlacementViews(input.placementData);
+
+  function buildPlaceholders(
+    imageId: string,
+    nativePlaceholders?: Array<{
+      view: ViewKey;
+      position: string;
+      width: number;
+      height: number;
+    }>,
+  ): Array<Record<string, unknown>> {
+    return placementViews.map((view) => {
       const placement = resolvePlacement(input.placementData, view);
-      const printArea = input.printAreaByView?.[view] ?? DEFAULT_PRINT_AREA;
+      const nativePlaceholder = nativePlaceholders?.find(
+        (placeholder) => placeholder.view === view,
+      );
+      const printArea = nativePlaceholder
+        ? printifyPlaceholderToPrintArea(nativePlaceholder)
+        : (input.printAreaByView?.[view] ?? DEFAULT_PRINT_AREA);
       return {
-        position: view,
+        position: nativePlaceholder?.position ?? view,
         images: [
           {
             id: imageId,
@@ -228,13 +246,14 @@ export function buildPrintifyProductPayload(input: {
   const placementImageGroups = splitImageGroupsByPlaceholder({
     imageGroups: baseImageGroups,
     catalogVariants: input.catalogVariants,
+    views: placementViews,
   });
 
   // Keep color/design assignments, but isolate variants whose Printify native
   // placeholder dimensions differ so one size cannot shift every other size.
   const printAreas = placementImageGroups.map((group) => ({
     variant_ids: group.variantIds,
-    placeholders: buildPlaceholders(group.imageId),
+    placeholders: buildPlaceholders(group.imageId, group.placeholders),
   }));
 
   return {
@@ -280,6 +299,12 @@ export async function createOrUpdatePrintifyProduct(input: {
   salesChannelCollections?: string[];
   imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
 }): Promise<{ productId: string; images: ParsedPrintifyMockupImage[] }> {
+  assertPrintifyVariantLimit(
+    input.variants
+      ? input.variants.filter((variant) => variant.is_enabled).map((variant) => variant.id)
+      : input.variantIds,
+  );
+
   // Fetch full catalog variants for this blueprint+provider.
   // Printify requires ALL variants to be present in the payload (especially for PUT).
   // Selected variants → is_enabled: true, rest → is_enabled: false.
@@ -288,42 +313,25 @@ export async function createOrUpdatePrintifyProduct(input: {
   let fullVariants:
     | Array<{ id: number; price: number; is_enabled: boolean; sku?: string; is_default?: boolean }>
     | undefined;
-  let catalogPlacementVariants:
-    | Array<{
-        id: number;
-        placeholders?: Array<{ position: string; width: number; height: number }>;
-      }>
-    | undefined;
+  const { variants: catalogPlacementVariants } = await input.client.getBlueprintVariants(
+    input.blueprintId,
+    input.printProviderId,
+  );
 
-  try {
-    const { variants: catalogVariants } = await input.client.getBlueprintVariants(
-      input.blueprintId,
-      input.printProviderId,
-    );
-    catalogPlacementVariants = catalogVariants;
-
-    if (!input.variants || input.productId) {
-      const enabledSet = new Set(input.variantIds);
-      // Merge provided variant prices/SKUs with the full catalog
-      const providedMap = new Map((input.variants ?? []).map((v) => [v.id, v]));
-      fullVariants = catalogVariants.map((v) => {
-        const provided = providedMap.get(v.id);
-        return {
-          id: v.id,
-          price: provided?.price ?? 2000,
-          is_enabled: provided?.is_enabled ?? enabledSet.has(v.id),
-          ...(provided?.sku ? { sku: provided.sku } : {}),
-          ...(provided?.is_default ? { is_default: true } : {}),
-        };
-      });
-    }
-  } catch (err) {
-    console.warn(
-      "[Printify] Failed to fetch catalog variants for placement/full payload; falling back:",
-      err,
-    );
-    // Fallback: keep the existing image groups and variant subset (PUT may fail
-    // if the caller did not already supply the full catalog).
+  if (!input.variants || input.productId) {
+    const enabledSet = new Set(input.variantIds);
+    // Merge provided variant prices/SKUs with the full catalog
+    const providedMap = new Map((input.variants ?? []).map((v) => [v.id, v]));
+    fullVariants = catalogPlacementVariants.map((v) => {
+      const provided = providedMap.get(v.id);
+      return {
+        id: v.id,
+        price: provided?.price ?? 2000,
+        is_enabled: provided?.is_enabled ?? enabledSet.has(v.id),
+        ...(provided?.sku ? { sku: provided.sku } : {}),
+        ...(provided?.is_default ? { is_default: true } : {}),
+      };
+    });
   }
 
   const payloadInput = {

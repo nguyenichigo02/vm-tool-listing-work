@@ -122,8 +122,20 @@ test("createOrUpdatePrintifyProduct loads catalog placeholders for new products"
   const client = {
     getBlueprintVariants: async () => ({
       variants: [
-        { id: 11, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
-        { id: 21, placeholders: [{ position: "front", width: 2835, height: 3225 }] },
+        {
+          id: 11,
+          placeholders: [
+            { position: "front", width: 2681, height: 3051 },
+            { position: "back", width: 2681, height: 3051 },
+          ],
+        },
+        {
+          id: 21,
+          placeholders: [
+            { position: "front", width: 2835, height: 3225 },
+            { position: "back", width: 2835, height: 3225 },
+          ],
+        },
       ],
     }),
     createProduct: async (_shopId: number, payload: Record<string, unknown>) => {
@@ -358,6 +370,99 @@ test("buildPrintifyProductPayload isolates variants with different placeholder d
     [[11, 12], [21], [31]],
   );
   assert.ok(printAreas.every((area) => area.placeholders[0].images[0].id === "normalized-image"));
+});
+
+test("buildPrintifyProductPayload emits native DTG placeholders and native-size coordinates", () => {
+  const payload = buildPrintifyProductPayload({
+    title: "Lady V-neck",
+    description: "Description",
+    blueprintId: 3851,
+    printProviderId: 52,
+    variantIds: [11, 21],
+    imageId: "normalized-image",
+    placementData: {
+      version: "2.1" as const,
+      variants: {
+        _default: {
+          front: {
+            ...DEFAULT_PLACEMENT,
+            xMm: 10,
+            yMm: 20,
+            widthMm: 100,
+            heightMm: 100,
+          },
+        },
+      },
+    },
+    catalogVariants: [
+      { id: 11, placeholders: [{ position: "front_dtg", width: 2681, height: 3051 }] },
+      { id: 21, placeholders: [{ position: "front_dtg", width: 2835, height: 3225 }] },
+    ],
+  });
+
+  const printAreas = payload.print_areas as Array<{
+    variant_ids: number[];
+    placeholders: Array<{
+      position: string;
+      images: Array<{ x: number; y: number; scale: number }>;
+    }>;
+  }>;
+  assert.deepEqual(
+    printAreas.map((area) => ({
+      variantIds: area.variant_ids,
+      position: area.placeholders[0]?.position,
+    })),
+    [
+      { variantIds: [11], position: "front_dtg" },
+      { variantIds: [21], position: "front_dtg" },
+    ],
+  );
+  assert.deepEqual(printAreas[0]?.placeholders[0]?.images[0], {
+    x: 0.2643,
+    y: 0.271,
+    scale: 0.4405,
+    angle: 0,
+    id: "normalized-image",
+  });
+  assert.deepEqual(printAreas[1]?.placeholders[0]?.images[0], {
+    x: 0.25,
+    y: 0.2564,
+    scale: 0.4166,
+    angle: 0,
+    id: "normalized-image",
+  });
+});
+
+test("createOrUpdatePrintifyProduct rejects unsupported placement before calling create", async () => {
+  let createCalls = 0;
+  const client = {
+    getBlueprintVariants: async () => ({
+      variants: [{ id: 11, placeholders: [{ position: "back_dtg", width: 2681, height: 3051 }] }],
+    }),
+    createProduct: async () => {
+      createCalls += 1;
+      return { id: "unexpected", title: "Unexpected", images: [] };
+    },
+  } as unknown as PrintifyClient;
+
+  await assert.rejects(
+    createOrUpdatePrintifyProduct({
+      client,
+      shopId: 1,
+      blueprintId: 3851,
+      printProviderId: 52,
+      variantIds: [11],
+      imageId: "normalized-image",
+      placementData: {
+        version: "2.1" as const,
+        variants: { _default: { front: DEFAULT_PLACEMENT } },
+      },
+      title: "Lady V-neck",
+      description: "Description",
+    }),
+    /no native placeholder for front/,
+  );
+  assert.equal(createCalls, 0);
 });
 
 test("buildPrintifyProductPayload sends Shopify sales channel collections", () => {

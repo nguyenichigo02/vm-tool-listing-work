@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { splitImageGroupsByPlaceholder } from "./variant-placement-groups";
+import {
+  PrintifyPlaceholderValidationError,
+  resolveNativePrintifyPlaceholder,
+  splitImageGroupsByPlaceholder,
+} from "./variant-placement-groups";
 
 const catalogVariants = [
   { id: 11, placeholders: [{ position: "front", width: 2681, height: 3051 }] },
@@ -10,11 +14,12 @@ const catalogVariants = [
 ];
 
 test("splits a single design by native Printify placeholder dimensions", () => {
+  const groups = splitImageGroupsByPlaceholder({
+    imageGroups: [{ imageId: "design", variantIds: [11, 12, 21, 31] }],
+    catalogVariants,
+  });
   assert.deepEqual(
-    splitImageGroupsByPlaceholder({
-      imageGroups: [{ imageId: "design", variantIds: [11, 12, 21, 31] }],
-      catalogVariants,
-    }),
+    groups.map(({ imageId, variantIds }) => ({ imageId, variantIds })),
     [
       { imageId: "design", variantIds: [11, 12] },
       { imageId: "design", variantIds: [21] },
@@ -24,14 +29,15 @@ test("splits a single design by native Printify placeholder dimensions", () => {
 });
 
 test("preserves light/dark image assignments while splitting placement groups", () => {
+  const groups = splitImageGroupsByPlaceholder({
+    imageGroups: [
+      { imageId: "light", variantIds: [11, 21] },
+      { imageId: "dark", variantIds: [12, 31] },
+    ],
+    catalogVariants,
+  });
   assert.deepEqual(
-    splitImageGroupsByPlaceholder({
-      imageGroups: [
-        { imageId: "light", variantIds: [11, 21] },
-        { imageId: "dark", variantIds: [12, 31] },
-      ],
-      catalogVariants,
-    }),
+    groups.map(({ imageId, variantIds }) => ({ imageId, variantIds })),
     [
       { imageId: "light", variantIds: [11] },
       { imageId: "light", variantIds: [21] },
@@ -44,8 +50,85 @@ test("preserves light/dark image assignments while splitting placement groups", 
 test("falls back without dropping variants when catalog placement data is unavailable", () => {
   const imageGroups = [{ imageId: "design", variantIds: [11, 999] }];
   assert.deepEqual(splitImageGroupsByPlaceholder({ imageGroups }), imageGroups);
-  assert.deepEqual(splitImageGroupsByPlaceholder({ imageGroups, catalogVariants }), [
-    { imageId: "design", variantIds: [11] },
-    { imageId: "design", variantIds: [999] },
-  ]);
+  assert.throws(
+    () => splitImageGroupsByPlaceholder({ imageGroups, catalogVariants }),
+    /Printify catalog data is missing variant 999/,
+  );
+});
+
+test("resolves provider-native DTG positions without canonicalizing the payload value", () => {
+  const placeholder = resolveNativePrintifyPlaceholder({
+    variantId: 3851001,
+    view: "front",
+    placeholders: [
+      { position: "back_dtg", width: 2681, height: 3051 },
+      { position: "front_dtg", width: 2681, height: 3051 },
+    ],
+  });
+
+  assert.deepEqual(placeholder, {
+    view: "front",
+    position: "front_dtg",
+    width: 2681,
+    height: 3051,
+  });
+});
+
+test("groups by native positions and dimensions across every configured view", () => {
+  const groups = splitImageGroupsByPlaceholder({
+    imageGroups: [{ imageId: "design", variantIds: [1, 2] }],
+    views: ["front", "back"],
+    catalogVariants: [
+      {
+        id: 1,
+        placeholders: [
+          { position: "front_dtg", width: 2681, height: 3051 },
+          { position: "back_dtg", width: 2681, height: 3051 },
+        ],
+      },
+      {
+        id: 2,
+        placeholders: [
+          { position: "front_dtg", width: 2835, height: 3225 },
+          { position: "back_dtg", width: 2681, height: 3051 },
+        ],
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    groups.map((group) => group.variantIds),
+    [[1], [2]],
+  );
+  assert.deepEqual(
+    groups[0]?.placeholders?.map(({ view, position }) => ({ view, position })),
+    [
+      { view: "front", position: "front_dtg" },
+      { view: "back", position: "back_dtg" },
+    ],
+  );
+});
+
+test("rejects missing and ambiguous native placeholders before product creation", () => {
+  assert.throws(
+    () =>
+      resolveNativePrintifyPlaceholder({
+        variantId: 1,
+        view: "front",
+        placeholders: [{ position: "back_dtg", width: 1000, height: 1200 }],
+      }),
+    PrintifyPlaceholderValidationError,
+  );
+  assert.throws(
+    () =>
+      resolveNativePrintifyPlaceholder({
+        variantId: 2,
+        view: "front",
+        placeholders: [
+          { position: "front_dtg", width: 1000, height: 1200 },
+          { position: "front_dtf", width: 1000, height: 1200 },
+        ],
+      }),
+    /ambiguous native placeholders/,
+  );
 });

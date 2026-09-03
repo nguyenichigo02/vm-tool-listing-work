@@ -1,5 +1,6 @@
 import { PrintifyArtworkValidationError } from "@/lib/printify/artwork-normalizer";
 import { PrintifyValidationError } from "@/lib/printify/client";
+import { PrintifyPlaceholderValidationError } from "@/lib/printify/variant-placement-groups";
 
 export type PublishErrorCode =
   | "PRINTIFY_VARIANT_LIMIT_EXCEEDED"
@@ -52,12 +53,21 @@ export function publishUserMessageForCode(
 }
 
 export function isNonRetryablePrintifyPublishError(error: unknown): boolean {
-  if (error instanceof PrintifyArtworkValidationError || error instanceof PrintifyValidationError) {
+  if (
+    error instanceof PrintifyArtworkValidationError ||
+    error instanceof PrintifyPlaceholderValidationError ||
+    error instanceof PrintifyValidationError
+  ) {
     return true;
   }
 
   if (!(error instanceof Error)) return false;
-  if (error.name === "PrintifyArtworkValidationError") return true;
+  if (
+    error.name === "PrintifyArtworkValidationError" ||
+    error.name === "PrintifyPlaceholderValidationError"
+  ) {
+    return true;
+  }
   if (error.name !== "PrintifyValidationError" && error.name !== "PrintifyApiError") {
     return false;
   }

@@ -10,6 +10,7 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   type PrintifyImageVariantGroup,
+  printifyPlaceholderToPrintArea,
   splitImageGroupsByPlaceholder,
 } from "../printify/variant-placement-groups";
 
@@ -77,30 +78,22 @@ export async function publishToPrintify(
   // When explicit variants provided, print_areas must reference ALL their IDs
   const effectiveVariantIds = input.variants ? input.variants.map((v) => v.id) : input.variantIds;
 
-  let catalogVariants:
-    | Array<{
-        id: number;
-        placeholders?: Array<{ position: string; width: number; height: number }>;
-      }>
-    | undefined;
-  try {
-    const catalogRes = await fetch(
-      `${PRINTIFY_BASE_URL}/catalog/blueprints/${input.blueprintId}/print_providers/${input.printProviderId}/variants.json`,
-      { headers },
-    );
-    if (catalogRes.ok) {
-      const catalog = (await catalogRes.json()) as { variants?: typeof catalogVariants };
-      catalogVariants = catalog.variants;
-    } else {
-      console.warn(
-        `[Printify] Could not load placeholder dimensions (${catalogRes.status}); using unsplit print areas.`,
-      );
-    }
-  } catch (error) {
-    console.warn(
-      "[Printify] Could not load placeholder dimensions; using unsplit print areas.",
-      error,
-    );
+  const catalogRes = await fetch(
+    `${PRINTIFY_BASE_URL}/catalog/blueprints/${input.blueprintId}/print_providers/${input.printProviderId}/variants.json`,
+    { headers },
+  );
+  if (!catalogRes.ok) {
+    throw new Error(`Printify catalog request failed (${catalogRes.status})`);
+  }
+  const catalog = (await catalogRes.json()) as {
+    variants?: Array<{
+      id: number;
+      placeholders?: Array<{ position: string; width: number; height: number }>;
+    }>;
+  };
+  const catalogVariants = catalog.variants;
+  if (!catalogVariants?.length) {
+    throw new Error("Printify catalog returned no variants for product placement");
   }
 
   let baseImageGroups: PrintifyImageVariantGroup[];
@@ -115,19 +108,22 @@ export async function publishToPrintify(
   const placementImageGroups = splitImageGroupsByPlaceholder({
     imageGroups: baseImageGroups,
     catalogVariants,
+    views: ["front"],
   });
 
   const printAreas = placementImageGroups.map((group) => ({
     variant_ids: group.variantIds,
     placeholders: [
       {
-        position: "front",
+        position: group.placeholders?.[0]?.position ?? "front",
         images: [
           {
             id: group.imageId,
             ...mmToPrintifyCoords(
               input.placementMm,
-              input.printAreaMm ?? { widthMm: 355.6, heightMm: 406.4 },
+              group.placeholders?.[0]
+                ? printifyPlaceholderToPrintArea(group.placeholders[0])
+                : input.printAreaMm ?? { widthMm: 355.6, heightMm: 406.4 },
             ),
           },
         ],

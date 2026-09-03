@@ -6,6 +6,7 @@ import {
   PrintifyServerError,
   PrintifyValidationError,
 } from "../printify/client";
+import { PrintifyPlaceholderValidationError } from "../printify/variant-placement-groups";
 import {
   AmbiguousExternalWriteError,
   isNonRetryablePrintifyPublishError,
@@ -77,6 +78,12 @@ describe("Printify publish retry policy", () => {
     assert.equal(
       isNonRetryablePrintifyPublishError(
         new PrintifyArtworkValidationError("Printify artwork contains no visible artwork."),
+      ),
+      true,
+    );
+    assert.equal(
+      isNonRetryablePrintifyPublishError(
+        new PrintifyPlaceholderValidationError("No native front placeholder"),
       ),
       true,
     );
