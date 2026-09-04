@@ -13,6 +13,8 @@ export interface PrintifyCatalogPlaceholder {
 
 export interface PrintifyCatalogPlacementVariant {
   id: number;
+  title?: string;
+  options?: Record<string, string | undefined> | null;
   placeholders?: PrintifyCatalogPlaceholder[];
 }
 
@@ -50,6 +52,87 @@ export function printifyPlaceholderToPrintArea(placeholder: { width: number; hei
     widthMm: placeholder.width * pxToMm,
     heightMm: placeholder.height * pxToMm,
   };
+}
+
+/**
+ * Printify treats the first print area as the product's default design. A
+ * second image cannot become a per-color "specific design" merely by listing
+ * several colors in one area, so split every non-default image group by the
+ * exact color reported by the live catalog. The default image remains one
+ * merged area by design.
+ */
+export function splitImageGroupsByColor(input: {
+  imageGroups: PrintifyImageVariantGroup[];
+  catalogVariants?: PrintifyCatalogPlacementVariant[];
+  defaultImageId?: string | null;
+}): PrintifyImageVariantGroup[] {
+  const defaultImageId = input.defaultImageId?.trim();
+  if (!defaultImageId || input.imageGroups.length <= 1) return input.imageGroups;
+
+  if (!input.catalogVariants?.length) {
+    throw new PrintifyPlaceholderValidationError(
+      "Printify catalog data is required to split paired image groups by color.",
+    );
+  }
+
+  const catalogVariantById = new Map(input.catalogVariants.map((variant) => [variant.id, variant]));
+  const defaultVariantIds: number[] = [];
+  const groupedSpecificVariants = new Map<string, PrintifyImageVariantGroup>();
+  const assignedVariantIds = new Set<number>();
+  let foundDefaultGroup = false;
+
+  for (const imageGroup of input.imageGroups) {
+    const isDefaultGroup = imageGroup.imageId.trim() === defaultImageId;
+    if (isDefaultGroup) foundDefaultGroup = true;
+
+    for (const variantId of imageGroup.variantIds) {
+      if (assignedVariantIds.has(variantId)) {
+        throw new PrintifyPlaceholderValidationError(
+          `Printify image groups assign variant ${variantId} more than once while splitting by color.`,
+        );
+      }
+      assignedVariantIds.add(variantId);
+
+      if (isDefaultGroup) {
+        defaultVariantIds.push(variantId);
+        continue;
+      }
+
+      const catalogVariant = catalogVariantById.get(variantId);
+      if (!catalogVariant) {
+        throw new PrintifyPlaceholderValidationError(
+          `Printify catalog data is missing variant ${variantId}.`,
+        );
+      }
+
+      const color = getCatalogVariantColor(catalogVariant);
+      const colorKey = color ? normalizeColorKey(color) : "";
+      if (!colorKey) {
+        throw new PrintifyPlaceholderValidationError(
+          `Printify catalog data is missing color for variant ${variantId}.`,
+        );
+      }
+
+      const groupKey = `${imageGroup.imageId}\u0000${colorKey}`;
+      const specificGroup = groupedSpecificVariants.get(groupKey) ?? {
+        imageId: imageGroup.imageId,
+        variantIds: [],
+      };
+      specificGroup.variantIds.push(variantId);
+      groupedSpecificVariants.set(groupKey, specificGroup);
+    }
+  }
+
+  if (!foundDefaultGroup) {
+    throw new PrintifyPlaceholderValidationError(
+      `Printify default image ${defaultImageId} is not present in image groups.`,
+    );
+  }
+
+  return [
+    { imageId: defaultImageId, variantIds: defaultVariantIds },
+    ...groupedSpecificVariants.values(),
+  ].filter((group) => group.variantIds.length > 0);
 }
 
 /**
@@ -192,6 +275,22 @@ function findLargestPlaceholder(input: {
   }
 
   return largest;
+}
+
+function getCatalogVariantColor(variant: PrintifyCatalogPlacementVariant): string | null {
+  const optionColor = variant.options?.color?.trim();
+  if (optionColor) return optionColor;
+
+  const titleColor = variant.title?.split(/[/,|]/g)[0]?.trim();
+  return titleColor || null;
+}
+
+function normalizeColorKey(color: string): string {
+  return color
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function normalizePosition(position: string): string {

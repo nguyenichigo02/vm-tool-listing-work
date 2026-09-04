@@ -8,13 +8,16 @@
 
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
+import { PrintifyClient } from "../printify/client";
 import {
   buildPrintifyEditorCoordinates,
   type PrintifyProductTypeInput,
 } from "../printify/placement-profile";
+import { repairPrintifyProductVariantAssignments } from "../printify/product";
 import {
   type PrintifyImageVariantGroup,
   printifyPlaceholderToPrintArea,
+  splitImageGroupsByColor,
   splitImageGroupsByPlaceholder,
 } from "../printify/variant-placement-groups";
 
@@ -41,6 +44,8 @@ export interface PrintifyPublishInput {
   selectedMockupIds?: string[]; // Printify mockup IDs selected by user
   designPath?: string; // original design file path (optional if imageGroups provided)
   imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
+  /** The image Printify must treat as the product's default design. */
+  defaultImageId?: string | null;
   product?: PrintifyProductTypeInput;
   // Phase 6.10: placement from store preset
   placementMm?: {
@@ -84,7 +89,7 @@ export async function publishToPrintify(
   const effectiveVariantIds = input.variants ? input.variants.map((v) => v.id) : input.variantIds;
 
   const catalogRes = await fetch(
-    `${PRINTIFY_BASE_URL}/catalog/blueprints/${input.blueprintId}/print_providers/${input.printProviderId}/variants.json`,
+    `${PRINTIFY_BASE_URL}/catalog/blueprints/${input.blueprintId}/print_providers/${input.printProviderId}/variants.json?show-out-of-stock=1`,
     { headers },
   );
   if (!catalogRes.ok) {
@@ -93,6 +98,8 @@ export async function publishToPrintify(
   const catalog = (await catalogRes.json()) as {
     variants?: Array<{
       id: number;
+      title?: string;
+      options?: Record<string, string | undefined> | null;
       placeholders?: Array<{ position: string; width: number; height: number }>;
     }>;
   };
@@ -110,8 +117,16 @@ export async function publishToPrintify(
     }
     baseImageGroups = [{ imageId: designImageId, variantIds: effectiveVariantIds }];
   }
+  const colorAwareImageGroups =
+    input.defaultImageId && baseImageGroups.length > 1
+      ? splitImageGroupsByColor({
+          imageGroups: baseImageGroups,
+          catalogVariants,
+          defaultImageId: input.defaultImageId,
+        })
+      : baseImageGroups;
   const placementImageGroups = splitImageGroupsByPlaceholder({
-    imageGroups: baseImageGroups,
+    imageGroups: colorAwareImageGroups,
     catalogVariants,
     views: ["front"],
   });
@@ -179,6 +194,20 @@ export async function publishToPrintify(
 
   const productData = (await createRes.json()) as { id: string };
   const productId = productData.id;
+
+  if (input.defaultImageId && colorAwareImageGroups.length > 1) {
+    const shopId = Number(input.shopId);
+    if (Number.isInteger(shopId) && shopId > 0) {
+      await repairPrintifyProductVariantAssignments({
+        client: new PrintifyClient(input.apiKey),
+        shopId,
+        productId,
+        basePayload: productPayload,
+        expectedImageGroups: colorAwareImageGroups,
+        defaultImageId: input.defaultImageId,
+      });
+    }
+  }
 
   // visible_mockups behaves like a write-only mockup selection field in our runtime tests, but it is not documented in public Printify API docs.
   try {

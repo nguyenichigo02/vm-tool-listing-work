@@ -54,6 +54,24 @@ export interface PrintifyProductVariant {
   options?: number[]; // option value IDs
 }
 
+export interface PrintifyProductPrintAreaImage {
+  id: string;
+  x?: number;
+  y?: number;
+  scale?: number;
+  angle?: number;
+}
+
+export interface PrintifyProductPrintAreaPlaceholder {
+  position: string;
+  images?: PrintifyProductPrintAreaImage[];
+}
+
+export interface PrintifyProductPrintArea {
+  variant_ids?: number[];
+  placeholders?: PrintifyProductPrintAreaPlaceholder[];
+}
+
 export interface PrintifyProductResponse {
   id: string;
   title: string;
@@ -63,6 +81,7 @@ export interface PrintifyProductResponse {
   images?: PrintifyProductImage[];
   variants?: PrintifyProductVariant[];
   options?: PrintifyProductOption[];
+  print_areas?: PrintifyProductPrintArea[];
   external?: { id: string; handle?: string } | Array<{ id: string; handle?: string }>;
 }
 

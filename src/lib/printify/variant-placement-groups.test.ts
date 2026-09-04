@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   PrintifyPlaceholderValidationError,
   resolveNativePrintifyPlaceholder,
+  splitImageGroupsByColor,
   splitImageGroupsByPlaceholder,
 } from "./variant-placement-groups";
 
@@ -12,6 +13,76 @@ const catalogVariants = [
   { id: 21, placeholders: [{ position: "front", width: 2835, height: 3225 }] },
   { id: 31, placeholders: [{ position: "front", width: 3000, height: 3413 }] },
 ];
+
+test("splits a paired light design into one Printify specific area per color", () => {
+  const groups = splitImageGroupsByColor({
+    imageGroups: [
+      { imageId: "light", variantIds: [11, 21, 31] },
+      { imageId: "dark", variantIds: [12, 22, 32] },
+    ],
+    defaultImageId: "dark",
+    catalogVariants: [
+      { id: 11, title: "White / S", options: { color: "White" } },
+      { id: 21, title: "White / M", options: { color: "White" } },
+      { id: 31, title: "Athletic Heather / L", options: { color: "Athletic Heather" } },
+      { id: 12, title: "Black / S", options: { color: "Black" } },
+      { id: 22, title: "Black / M", options: { color: "Black" } },
+      { id: 32, title: "Navy / L", options: { color: "Navy" } },
+    ],
+  });
+
+  assert.deepEqual(groups, [
+    { imageId: "dark", variantIds: [12, 22, 32] },
+    { imageId: "light", variantIds: [11, 21] },
+    { imageId: "light", variantIds: [31] },
+  ]);
+});
+
+test("uses the catalog title as a color fallback and rejects incomplete specific groups", () => {
+  assert.deepEqual(
+    splitImageGroupsByColor({
+      imageGroups: [
+        { imageId: "light", variantIds: [11] },
+        { imageId: "dark", variantIds: [12] },
+      ],
+      defaultImageId: "dark",
+      catalogVariants: [
+        { id: 11, title: "White / S" },
+        { id: 12, title: "Black / S", options: { color: "Black" } },
+      ],
+    }),
+    [
+      { imageId: "dark", variantIds: [12] },
+      { imageId: "light", variantIds: [11] },
+    ],
+  );
+
+  assert.throws(
+    () =>
+      splitImageGroupsByColor({
+        imageGroups: [
+          { imageId: "light", variantIds: [999] },
+          { imageId: "dark", variantIds: [12] },
+        ],
+        defaultImageId: "dark",
+        catalogVariants: [{ id: 12, title: "Black / S", options: { color: "Black" } }],
+      }),
+    /Printify catalog data is missing variant 999/,
+  );
+
+  assert.throws(
+    () =>
+      splitImageGroupsByColor({
+        imageGroups: [
+          { imageId: "light", variantIds: [999] },
+          { imageId: "dark", variantIds: [12] },
+        ],
+        defaultImageId: "dark",
+        catalogVariants: [{ id: 999 }, { id: 12, title: "Black / S" }],
+      }),
+    /Printify catalog data is missing color for variant 999/,
+  );
+});
 
 test("keeps size variants together and uses the largest native placeholder as reference", () => {
   const groups = splitImageGroupsByPlaceholder({

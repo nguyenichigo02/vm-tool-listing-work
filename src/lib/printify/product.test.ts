@@ -15,9 +15,11 @@ import {
   buildPrintifyProductPayload,
   createOrUpdatePrintifyProduct,
   ensurePrintifyImage,
+  getAndVerifyPrintifyProductImageGroups,
   PrintifyMockupTimeoutError,
   parsePrintifyMockupImages,
   pollPrintifyMockups,
+  repairPrintifyProductVariantAssignments,
   resolvePrintifyUploadUrl,
 } from "./product";
 import { PrintifyVariantLimitError } from "./variant-limit";
@@ -93,6 +95,79 @@ test("buildPrintifyProductPayload includes one placeholder per enabled placement
   );
   assert.equal("visible" in payload, false);
   assert.equal("is_locked" in payload, false);
+});
+
+test("buildPrintifyProductPayload makes the dark image default and isolates light colors", () => {
+  const payload = buildPrintifyProductPayload({
+    title: "Paired product",
+    description: "Description",
+    blueprintId: 12,
+    printProviderId: 99,
+    variantIds: [11, 12, 21, 22, 31],
+    variants: [
+      { id: 11, price: 2000, is_enabled: true },
+      { id: 12, price: 2000, is_enabled: true },
+      { id: 21, price: 2000, is_enabled: true },
+      { id: 22, price: 2000, is_enabled: true },
+      { id: 31, price: 2000, is_enabled: true },
+    ],
+    imageId: "",
+    imageGroups: [
+      { imageId: "light-image", variantIds: [11, 21, 31] },
+      { imageId: "dark-image", variantIds: [12, 22] },
+    ],
+    defaultImageId: "dark-image",
+    catalogVariants: [
+      {
+        id: 11,
+        title: "White / S",
+        options: { color: "White" },
+        placeholders: [{ position: "front", width: 2681, height: 3051 }],
+      },
+      {
+        id: 12,
+        title: "Black / S",
+        options: { color: "Black" },
+        placeholders: [{ position: "front", width: 2681, height: 3051 }],
+      },
+      {
+        id: 21,
+        title: "White / M",
+        options: { color: "White" },
+        placeholders: [{ position: "front", width: 2681, height: 3051 }],
+      },
+      {
+        id: 22,
+        title: "Black / M",
+        options: { color: "Black" },
+        placeholders: [{ position: "front", width: 2681, height: 3051 }],
+      },
+      {
+        id: 31,
+        title: "Athletic Heather / L",
+        options: { color: "Athletic Heather" },
+        placeholders: [{ position: "front", width: 2681, height: 3051 }],
+      },
+    ],
+    placementData: frontPlacementData,
+  }) as {
+    print_areas: Array<{
+      variant_ids: number[];
+      placeholders: Array<{ images: Array<{ id: string }> }>;
+    }>;
+  };
+
+  assert.deepEqual(
+    payload.print_areas.map((area) => ({
+      variantIds: area.variant_ids,
+      imageId: area.placeholders[0]?.images[0]?.id,
+    })),
+    [
+      { variantIds: [12, 22], imageId: "dark-image" },
+      { variantIds: [11, 21], imageId: "light-image" },
+      { variantIds: [31], imageId: "light-image" },
+    ],
+  );
 });
 
 test("createOrUpdatePrintifyProduct rejects overflow instead of silently disabling variants", async () => {
@@ -175,6 +250,194 @@ test("createOrUpdatePrintifyProduct loads catalog placeholders for new products"
   assert.deepEqual(
     printAreas.map((area) => area.variant_ids),
     [[11, 21]],
+  );
+});
+
+test("createOrUpdatePrintifyProduct sends paired colors as separate Printify areas", async () => {
+  let createdPayload: Record<string, unknown> | null = null;
+  let catalogOptions: { includeOutOfStock?: boolean } | undefined;
+  const client = {
+    getBlueprintVariants: async (
+      _blueprintId: number,
+      _printProviderId: number,
+      options?: { includeOutOfStock?: boolean },
+    ) => {
+      catalogOptions = options;
+      return {
+        variants: [
+          {
+            id: 11,
+            title: "White / S",
+            options: { color: "White" },
+            placeholders: [{ position: "front", width: 2681, height: 3051 }],
+          },
+          {
+            id: 12,
+            title: "Black / S",
+            options: { color: "Black" },
+            placeholders: [{ position: "front", width: 2681, height: 3051 }],
+          },
+          {
+            id: 21,
+            title: "White / M",
+            options: { color: "White" },
+            placeholders: [{ position: "front", width: 2681, height: 3051 }],
+          },
+          {
+            id: 22,
+            title: "Black / M",
+            options: { color: "Black" },
+            placeholders: [{ position: "front", width: 2681, height: 3051 }],
+          },
+          {
+            id: 31,
+            title: "Athletic Heather / L",
+            options: { color: "Athletic Heather" },
+            placeholders: [{ position: "front", width: 2681, height: 3051 }],
+          },
+        ],
+      };
+    },
+    createProduct: async (_shopId: number, payload: Record<string, unknown>) => {
+      createdPayload = payload;
+      return { id: "product", title: "Product", images: [] };
+    },
+    getProduct: async () => ({
+      id: "product",
+      title: "Product",
+      blueprint_id: 12,
+      print_provider_id: 99,
+      variants: [
+        { id: 11, price: 2000, is_enabled: true },
+        { id: 12, price: 2000, is_enabled: true },
+        { id: 21, price: 2000, is_enabled: true },
+        { id: 22, price: 2000, is_enabled: true },
+        { id: 31, price: 2000, is_enabled: true },
+      ],
+      print_areas: [
+        {
+          variant_ids: [12, 22],
+          placeholders: [{ position: "front", images: [{ id: "dark-image" }] }],
+        },
+        {
+          variant_ids: [11, 21],
+          placeholders: [{ position: "front", images: [{ id: "light-image" }] }],
+        },
+        {
+          variant_ids: [31],
+          placeholders: [{ position: "front", images: [{ id: "light-image" }] }],
+        },
+      ],
+    }),
+  } as unknown as PrintifyClient;
+
+  await createOrUpdatePrintifyProduct({
+    client,
+    shopId: 1,
+    blueprintId: 12,
+    printProviderId: 99,
+    variantIds: [11, 12, 21, 22, 31],
+    variants: [
+      { id: 11, price: 2000, is_enabled: true },
+      { id: 12, price: 2000, is_enabled: true },
+      { id: 21, price: 2000, is_enabled: true },
+      { id: 22, price: 2000, is_enabled: true },
+      { id: 31, price: 2000, is_enabled: true },
+    ],
+    imageId: "",
+    imageGroups: [
+      { imageId: "light-image", variantIds: [11, 21, 31] },
+      { imageId: "dark-image", variantIds: [12, 22] },
+    ],
+    defaultImageId: "dark-image",
+    placementData: frontPlacementData,
+    title: "Paired product",
+    description: "Paired product",
+  });
+
+  assert.deepEqual(catalogOptions, { includeOutOfStock: true });
+  assert.ok(createdPayload);
+  const payload = createdPayload as {
+    print_areas: Array<{
+      variant_ids: number[];
+      placeholders: Array<{ images: Array<{ id: string }> }>;
+    }>;
+  };
+  assert.deepEqual(
+    payload.print_areas.map((area) => ({
+      variantIds: area.variant_ids,
+      imageId: area.placeholders[0]?.images[0]?.id,
+    })),
+    [
+      { variantIds: [12, 22], imageId: "dark-image" },
+      { variantIds: [11, 21], imageId: "light-image" },
+      { variantIds: [31], imageId: "light-image" },
+    ],
+  );
+});
+
+test("repairPrintifyProductVariantAssignments moves provider-added variants to default", async () => {
+  let updatedPayload: Record<string, unknown> | null = null;
+  const product = {
+    id: "product",
+    title: "Product",
+    blueprint_id: 12,
+    print_provider_id: 99,
+    variants: [
+      { id: 11, price: 2000, is_enabled: true },
+      { id: 12, price: 2000, is_enabled: true },
+      { id: 999, price: 2000, is_enabled: false },
+    ],
+    print_areas: [
+      {
+        variant_ids: [12],
+        placeholders: [{ position: "front", images: [{ id: "dark-image" }] }],
+      },
+      {
+        variant_ids: [11, 999],
+        placeholders: [{ position: "front", images: [{ id: "light-image" }] }],
+      },
+    ],
+  };
+  const client = {
+    getProduct: async () => product,
+    updateProduct: async (
+      _shopId: number,
+      _productId: string,
+      payload: Record<string, unknown>,
+    ) => {
+      updatedPayload = payload;
+      return product;
+    },
+  } as unknown as PrintifyClient;
+
+  await repairPrintifyProductVariantAssignments({
+    client,
+    shopId: 1,
+    productId: "product",
+    basePayload: {
+      title: "Product",
+      description: "Product",
+      blueprint_id: 12,
+      print_provider_id: 99,
+    },
+    expectedImageGroups: [
+      { imageId: "light-image", variantIds: [11] },
+      { imageId: "dark-image", variantIds: [12] },
+    ],
+    defaultImageId: "dark-image",
+  });
+
+  assert.ok(updatedPayload);
+  assert.deepEqual(
+    (updatedPayload as { print_areas: Array<{ variant_ids: number[] }> }).print_areas.map(
+      (area) => area.variant_ids,
+    ),
+    [[12, 999], [11]],
+  );
+  assert.deepEqual(
+    (updatedPayload as { variants: Array<{ id: number }> }).variants.map((variant) => variant.id),
+    [11, 12, 999],
   );
 });
 
@@ -273,7 +536,7 @@ test("createOrUpdatePrintifyProduct removes stale IDs from paired image groups",
     },
   } as unknown as PrintifyClient;
 
-  await createOrUpdatePrintifyProduct({
+  const result = await createOrUpdatePrintifyProduct({
     client,
     shopId: 1,
     blueprintId: 972,
@@ -316,6 +579,117 @@ test("createOrUpdatePrintifyProduct removes stale IDs from paired image groups",
       { variantIds: [21], imageId: "dark-image" },
     ],
   );
+  assert.deepEqual(result.imageGroups, [
+    { imageId: "light-image", variantIds: [11] },
+    { imageId: "dark-image", variantIds: [21] },
+  ]);
+});
+
+test("getAndVerifyPrintifyProductImageGroups rejects a variant returned with the wrong design", async () => {
+  const client = {
+    getProduct: async () => ({
+      id: "product-1",
+      title: "Paired product",
+      blueprint_id: 12,
+      print_provider_id: 99,
+      print_areas: [
+        {
+          variant_ids: [11, 21],
+          placeholders: [
+            {
+              position: "front_dtg",
+              images: [{ id: "light-image" }],
+            },
+          ],
+        },
+      ],
+    }),
+  } as unknown as PrintifyClient;
+
+  await assert.rejects(
+    getAndVerifyPrintifyProductImageGroups({
+      client,
+      shopId: 1,
+      productId: "product-1",
+      expectedImageGroups: [
+        { imageId: "light-image", variantIds: [11] },
+        { imageId: "dark-image", variantIds: [21] },
+      ],
+    }),
+    /variant 21 expected image dark-image but Printify returned light-image/,
+  );
+});
+
+test("getAndVerifyPrintifyProductImageGroups accepts native-position splits with exact design mapping", async () => {
+  const product = {
+    id: "product-1",
+    title: "Paired product",
+    blueprint_id: 12,
+    print_provider_id: 99,
+    print_areas: [
+      {
+        variant_ids: [11],
+        placeholders: [
+          {
+            position: "front_dtg",
+            images: [{ id: "light-image" }],
+          },
+        ],
+      },
+      {
+        variant_ids: [21],
+        placeholders: [
+          {
+            position: "front_dtf",
+            images: [{ id: "dark-image" }],
+          },
+        ],
+      },
+    ],
+  };
+  const client = {
+    getProduct: async () => product,
+  } as unknown as PrintifyClient;
+
+  const verified = await getAndVerifyPrintifyProductImageGroups({
+    client,
+    shopId: 1,
+    productId: "product-1",
+    expectedImageGroups: [
+      { imageId: "light-image", variantIds: [11] },
+      { imageId: "dark-image", variantIds: [21] },
+    ],
+  });
+
+  assert.equal(verified, product);
+});
+
+test("getAndVerifyPrintifyProductImageGroups allows the same design across multiple views", async () => {
+  const client = {
+    getProduct: async () => ({
+      id: "product-1",
+      title: "Front and back product",
+      blueprint_id: 12,
+      print_provider_id: 99,
+      print_areas: [
+        {
+          variant_ids: [11],
+          placeholders: [{ position: "front", images: [{ id: "light-image" }] }],
+        },
+        {
+          variant_ids: [11],
+          placeholders: [{ position: "back", images: [{ id: "light-image" }] }],
+        },
+      ],
+    }),
+  } as unknown as PrintifyClient;
+
+  await getAndVerifyPrintifyProductImageGroups({
+    client,
+    shopId: 1,
+    productId: "product-1",
+    expectedImageGroups: [{ imageId: "light-image", variantIds: [11] }],
+  });
 });
 
 test("buildPrintifyProductPayload normalizes placement with per-view print areas", () => {

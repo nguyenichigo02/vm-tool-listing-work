@@ -22,6 +22,7 @@ import { assertPrintifyVariantLimit } from "./variant-limit";
 import {
   PrintifyPlaceholderValidationError,
   printifyPlaceholderToPrintArea,
+  splitImageGroupsByColor,
   splitImageGroupsByPlaceholder,
 } from "./variant-placement-groups";
 
@@ -203,8 +204,12 @@ export function buildPrintifyProductPayload(input: {
   tags?: string[];
   salesChannelCollections?: string[];
   imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
+  /** The image Printify must treat as the product's default design. */
+  defaultImageId?: string | null;
   catalogVariants?: Array<{
     id: number;
+    title?: string;
+    options?: Record<string, string | undefined> | null;
     placeholders?: Array<{ position: string; width: number; height: number }>;
   }>;
 }): Record<string, unknown> {
@@ -252,8 +257,16 @@ export function buildPrintifyProductPayload(input: {
   const baseImageGroups = input.imageGroups?.length
     ? input.imageGroups
     : [{ imageId: input.imageId, variantIds: effectiveVariantIds }];
+  const colorAwareImageGroups =
+    input.defaultImageId && baseImageGroups.length > 1
+      ? splitImageGroupsByColor({
+          imageGroups: baseImageGroups,
+          catalogVariants: input.catalogVariants,
+          defaultImageId: input.defaultImageId,
+        })
+      : baseImageGroups;
   const placementImageGroups = splitImageGroupsByPlaceholder({
-    imageGroups: baseImageGroups,
+    imageGroups: colorAwareImageGroups,
     catalogVariants: input.catalogVariants,
     views: placementViews,
   });
@@ -307,7 +320,13 @@ export async function createOrUpdatePrintifyProduct(input: {
   tags?: string[];
   salesChannelCollections?: string[];
   imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
-}): Promise<{ productId: string; images: ParsedPrintifyMockupImage[] }> {
+  /** The image Printify must treat as the product's default design. */
+  defaultImageId?: string | null;
+}): Promise<{
+  productId: string;
+  images: ParsedPrintifyMockupImage[];
+  imageGroups?: Array<{ imageId: string; variantIds: number[] }>;
+}> {
   assertPrintifyVariantLimit(
     input.variants
       ? input.variants.filter((variant) => variant.is_enabled).map((variant) => variant.id)
@@ -321,6 +340,7 @@ export async function createOrUpdatePrintifyProduct(input: {
   const { variants: catalogPlacementVariants } = await input.client.getBlueprintVariants(
     input.blueprintId,
     input.printProviderId,
+    { includeOutOfStock: true },
   );
 
   const catalogVariantIds = new Set(catalogPlacementVariants.map((variant) => variant.id));
@@ -355,6 +375,7 @@ export async function createOrUpdatePrintifyProduct(input: {
     variants: fullVariants,
     imageGroups,
     catalogVariants: catalogPlacementVariants,
+    defaultImageId: input.defaultImageId,
   };
 
   const payload = buildPrintifyProductPayload(payloadInput) as Record<string, any>;
@@ -473,10 +494,212 @@ export async function createOrUpdatePrintifyProduct(input: {
     product = await input.client.createProduct(input.shopId, payload);
   }
 
+  if (input.defaultImageId && imageGroups && imageGroups.length > 1) {
+    product = await repairPrintifyProductVariantAssignments({
+      client: input.client,
+      shopId: input.shopId,
+      productId: product.id,
+      basePayload: payload,
+      expectedImageGroups: imageGroups,
+      defaultImageId: input.defaultImageId,
+    });
+  }
+
   return {
     productId: product.id,
     images: parsePrintifyMockupImages(product.id, product.images ?? []),
+    imageGroups,
   };
+}
+
+export async function getAndVerifyPrintifyProductImageGroups(input: {
+  client: PrintifyClient;
+  shopId: number;
+  productId: string;
+  expectedImageGroups: Array<{ imageId: string; variantIds: number[] }>;
+}): Promise<PrintifyProductResponse> {
+  const product = await input.client.getProduct(input.shopId, input.productId);
+  assertPrintifyProductImageGroups(product, input.expectedImageGroups);
+  return product;
+}
+
+export function assertPrintifyProductImageGroups(
+  product: PrintifyProductResponse,
+  expectedImageGroups: Array<{ imageId: string; variantIds: number[] }>,
+): void {
+  const expectedImageByVariantId = buildExpectedPrintifyImageByVariantId(
+    product.id,
+    expectedImageGroups,
+  );
+  const actualImageIdsByVariantId = collectActualPrintifyImageIdsByVariantId(
+    product,
+    expectedImageByVariantId,
+  );
+
+  for (const [variantId, expectedImageId] of expectedImageByVariantId) {
+    const actualImageIds = getSortedImageIds(actualImageIdsByVariantId.get(variantId));
+    if (!actualImageIdsByVariantId.has(variantId)) {
+      throw new PrintifyPlaceholderValidationError(
+        `Cannot verify Printify product ${product.id}: variant ${variantId} is missing from print_areas.`,
+      );
+    }
+    if (actualImageIds.length !== 1 || actualImageIds[0] !== expectedImageId) {
+      throw new PrintifyPlaceholderValidationError(
+        `Cannot verify Printify product ${product.id}: variant ${variantId} expected image ${expectedImageId} but Printify returned ${actualImageIds.join(", ") || "none"}.`,
+      );
+    }
+  }
+}
+
+function buildExpectedPrintifyImageByVariantId(
+  productId: string,
+  expectedImageGroups: Array<{ imageId: string; variantIds: number[] }>,
+): Map<number, string> {
+  const expectedImageByVariantId = new Map<number, string>();
+  for (const group of expectedImageGroups) {
+    for (const variantId of group.variantIds) {
+      if (expectedImageByVariantId.has(variantId)) {
+        throw new PrintifyPlaceholderValidationError(
+          `Cannot verify Printify product ${productId}: variant ${variantId} is expected in more than one image group.`,
+        );
+      }
+      expectedImageByVariantId.set(variantId, group.imageId);
+    }
+  }
+  return expectedImageByVariantId;
+}
+
+function collectActualPrintifyImageIdsByVariantId(
+  product: PrintifyProductResponse,
+  expectedImageByVariantId: Map<number, string>,
+): Map<number, Set<string>> {
+  const actualImageIdsByVariantId = new Map<number, Set<string>>();
+  for (const printArea of product.print_areas ?? []) {
+    const imageIds = new Set(
+      (printArea.placeholders ?? [])
+        .flatMap((placeholder) => placeholder.images ?? [])
+        .map((image) => image.id)
+        .filter(Boolean),
+    );
+    for (const variantId of printArea.variant_ids ?? []) {
+      if (!expectedImageByVariantId.has(variantId)) continue;
+      const accumulatedImageIds = actualImageIdsByVariantId.get(variantId) ?? new Set<string>();
+      for (const imageId of imageIds) accumulatedImageIds.add(imageId);
+      actualImageIdsByVariantId.set(variantId, accumulatedImageIds);
+    }
+  }
+  return actualImageIdsByVariantId;
+}
+
+function getSortedImageIds(imageIds: Set<string> | undefined): string[] {
+  return Array.from(imageIds ?? []).sort();
+}
+
+/**
+ * Printify may append legacy variants that are no longer in the live catalog
+ * to the final print area after product creation. If that final area is a
+ * color-specific design, the Editor can stop recognizing that color as
+ * specific. Move only those provider-added variants to the default area while
+ * preserving every live catalog variant's existing image assignment.
+ */
+export async function repairPrintifyProductVariantAssignments(input: {
+  client: PrintifyClient;
+  shopId: number;
+  productId: string;
+  basePayload: Record<string, unknown>;
+  expectedImageGroups: Array<{ imageId: string; variantIds: number[] }>;
+  defaultImageId: string;
+}): Promise<PrintifyProductResponse> {
+  const product = await input.client.getProduct(input.shopId, input.productId);
+  const expectedVariantIds = new Set(
+    input.expectedImageGroups.flatMap((group) => group.variantIds),
+  );
+  const legacyVariantIds = new Set(
+    (product.variants ?? [])
+      .map((variant) => variant.id)
+      .filter((variantId) => !expectedVariantIds.has(variantId)),
+  );
+  if (legacyVariantIds.size === 0 || !product.print_areas?.length) return product;
+
+  const defaultAreaIndex = product.print_areas.findIndex((printArea) =>
+    (printArea.placeholders ?? []).some((placeholder) =>
+      (placeholder.images ?? []).some((image) => image.id === input.defaultImageId),
+    ),
+  );
+  if (defaultAreaIndex < 0) return product;
+
+  let changed = false;
+  const repairedPrintAreas = product.print_areas.map((printArea, areaIndex) => {
+    const variantIds = printArea.variant_ids ?? [];
+    if (areaIndex === defaultAreaIndex) return { ...printArea, variant_ids: variantIds };
+
+    const filteredVariantIds = variantIds.filter((variantId) => {
+      const keep = !legacyVariantIds.has(variantId);
+      if (!keep) changed = true;
+      return keep;
+    });
+    return { ...printArea, variant_ids: filteredVariantIds };
+  });
+
+  const defaultVariantIds = repairedPrintAreas[defaultAreaIndex]?.variant_ids ?? [];
+  for (const variantId of legacyVariantIds) {
+    if (!defaultVariantIds.includes(variantId)) {
+      defaultVariantIds.push(variantId);
+      changed = true;
+    }
+  }
+  if (!changed) return product;
+
+  const repairPayload = {
+    ...input.basePayload,
+    variants: buildPrintifyVariantUpdatePayload(product),
+    print_areas: buildPrintifyPrintAreaUpdatePayload(repairedPrintAreas),
+  };
+  const repairedProduct = await input.client.updateProduct(
+    input.shopId,
+    input.productId,
+    repairPayload,
+  );
+  console.log("[Printify] Repaired legacy variant assignments:", {
+    productId: input.productId,
+    movedVariantCount: legacyVariantIds.size,
+    defaultImageId: input.defaultImageId,
+  });
+  return repairedProduct;
+}
+
+function buildPrintifyVariantUpdatePayload(
+  product: PrintifyProductResponse,
+): Array<Record<string, unknown>> {
+  return (product.variants ?? []).map((variant) => ({
+    id: variant.id,
+    price: variant.price ?? 2000,
+    is_enabled: variant.is_enabled ?? false,
+    ...(variant.is_default ? { is_default: true } : {}),
+    ...(variant.sku ? { sku: variant.sku } : {}),
+  }));
+}
+
+function buildPrintifyPrintAreaUpdatePayload(
+  printAreas: NonNullable<PrintifyProductResponse["print_areas"]>,
+): Array<Record<string, unknown>> {
+  return printAreas
+    .map((printArea) => ({
+      variant_ids: printArea.variant_ids ?? [],
+      placeholders: (printArea.placeholders ?? [])
+        .filter((placeholder) => (placeholder.images ?? []).length > 0)
+        .map((placeholder) => ({
+          position: placeholder.position,
+          images: (placeholder.images ?? []).map((image) => ({
+            id: image.id,
+            ...(typeof image.x === "number" ? { x: image.x } : {}),
+            ...(typeof image.y === "number" ? { y: image.y } : {}),
+            ...(typeof image.scale === "number" ? { scale: image.scale } : {}),
+            ...(typeof image.angle === "number" ? { angle: image.angle } : {}),
+          })),
+        })),
+    }))
+    .filter((printArea) => printArea.variant_ids.length > 0 && printArea.placeholders.length > 0);
 }
 
 function reconcileImageGroupsWithLiveCatalog(
