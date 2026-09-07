@@ -1,4 +1,8 @@
 import { type Job, Worker } from "bullmq";
+import {
+  processMailboxComposeConfirmationJob,
+  processMailboxComposeJob,
+} from "@/lib/mailboxes/compose-job";
 import { processGmailThreadActionJob } from "@/lib/mailboxes/gmail-thread-action";
 import { repairGmailThread } from "@/lib/mailboxes/gmail-thread-repair";
 import { processGmailLabelOperation } from "@/lib/mailboxes/labels";
@@ -12,6 +16,10 @@ import {
   type GmailThreadRepairJobPayload,
   isMailboxJobDeferrableError,
   type MailboxBackfillJobPayload,
+  type MailboxComposeConfirmationJobPayload,
+  type MailboxComposeJobPayload,
+  type MailboxOutboundConfirmationJobPayload,
+  type MailboxOutboundJobPayload,
   type MailboxReplyConfirmationJobPayload,
   type MailboxReplyJobPayload,
   type MailboxResponseMetricsJobPayload,
@@ -45,8 +53,8 @@ const globalForMailboxWorkers = globalThis as unknown as {
   mailboxResponseMetricsWorker?: Worker<MailboxResponseMetricsJobPayload>;
   gmailLabelOperationsWorker?: Worker<GmailLabelOperationJobPayload>;
   gmailThreadActionWorker?: Worker<GmailThreadActionJobPayload>;
-  mailboxReplyWorker?: Worker<MailboxReplyJobPayload>;
-  mailboxReplyConfirmationWorker?: Worker<MailboxReplyConfirmationJobPayload>;
+  mailboxReplyWorker?: Worker<MailboxOutboundJobPayload>;
+  mailboxReplyConfirmationWorker?: Worker<MailboxOutboundConfirmationJobPayload>;
 };
 
 async function withMailboxJobDeferral<TData, TResult>(
@@ -245,10 +253,16 @@ export function startGmailThreadActionWorker() {
 
 export function startMailboxReplyWorker() {
   if (!globalForMailboxWorkers.mailboxReplyWorker) {
-    globalForMailboxWorkers.mailboxReplyWorker = new Worker<MailboxReplyJobPayload>(
+    globalForMailboxWorkers.mailboxReplyWorker = new Worker<MailboxOutboundJobPayload>(
       MAILBOX_REPLY_QUEUE_NAME,
-      (job: Job<MailboxReplyJobPayload>) =>
-        processMailboxReplyJob(job.data, (progress) => job.updateProgress(progress)),
+      (job: Job<MailboxOutboundJobPayload>) =>
+        job.name === "send-mailbox-message"
+          ? processMailboxComposeJob(job.data as MailboxComposeJobPayload, (progress) =>
+              job.updateProgress(progress),
+            )
+          : processMailboxReplyJob(job.data as MailboxReplyJobPayload, (progress) =>
+              job.updateProgress(progress),
+            ),
       {
         connection: redisConnection,
         concurrency: MAILBOX_REPLY_WORKER_CONCURRENCY,
@@ -263,13 +277,19 @@ export function startMailboxReplyWorker() {
 export function startMailboxReplyConfirmationWorker() {
   if (!globalForMailboxWorkers.mailboxReplyConfirmationWorker) {
     globalForMailboxWorkers.mailboxReplyConfirmationWorker =
-      new Worker<MailboxReplyConfirmationJobPayload>(
+      new Worker<MailboxOutboundConfirmationJobPayload>(
         MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME,
-        (job: Job<MailboxReplyConfirmationJobPayload>, token) =>
+        (job: Job<MailboxOutboundConfirmationJobPayload>, token) =>
           withMailboxJobDeferral(job, token, () =>
-            processMailboxReplyConfirmationJob(job.data, (progress) =>
-              job.updateProgress(progress),
-            ),
+            job.name === "confirm-mailbox-message"
+              ? processMailboxComposeConfirmationJob(
+                  job.data as MailboxComposeConfirmationJobPayload,
+                  (progress) => job.updateProgress(progress),
+                )
+              : processMailboxReplyConfirmationJob(
+                  job.data as MailboxReplyConfirmationJobPayload,
+                  (progress) => job.updateProgress(progress),
+                ),
           ),
         {
           connection: redisConnection,

@@ -1,56 +1,60 @@
 import { randomUUID } from "node:crypto";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
-import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
-import { getDecryptedAppPassword } from "@/lib/mailboxes/credentials";
-import { normalizeMailboxConversationListRow } from "@/lib/mailboxes/conversation-list-snapshot";
-import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";
-import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply-state";
-import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
 import {
+  COMPOSE_MAX_ATTACHMENTS,
+  composeAttachmentError,
+} from "@/lib/mailboxes/compose-message";
+import { conversationListOrderBy } from "@/lib/mailboxes/conversation-list-order";
+import { normalizeMailboxConversationListRow } from "@/lib/mailboxes/conversation-list-snapshot";
+import { deriveConversationReplyState } from "@/lib/mailboxes/conversation-reply-state";
+import { getDecryptedAppPassword } from "@/lib/mailboxes/credentials";
+import { isAutomatedInboundMessage } from "@/lib/mailboxes/customer-identity";
+import { htmlToReadableText, isHtmlEmail } from "@/lib/mailboxes/email-body-renderer";
+import { loadInboundAttachmentForMailbox } from "@/lib/mailboxes/gmail-inbound-attachment-download";
+import { persistInboundGmailAttachments } from "@/lib/mailboxes/gmail-inbound-attachments";
+import {
+  type GmailThreadAttachment,
   groupComposerAttachmentsByMessageId,
   groupInboundAttachmentsByMessageId,
   mergeThreadAttachmentsByMessageId,
-  type GmailThreadAttachment,
 } from "@/lib/mailboxes/gmail-thread-attachments";
-import { loadInboundAttachmentForMailbox } from "@/lib/mailboxes/gmail-inbound-attachment-download";
-import { persistInboundGmailAttachments } from "@/lib/mailboxes/gmail-inbound-attachments";
 import { inspectGmailThreadCache } from "@/lib/mailboxes/gmail-thread-cache";
 import {
   fetchGmailThreadMessages,
-  persistFetchedGmailThreadBodies,
   type GmailThreadFetchResult,
+  persistFetchedGmailThreadBodies,
 } from "@/lib/mailboxes/gmail-thread-fetch";
-import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
-import { isAutomatedInboundMessage } from "@/lib/mailboxes/customer-identity";
 import { parseEmailIdentity } from "@/lib/mailboxes/identity";
+import { createArchiveOperation, createLabelOperation, normalizeGmailLabelName } from "@/lib/mailboxes/labels";
 import {
   enqueueGmailThreadAction,
   enqueueGmailThreadRepair,
+  enqueueMailboxCompose,
   enqueueMailboxReply,
+  type MailboxComposeConfirmationJobPayload,
+  type MailboxComposeJobPayload,
   type MailboxReplyConfirmationJobPayload,
   type MailboxReplyJobPayload,
   type MailboxReplyJobResult,
 } from "@/lib/mailboxes/queue";
+import type { PreparedReplyContent } from "@/lib/mailboxes/reply-content";
+import { prepareReplyContent } from "@/lib/mailboxes/reply-content";
 import {
   deriveMailboxReplyStatus,
   type MailboxReplyConfirmationStatus,
   type MailboxReplyDeliveryStatus,
   type MailboxReplyQueueState,
 } from "@/lib/mailboxes/reply-status";
-import {
-  getMailboxReplyConfirmationQueue,
-  getMailboxReplyQueue,
-} from "@/lib/queue/queue";
-import { prepareReplyContent } from "@/lib/mailboxes/reply-content";
-import type { PreparedReplyContent } from "@/lib/mailboxes/reply-content";
 import { buildMonthlyResponseSummary, buildResponseSummary, mailboxResponseMetrics } from "@/lib/mailboxes/response-metrics";
 import { MAILBOX_RESPONSE_TIME_ZONE } from "@/lib/mailboxes/response-time-policy";
 import type { GmailMessageMetadata } from "@/lib/mailboxes/types";
 import {
+  composeMessageSchema,
   createLabelSchema,
   internalNoteSchema,
   renameLabelSchema,
@@ -59,13 +63,17 @@ import {
   statusSchema,
 } from "@/lib/mailboxes/validation";
 import {
+  getMailboxReplyConfirmationQueue,
+  getMailboxReplyQueue,
+} from "@/lib/queue/queue";
+import {
   getTicket,
   getTicketAttachmentDetails,
   getTicketTransactions,
   updateTicketStatus,
 } from "@/lib/rt/client";
-import { provisionMailbox } from "@/lib/rt/provisioning";
 import { normalizeRtTicket } from "@/lib/rt/normalizers";
+import { provisionMailbox } from "@/lib/rt/provisioning";
 import { enrichThreadsForDisplay } from "@/lib/rt/thread-display";
 import type { AppStatus } from "@/lib/rt/types";
 import { getStorage } from "@/lib/storage/local-disk";
@@ -375,7 +383,8 @@ async function resolveGmailConversation(
 
 async function requireStoreAccess(tenantId: string, storeId: string) {
   return prisma.store.findFirst({
-    where: { id: storeId, tenantId, status: "ACTIVE", deletedAt: null },
+    // Shopify/Printify health must not block an independently active mailbox.
+    where: { id: storeId, tenantId, deletedAt: null },
     select: { id: true },
   });
 }
@@ -512,6 +521,23 @@ function composerAttachmentStoragePath(input: {
   ].join("/");
 }
 
+function composeMessageAttachmentStoragePath(input: {
+  tenantId: string;
+  mailboxId: string;
+  idempotencyKey: string;
+  attachmentId: string;
+  filename: string;
+}) {
+  return [
+    "mailboxes",
+    input.tenantId,
+    input.mailboxId,
+    "compose-pending",
+    input.idempotencyKey,
+    `${input.attachmentId}-${safeAttachmentFilename(input.filename)}`,
+  ].join("/");
+}
+
 function mailboxConversationWhere(input: {
   mailboxId: string;
   status?: AppStatus;
@@ -639,6 +665,19 @@ async function handler(
       session.tenantId,
       replyJobStatusMatch[1],
       replyJobStatusMatch[2],
+    );
+  }
+
+  if (method === "POST" && proxyPath === "/messages") {
+    return handleComposeMessage(request, session.tenantId, session.id);
+  }
+
+  const composeJobStatusMatch = proxyPath.match(/^\/messages\/([^/]+)$/);
+  if (method === "GET" && composeJobStatusMatch) {
+    return handleComposeJobStatus(
+      request,
+      session.tenantId,
+      composeJobStatusMatch[1],
     );
   }
 
@@ -1623,6 +1662,243 @@ async function handleUploadComposerAttachment(
       url: getStorage().getPublicUrl(saved.storagePath),
     },
   }, 201);
+}
+
+function parseComposeMessageForm(form: FormData) {
+  const stringValues = (name: string) =>
+    form.getAll(name).filter((value): value is string => typeof value === "string");
+  const stringValue = (name: string) => {
+    const value = form.get(name);
+    return typeof value === "string" ? value : "";
+  };
+  return composeMessageSchema.safeParse({
+    to: stringValues("to"),
+    cc: stringValues("cc"),
+    bcc: stringValues("bcc"),
+    subject: stringValue("subject"),
+    text: stringValue("text"),
+    ...(stringValue("html") ? { html: stringValue("html") } : {}),
+  });
+}
+
+async function handleComposeMessage(
+  request: NextRequest,
+  tenantId: string,
+  actorUserId: string,
+) {
+  const storeId = extractStoreId(request.nextUrl.searchParams);
+  if (storeId instanceof NextResponse) return storeId;
+  const mailboxId = extractMailboxId(request.nextUrl.searchParams);
+  if (mailboxId instanceof NextResponse) return mailboxId;
+  const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
+  if (!mailbox?.rtQueueId) {
+    return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  }
+
+  const form = await request.formData().catch(() => null);
+  if (!form) return errorJson("Invalid message form", 400);
+  const parsed = parseComposeMessageForm(form);
+  if (!parsed.success) {
+    return json({ error: "Validation failed", details: parsed.error.flatten() }, 400);
+  }
+
+  let preparedMessage: PreparedReplyContent;
+  try {
+    preparedMessage = prepareReplyContent({ text: parsed.data.text, html: parsed.data.html });
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "";
+    if (code === "reply_content_empty" || code === "reply_content_too_large") {
+      return json({
+        error: "Validation failed",
+        details: { fieldErrors: { html: [code] } },
+      }, 400);
+    }
+    throw error;
+  }
+
+  const files = form
+    .getAll("attachments")
+    .filter((value): value is File => value instanceof File);
+  if (files.length > COMPOSE_MAX_ATTACHMENTS) {
+    return errorJson(`Attach up to ${COMPOSE_MAX_ATTACHMENTS} files`, 422);
+  }
+  const fileError = composeAttachmentError(files);
+  if (fileError) return errorJson(fileError, 422);
+
+  const requestedIdempotencyKey = request.headers.get("Idempotency-Key")?.trim();
+  const idempotencyKey = requestedIdempotencyKey
+    && /^[A-Za-z0-9_-]{1,128}$/.test(requestedIdempotencyKey)
+    ? requestedIdempotencyKey
+    : randomUUID();
+  const composeJobId = `compose-${mailbox.id}-${idempotencyKey}`;
+  const existingJob = await getMailboxReplyQueue().getJob(composeJobId);
+  if (existingJob) {
+    const existingPayload = existingJob.data as MailboxComposeJobPayload;
+    if (
+      existingJob.name !== "send-mailbox-message"
+      || existingPayload.tenantId !== tenantId
+      || existingPayload.mailboxId !== mailbox.id
+      || existingPayload.storeId !== storeId
+    ) {
+      return errorJson("Unable to queue message", 409);
+    }
+    return json({ ok: true, queued: true, status: "QUEUED", jobId: existingJob.id }, 202);
+  }
+  const storedAttachments: MailboxComposeJobPayload["attachments"] = [];
+  const storage = getStorage();
+  try {
+    for (const file of files) {
+      const filename = safeAttachmentFilename(file.name || "attachment");
+      const storagePath = composeMessageAttachmentStoragePath({
+        tenantId,
+        mailboxId: mailbox.id,
+        idempotencyKey,
+        attachmentId: randomUUID(),
+        filename,
+      });
+      await storage.putBuffer(
+        storagePath,
+        Buffer.from(await file.arrayBuffer()),
+        file.type || "application/octet-stream",
+      );
+      storedAttachments.push({
+        filename,
+        contentType: file.type || "application/octet-stream",
+        byteSize: file.size,
+        storagePath,
+      });
+    }
+
+    const payload: MailboxComposeJobPayload = {
+      tenantId,
+      actorUserId,
+      storeId,
+      mailboxId: mailbox.id,
+      idempotencyKey,
+      to: parsed.data.to,
+      cc: parsed.data.cc,
+      bcc: parsed.data.bcc,
+      subject: parsed.data.subject,
+      text: preparedMessage.text,
+      ...(preparedMessage.html ? { html: preparedMessage.html } : {}),
+      attachments: storedAttachments,
+    };
+    const job = await enqueueMailboxCompose(payload);
+    if (!job.id) throw new Error("compose_job_missing_id");
+    return json({ ok: true, queued: true, status: "QUEUED", jobId: job.id }, 202);
+  } catch (error) {
+    await Promise.allSettled(
+      storedAttachments.map((attachment) => storage.delete(attachment.storagePath)),
+    );
+    console.error("[MailboxProxy] compose enqueue failed", {
+      mailboxId: mailbox.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return errorJson("Unable to queue message", 503);
+  }
+}
+
+async function handleComposeJobStatus(
+  request: NextRequest,
+  tenantId: string,
+  jobId: string,
+) {
+  const storeId = extractStoreId(request.nextUrl.searchParams);
+  if (storeId instanceof NextResponse) return storeId;
+  const mailboxId = extractMailboxId(request.nextUrl.searchParams);
+  if (mailboxId instanceof NextResponse) return mailboxId;
+  const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
+  if (!mailbox?.rtQueueId) {
+    return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  }
+
+  const job = await getMailboxReplyQueue().getJob(jobId);
+  if (!job || job.name !== "send-mailbox-message") {
+    return errorJson("Message job not found", 404);
+  }
+  const payload = job.data as MailboxComposeJobPayload;
+  if (
+    payload.tenantId !== tenantId
+    || payload.mailboxId !== mailbox.id
+    || payload.storeId !== storeId
+  ) {
+    return errorJson("Message job not found", 404);
+  }
+
+  const result = job.returnvalue as MailboxReplyJobResult | undefined;
+  const state = await job.getState();
+  let confirmationResult: MailboxReplyJobResult | undefined;
+  let confirmationProgress: unknown;
+  let confirmationStatus: MailboxReplyConfirmationStatus | undefined;
+  let errorMessage: string | undefined;
+  let status: MailboxReplyDeliveryStatus;
+  if (result?.status === "ACCEPTED") {
+    const confirmationJobId = result.confirmationJobId ?? `compose-confirm-${jobId}`;
+    const confirmationJob = await getMailboxReplyConfirmationQueue().getJob(confirmationJobId);
+    if (!confirmationJob) {
+      const mapped = deriveMailboxReplyStatus({
+        sendJobState: state as MailboxReplyQueueState,
+        sendResult: { status: result.status },
+      });
+      status = mapped.status;
+      confirmationStatus = mapped.confirmationStatus;
+      errorMessage = mapped.confirmationErrorMessage;
+    } else {
+      const confirmationPayload = confirmationJob.data as MailboxComposeConfirmationJobPayload;
+      if (
+        confirmationJob.name !== "confirm-mailbox-message"
+        || confirmationPayload.tenantId !== tenantId
+        || confirmationPayload.mailboxId !== mailbox.id
+        || confirmationPayload.storeId !== storeId
+      ) {
+        return errorJson("Message job not found", 404);
+      }
+      confirmationResult = confirmationJob.returnvalue as MailboxReplyJobResult | undefined;
+      confirmationProgress = confirmationJob.progress;
+      const confirmationState = await confirmationJob.getState();
+      const mapped = deriveMailboxReplyStatus({
+        sendJobState: state as MailboxReplyQueueState,
+        sendResult: { status: result.status },
+        confirmationJob: {
+          state: confirmationState as MailboxReplyQueueState,
+          result: confirmationResult
+            ? { status: confirmationResult.status === "SENT" ? "SENT" : "UNKNOWN" }
+            : undefined,
+        },
+      });
+      status = mapped.status;
+      confirmationStatus = mapped.confirmationStatus;
+      errorMessage = mapped.confirmationErrorMessage
+        ?? (confirmationState === "failed" ? confirmationJob.failedReason : undefined);
+    }
+  } else {
+    const mapped = deriveMailboxReplyStatus({
+      sendJobState: state as MailboxReplyQueueState,
+      sendResult: result ? { status: result.status, errorMessage: result.errorMessage } : undefined,
+    });
+    status = mapped.status;
+    confirmationStatus = mapped.confirmationStatus;
+    errorMessage = result?.errorMessage
+      ?? (state === "failed" ? job.failedReason : undefined)
+      ?? mapped.confirmationErrorMessage;
+  }
+  return json({
+    ok: true,
+    jobId,
+    status,
+    ...(confirmationStatus ? { confirmationStatus } : {}),
+    progress: confirmationProgress ?? job.progress,
+    ...((confirmationResult?.gmailMessageId ?? result?.gmailMessageId)
+      ? { gmailMessageId: confirmationResult?.gmailMessageId ?? result?.gmailMessageId }
+      : {}),
+    ...((confirmationResult?.rfcMessageId ?? result?.rfcMessageId)
+      ? { rfcMessageId: confirmationResult?.rfcMessageId ?? result?.rfcMessageId }
+      : {}),
+    ...((confirmationResult?.errorCode ?? result?.errorCode)
+      ? { errorCode: confirmationResult?.errorCode ?? result?.errorCode }
+      : {}),
+    ...(errorMessage ? { errorMessage } : {}),
+  });
 }
 
 async function handleReply(

@@ -85,6 +85,8 @@ interface ReplyRichTextEditorProps {
   value: ReplyComposerValue;
   onChange: (value: ReplyComposerValue) => void;
   disabled?: boolean;
+  placeholder?: string;
+  ariaLabel?: string;
 }
 
 interface ToolbarButtonProps {
@@ -119,6 +121,8 @@ export function ReplyRichTextEditor({
   value,
   onChange,
   disabled = false,
+  placeholder = "Write your reply...",
+  ariaLabel = "Reply body",
 }: ReplyRichTextEditorProps) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -137,7 +141,7 @@ export function ReplyRichTextEditor({
         link: false,
         underline: false,
       }),
-      Placeholder.configure({ placeholder: "Write your reply..." }),
+      Placeholder.configure({ placeholder }),
       TextStyle,
       FontFamily.configure({ types: ["textStyle"] }),
       FontSize.configure({ types: ["textStyle"] }),
@@ -158,7 +162,7 @@ export function ReplyRichTextEditor({
       }),
       ReplyIndent,
     ],
-    [],
+    [placeholder],
   );
 
   const editor = useEditor({
@@ -168,7 +172,7 @@ export function ReplyRichTextEditor({
     editable: !disabled,
     editorProps: {
       attributes: {
-        "aria-label": "Reply body",
+        "aria-label": ariaLabel,
         role: "textbox",
       },
     },

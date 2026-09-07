@@ -74,6 +74,38 @@ export interface MailboxReplyJobPayload {
   attachmentIds: string[];
 }
 
+export interface MailboxComposeAttachmentPayload {
+  filename: string;
+  contentType: string;
+  byteSize: number;
+  storagePath: string;
+}
+
+export interface MailboxComposeJobPayload {
+  tenantId: string;
+  actorUserId: string;
+  storeId: string;
+  mailboxId: string;
+  idempotencyKey: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  text: string;
+  html?: string;
+  attachments: MailboxComposeAttachmentPayload[];
+}
+
+export interface MailboxComposeConfirmationJobPayload {
+  sendJobId: string;
+  tenantId: string;
+  actorUserId: string;
+  storeId: string;
+  mailboxId: string;
+  rfcMessageId: string;
+  reconciliationAttempts?: number;
+}
+
 export interface MailboxReplyConfirmationJobPayload {
   sendJobId: string;
   tenantId: string;
@@ -90,7 +122,13 @@ export interface MailboxReplyConfirmationJobPayload {
   reconciliationAttempts?: number;
 }
 
-export type MailboxReplyQueuePayload = MailboxReplyJobPayload | MailboxReplyConfirmationJobPayload;
+export type MailboxOutboundJobPayload = MailboxReplyJobPayload | MailboxComposeJobPayload;
+export type MailboxOutboundConfirmationJobPayload =
+  | MailboxReplyConfirmationJobPayload
+  | MailboxComposeConfirmationJobPayload;
+export type MailboxReplyQueuePayload =
+  | MailboxOutboundJobPayload
+  | MailboxOutboundConfirmationJobPayload;
 
 export interface MailboxReplyJobResult {
   status: "ACCEPTED" | "SENT" | "UNKNOWN";
@@ -181,6 +219,18 @@ export async function enqueueMailboxReply(
   });
 }
 
+export async function enqueueMailboxCompose(
+  input: MailboxComposeJobPayload,
+  queue: Queue<MailboxComposeJobPayload> = getMailboxReplyQueue(),
+) {
+  return queue.add("send-mailbox-message", input, {
+    jobId: `compose-${input.mailboxId}-${input.idempotencyKey}`,
+    attempts: 1,
+    removeOnComplete: 100,
+    removeOnFail: 100,
+  });
+}
+
 export function gmailThreadActionDeduplicationId(
   input: Pick<GmailThreadActionJobPayload, "mailboxId" | "gmailThreadId">,
 ) {
@@ -219,6 +269,19 @@ export async function enqueueMailboxReplyConfirmation(
   });
 }
 
+export async function enqueueMailboxComposeConfirmation(
+  input: MailboxComposeConfirmationJobPayload,
+  queue: Queue<MailboxComposeConfirmationJobPayload> = getMailboxReplyConfirmationQueue(),
+) {
+  return queue.add("confirm-mailbox-message", input, {
+    jobId: `compose-confirm-${input.sendJobId}`,
+    attempts: 8,
+    backoff: { type: "exponential", delay: 5_000 },
+    removeOnComplete: 100,
+    removeOnFail: 100,
+  });
+}
+
 function isReconciliationCandidate(failedReason: string | undefined): boolean {
   const reason = failedReason?.toLowerCase() ?? "";
   return [
@@ -231,6 +294,8 @@ function isReconciliationCandidate(failedReason: string | undefined): boolean {
     "gmail_reply_not_found",
     "gmail_reply_not_in_sent",
     "gmail_reply_thread_mismatch",
+    "gmail_message_not_found",
+    "gmail_message_not_in_sent",
     "econnreset",
     "econnection",
     "esocket",
@@ -240,7 +305,7 @@ function isReconciliationCandidate(failedReason: string | undefined): boolean {
 }
 
 export async function reconcileFailedMailboxReplyConfirmations(
-  queue: Queue<MailboxReplyConfirmationJobPayload> = getMailboxReplyConfirmationQueue(),
+  queue: Queue<MailboxOutboundConfirmationJobPayload> = getMailboxReplyConfirmationQueue(),
 ) {
   const limit = Math.max(0, Math.floor(MAILBOX_REPLY_CONFIRMATION_RECONCILIATION_LIMIT));
   if (limit === 0) return { scanned: 0, requeued: 0 };
@@ -250,8 +315,12 @@ export async function reconcileFailedMailboxReplyConfirmations(
     if (!isReconciliationCandidate(job.failedReason)) continue;
     const reconciliationAttempts = Number(job.data.reconciliationAttempts ?? 0);
     if (!Number.isSafeInteger(reconciliationAttempts) || reconciliationAttempts >= 1) continue;
-    await job.updateData({ ...job.data, reconciliationAttempts: reconciliationAttempts + 1 });
-    await job.retry("failed", { resetAttemptsMade: true });
+    const retryableJob = job as Job<MailboxOutboundConfirmationJobPayload>;
+    await retryableJob.updateData({
+      ...retryableJob.data,
+      reconciliationAttempts: reconciliationAttempts + 1,
+    });
+    await retryableJob.retry("failed", { resetAttemptsMade: true });
     requeued += 1;
   }
   return { scanned: jobs.length, requeued };

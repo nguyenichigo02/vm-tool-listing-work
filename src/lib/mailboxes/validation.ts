@@ -41,6 +41,15 @@ export const replySchema = z.object({
   html: z.string().max(RICH_REPLY_HTML_MAX_LENGTH).optional(),
   attachmentIds: z.array(id).max(10).optional(),
 }).strict();
+const emailRecipient = z.string().trim().email().max(320);
+export const composeMessageSchema = z.object({
+  to: z.array(emailRecipient).min(1).max(20),
+  cc: z.array(emailRecipient).max(20).default([]),
+  bcc: z.array(emailRecipient).max(20).default([]),
+  subject: z.string().trim().max(998).default(""),
+  text: z.string().trim().min(1).max(50_000),
+  html: z.string().max(RICH_REPLY_HTML_MAX_LENGTH).optional(),
+}).strict();
 export const internalNoteSchema = z.object({
   text: z.string().trim().min(1).max(50_000),
 }).strict();

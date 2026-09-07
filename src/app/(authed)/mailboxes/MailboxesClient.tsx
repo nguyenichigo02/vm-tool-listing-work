@@ -11,9 +11,10 @@ import {
   Mail,
   MoreHorizontal,
   Paperclip,
+  Pencil,
   Plus,
-  Reply,
   RefreshCw,
+  Reply,
   Search,
   Send,
   Settings,
@@ -25,6 +26,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { EmailBodyRenderer } from "@/components/mailboxes/EmailBodyRenderer";
+import { NewMessageComposer } from "@/components/mailboxes/NewMessageComposer";
 import { ReplyRichTextEditor } from "@/components/mailboxes/ReplyRichTextEditor";
 import {
   decodeHtmlEntities,
@@ -34,13 +36,13 @@ import {
 import { displayMailboxIdentity, parseEmailIdentity } from "@/lib/mailboxes/identity";
 import {
   mergeOptimisticReplies,
+  type OptimisticReplyConfirmationStatus,
+  type OptimisticReplyStatus,
+  type PendingReplySnapshot,
   parsePendingReplySnapshot,
   removePersistedOptimisticReplies,
   resolveReplyTrackingLoss,
   serializePendingReplySnapshot,
-  type OptimisticReplyConfirmationStatus,
-  type OptimisticReplyStatus,
-  type PendingReplySnapshot,
   updateOptimisticReplyStatus,
   updatePendingReplySnapshotStatus,
 } from "@/lib/mailboxes/optimistic-reply";
@@ -307,6 +309,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [metricsOpen, setMetricsOpen] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
   const [metricsFrom, setMetricsFrom] = useState(() => isoDate(new Date(Date.now() - 29 * DAY_MS)));
   const [metricsTo, setMetricsTo] = useState(() => isoDate(new Date()));
   const [metricsSummary, setMetricsSummary] = useState<ResponseSummaryRow | null>(null);
@@ -397,6 +400,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     setPageInfo(null);
     setComposerAttachments([]);
     setMetricsOpen(false);
+    setComposeOpen(false);
     setMetricsSummary(null);
     setCurrentPage(1);
     router.replace(storeId ? `/mailboxes?storeId=${storeId}` : "/mailboxes");
@@ -978,6 +982,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     setConversations([]);
     setPageInfo(null);
     setMetricsSummary(null);
+    setComposeOpen(false);
     setCurrentPage(1);
   };
 
@@ -1679,6 +1684,16 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         />
       ) : null}
 
+      {selectedStoreId && selectedMailbox ? (
+        <NewMessageComposer
+          key={selectedMailbox.id}
+          open={composeOpen}
+          storeId={selectedStoreId}
+          mailbox={selectedMailbox}
+          onClose={() => setComposeOpen(false)}
+        />
+      ) : null}
+
       {!selectedStoreId ? (
         <EmptyWorkspace
           title="Choose a store to open its mailbox"
@@ -1718,6 +1733,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
               newLabelName={newLabelName}
               labelSaving={labelSaving}
               collapsed={railCollapsed}
+              onCompose={() => setComposeOpen(true)}
               onToggleCollapsed={() => setRailCollapsed((value) => !value)}
               onLabel={(labelId) => {
                 setSelectedLabelId(labelId);
@@ -2057,10 +2073,22 @@ function ResponseMetricsModal({
         </div>
 
         <div style={metricsBreakdown}>
-          <MetricLine label="Total response cycles" value={summary?.totalCycles ?? summary?.totalConversations ?? 0} />
-          <MetricLine label="Completed response cycles" value={summary?.completedCycles ?? summary?.repliedConversations ?? 0} />
-          <MetricLine label="Pending conversations" value={summary?.pendingConversations ?? summary?.unrepliedConversations ?? 0} />
-          <MetricLine label="SLA-breached cycles" value={summary?.overdueCycles ?? summary?.overdueConversations ?? 0} />
+          <MetricLine
+            label="Total response cycles"
+            value={summary?.totalCycles ?? summary?.totalConversations ?? 0}
+          />
+          <MetricLine
+            label="Completed response cycles"
+            value={summary?.completedCycles ?? summary?.repliedConversations ?? 0}
+          />
+          <MetricLine
+            label="Pending conversations"
+            value={summary?.pendingConversations ?? summary?.unrepliedConversations ?? 0}
+          />
+          <MetricLine
+            label="SLA-breached cycles"
+            value={summary?.overdueCycles ?? summary?.overdueConversations ?? 0}
+          />
         </div>
       </section>
     </div>
@@ -2178,6 +2206,7 @@ function FilterRail({
   newLabelName,
   labelSaving,
   collapsed,
+  onCompose,
   onToggleCollapsed,
   onLabel,
   onOpenLabelComposer,
@@ -2195,6 +2224,7 @@ function FilterRail({
   newLabelName: string;
   labelSaving: boolean;
   collapsed: boolean;
+  onCompose: () => void;
   onToggleCollapsed: () => void;
   onLabel: (labelId: string | null) => void;
   onOpenLabelComposer: () => void;
@@ -2220,6 +2250,15 @@ function FilterRail({
           aria-label="Expand mailbox filters"
         >
           <ArrowLeft size={16} style={{ transform: "rotate(180deg)" }} />
+        </button>
+        <button
+          type="button"
+          style={{ ...railIconButton, ...railComposeIconButton }}
+          title="Compose"
+          aria-label="Compose new message"
+          onClick={onCompose}
+        >
+          <Pencil size={17} />
         </button>
         <button type="button" style={railIconButton} title={selectedMailbox.email}>
           <Mail size={16} />
@@ -2282,6 +2321,10 @@ function FilterRail({
           </button>
         }
       />
+      <button type="button" style={railComposeButton} onClick={onCompose}>
+        <Pencil size={17} />
+        Compose
+      </button>
       <button
         type="button"
         style={{
@@ -3247,7 +3290,8 @@ function ConversationDetail({
     .map((thread) => extractQuotedEmailIdentity(thread.body, thread.contentType))
     .find(
       (identity) =>
-        identity.email && identity.email.toLocaleLowerCase("en-US") !== mailboxEmail.toLocaleLowerCase("en-US"),
+        identity.email &&
+        identity.email.toLocaleLowerCase("en-US") !== mailboxEmail.toLocaleLowerCase("en-US"),
     );
   const conversationEmail = conversation.fromEmail?.trim() || "";
   const conversationEmailIsMailbox =
@@ -3260,9 +3304,7 @@ function ConversationDetail({
   const customerFallbackEmail =
     quotedCustomerIdentity?.email || (!conversationEmailIsMailbox ? conversationEmail : "");
   const shouldCollapseMiddleThreads = visibleThreads.length > 4;
-  const hiddenMiddleThreads = shouldCollapseMiddleThreads
-    ? visibleThreads.slice(1, -2)
-    : [];
+  const hiddenMiddleThreads = shouldCollapseMiddleThreads ? visibleThreads.slice(1, -2) : [];
   const displayedThreads =
     shouldCollapseMiddleThreads && !middleThreadsExpanded
       ? [visibleThreads[0], ...visibleThreads.slice(-2)]
@@ -3413,9 +3455,7 @@ function ConversationDetail({
           {hasLoadedBody ? (
             displayedThreads.map((thread, index) => (
               <div key={thread.id}>
-                {shouldCollapseMiddleThreads &&
-                !middleThreadsExpanded &&
-                index === 1 ? (
+                {shouldCollapseMiddleThreads && !middleThreadsExpanded && index === 1 ? (
                   <CollapsedThreadGroup
                     count={hiddenMiddleThreads.length}
                     onExpand={() => setMiddleThreadsExpanded(true)}
@@ -3676,13 +3716,7 @@ function ReplyComposerInline({
   );
 }
 
-function CollapsedThreadGroup({
-  count,
-  onExpand,
-}: {
-  count: number;
-  onExpand: () => void;
-}) {
+function CollapsedThreadGroup({ count, onExpand }: { count: number; onExpand: () => void }) {
   return (
     <button
       type="button"
@@ -3742,15 +3776,14 @@ function ThreadCard({
     return filename !== "message.html" && filename !== "message.htm";
   });
   const inlineImageAttachments = realAttachments.filter(isInlineImageAttachment);
-  const fileAttachments = realAttachments.filter((attachment) => !isInlineImageAttachment(attachment));
+  const fileAttachments = realAttachments.filter(
+    (attachment) => !isInlineImageAttachment(attachment),
+  );
   const summary = summarizeEmailBody(thread.body, thread.contentType);
 
   return (
     <div style={threadBubbleRow}>
-      <Avatar
-        label={senderDisplayName}
-        variant={isAdminReply ? "admin" : "customer"}
-      />
+      <Avatar label={senderDisplayName} variant={isAdminReply ? "admin" : "customer"} />
       <article
         style={{
           ...gmailThreadCard,
@@ -3873,43 +3906,47 @@ function ThreadCard({
         ) : null}
         {expanded && inlineImageAttachments.length > 0 ? (
           <div style={inlineAttachmentGrid}>
-            {inlineImageAttachments.map((attachment) => attachment.url ? (
-              <a
-                key={attachment.id}
-                href={attachment.url}
-                target="_blank"
-                rel="noreferrer"
-                style={inlineAttachmentCard}
-                aria-label={`Open ${attachment.filename}`}
-              >
-                <img
-                  src={attachment.url}
-                  alt={attachment.filename}
-                  loading="lazy"
-                  style={inlineAttachmentImage}
-                />
-                <span style={inlineAttachmentCaption}>{attachment.filename}</span>
-              </a>
-            ) : null)}
+            {inlineImageAttachments.map((attachment) =>
+              attachment.url ? (
+                <a
+                  key={attachment.id}
+                  href={attachment.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={inlineAttachmentCard}
+                  aria-label={`Open ${attachment.filename}`}
+                >
+                  <img
+                    src={attachment.url}
+                    alt={attachment.filename}
+                    loading="lazy"
+                    style={inlineAttachmentImage}
+                  />
+                  <span style={inlineAttachmentCaption}>{attachment.filename}</span>
+                </a>
+              ) : null,
+            )}
           </div>
         ) : null}
         {expanded && fileAttachments.length > 0 ? (
           <div style={attachmentList}>
-            {fileAttachments.map((attachment) => attachment.url ? (
-              <a
-                key={attachment.id}
-                href={attachment.url}
-                target="_blank"
-                rel="noreferrer"
-                style={attachmentLink}
-              >
-                <Paperclip size={13} /> {attachment.filename}
-              </a>
-            ) : (
-              <span key={attachment.id} style={attachmentChip}>
-                <Paperclip size={13} /> {attachment.filename}
-              </span>
-            ))}
+            {fileAttachments.map((attachment) =>
+              attachment.url ? (
+                <a
+                  key={attachment.id}
+                  href={attachment.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={attachmentLink}
+                >
+                  <Paperclip size={13} /> {attachment.filename}
+                </a>
+              ) : (
+                <span key={attachment.id} style={attachmentChip}>
+                  <Paperclip size={13} /> {attachment.filename}
+                </span>
+              ),
+            )}
           </div>
         ) : null}
       </article>
@@ -3919,10 +3956,12 @@ function ThreadCard({
 
 function isInlineImageAttachment(attachment: EmailAttachment): boolean {
   const contentType = attachment.contentType?.split(";", 1)[0]?.trim().toLowerCase();
-  return contentType === "image/gif"
-    || contentType === "image/jpeg"
-    || contentType === "image/png"
-    || contentType === "image/webp";
+  return (
+    contentType === "image/gif" ||
+    contentType === "image/jpeg" ||
+    contentType === "image/png" ||
+    contentType === "image/webp"
+  );
 }
 
 function MessageDetails({ id, thread }: { id: string; thread: Thread }) {
@@ -3958,19 +3997,12 @@ function extractQuotedEmailIdentity(body: string, contentType: string) {
   const identitySource = isHtmlEmail(contentType, body)
     ? decodeHtmlEntities(
         body
-          .replace(
-            /<a\b[^>]*href=["']mailto:([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi,
-            "$1",
-          )
+          .replace(/<a\b[^>]*href=["']mailto:([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi, "$1")
           .replace(/<[^>]+>/g, " "),
       )
     : body;
-  const text = identitySource
-    .replace(/\s+/g, " ")
-    .trim();
-  const match = text.match(
-    /([^<>]{1,180})\s*<([^<>@\s]+@[^<>@\s]+)>\s*wrote:/i,
-  );
+  const text = identitySource.replace(/\s+/g, " ").trim();
+  const match = text.match(/([^<>]{1,180})\s*<([^<>@\s]+@[^<>@\s]+)>\s*wrote:/i);
   if (!match) return { name: "", email: "" };
   const name = match[1]
     .replace(/^.*?\bat\s+\d{1,2}:\d{2}\s*(?:AM|PM)\s*/i, "")
@@ -4856,6 +4888,32 @@ const railIconButton: React.CSSProperties = {
   placeItems: "center",
   color: "#344054",
   cursor: "pointer",
+};
+
+const railComposeIconButton: React.CSSProperties = {
+  border: 0,
+  background: "var(--color-wise-green)",
+  color: "var(--color-wise-dark-green)",
+  boxShadow: "var(--shadow-ring)",
+};
+
+const railComposeButton: React.CSSProperties = {
+  width: "calc(100% - 16px)",
+  minHeight: 56,
+  margin: "0 8px 14px",
+  padding: "0 18px",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "flex-start",
+  gap: 14,
+  border: 0,
+  borderRadius: 16,
+  background: "var(--color-wise-green)",
+  color: "var(--color-wise-dark-green)",
+  fontSize: 14,
+  fontWeight: 700,
+  cursor: "pointer",
+  boxShadow: "var(--shadow-ring)",
 };
 
 const railIconButtonActive: React.CSSProperties = {

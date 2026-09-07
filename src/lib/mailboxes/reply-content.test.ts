@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { prepareReplyContent, sanitizeReplyHtml } from "./reply-content";
+import { composeMessageSchema } from "./validation";
 
 describe("reply content", () => {
   it("keeps safe formatting and derives readable plain text", () => {
@@ -41,5 +42,24 @@ describe("reply content", () => {
       html: null,
       contentType: "text/plain",
     });
+  });
+});
+
+describe("compose message validation", () => {
+  it("accepts To, Cc, Bcc and a standalone subject", () => {
+    expect(
+      composeMessageSchema.parse({
+        to: ["customer@example.com"],
+        cc: ["copy@example.com"],
+        bcc: ["private@example.com"],
+        subject: "Order details",
+        text: "Hello",
+      }),
+    ).toMatchObject({ subject: "Order details" });
+  });
+
+  it("rejects missing and invalid recipients", () => {
+    expect(() => composeMessageSchema.parse({ to: [], text: "Hello" })).toThrow();
+    expect(() => composeMessageSchema.parse({ to: ["not-an-email"], text: "Hello" })).toThrow();
   });
 });

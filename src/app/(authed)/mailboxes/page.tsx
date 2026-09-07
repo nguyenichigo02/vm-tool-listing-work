@@ -32,11 +32,10 @@ export default async function MailboxesPage({
     );
   }
 
-  // Fetch active stores for the tenant to populate the store selector
+  // Mailbox availability is independent from Shopify/Printify connection health.
   const stores = await prisma.store.findMany({
     where: {
       tenantId: session.tenantId,
-      status: "ACTIVE",
       deletedAt: null,
     },
     select: { id: true, name: true, shopifyDomain: true },
@@ -49,7 +48,9 @@ export default async function MailboxesPage({
     name: s.name,
     domain: s.shopifyDomain,
   }));
-  const initialSelectedStoreId = stores.some((s) => s.id === storeId) ? storeId : stores[0]?.id ?? null;
+  const initialSelectedStoreId = stores.some((s) => s.id === storeId)
+    ? storeId
+    : (stores[0]?.id ?? null);
 
   return <MailboxesClient stores={storeList} initialSelectedStoreId={initialSelectedStoreId} />;
 }

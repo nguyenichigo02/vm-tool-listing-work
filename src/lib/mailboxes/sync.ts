@@ -1301,8 +1301,16 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
                 mailboxId: mailbox.id,
                 gmailThreadId: message.gmailThreadId,
                 subject: message.subject?.trim() || null,
-                senderName: useMessageCustomerIdentity ? message.fromName : null,
-                senderEmail: useMessageCustomerIdentity ? message.fromEmail : null,
+                senderName: useMessageCustomerIdentity
+                  ? message.fromName
+                  : messageIsOutbound
+                    ? message.toName
+                    : null,
+                senderEmail: useMessageCustomerIdentity
+                  ? message.fromEmail
+                  : messageIsOutbound
+                    ? message.toEmail
+                    : null,
                 latestMessagePreview,
                 isUnread: isUnreadInboxMessage(message),
                 articleCount: 1,
