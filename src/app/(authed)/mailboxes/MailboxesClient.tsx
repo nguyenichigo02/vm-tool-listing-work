@@ -2941,8 +2941,8 @@ function ConversationRow({
         onChange={onToggleBulk}
         style={checkboxStyle}
       />
-      <div style={rowBody}>
-        <div style={rowTop}>
+      <div className="mailbox-conversation-row__body" style={rowBody}>
+        <div className="mailbox-conversation-row__sender" style={rowTop}>
           <div style={rowIdentity}>
             {unread ? <span style={unreadDot} /> : null}
             <strong
@@ -2961,24 +2961,7 @@ function ConversationRow({
             ) : null}
           </div>
         </div>
-        <div style={rowSubjectLine}>
-          <span
-            style={{
-              ...rowSubject,
-              marginTop: 0,
-              fontWeight: unread ? 800 : 500,
-              color: unread ? "#101828" : "#667085",
-            }}
-          >
-            {conversation.subject || "(no subject)"}
-          </span>
-          {previewText ? (
-            <span style={{ ...rowSnippetInline, fontWeight: unread ? 700 : 500 }}>
-              — {previewText}
-            </span>
-          ) : null}
-        </div>
-        <div style={rowMeta}>
+        <div className="mailbox-conversation-row__labels" style={rowMeta}>
           {visibleLabels.map((label) => (
             <span key={label.id} style={neutralBadge}>
               {label.name}
@@ -2996,7 +2979,7 @@ function ConversationRow({
                   setNotesOpen((value) => !value);
                 }}
               >
-                <StickyNote size={14} />
+                <StickyNote size={13} />
                 {rowInternalNotes.length}
               </button>
               {notesOpen ? (
@@ -3013,8 +2996,25 @@ function ConversationRow({
           ) : null}
           {statusLabel ? <span style={neutralBadge}>{statusLabel}</span> : null}
         </div>
+        <div className="mailbox-conversation-row__subject" style={rowSubjectLine}>
+          <span
+            style={{
+              ...rowSubject,
+              marginTop: 0,
+              fontWeight: unread ? 800 : 500,
+              color: unread ? "#101828" : "#667085",
+            }}
+          >
+            {conversation.subject || "(no subject)"}
+          </span>
+          {previewText ? (
+            <span style={{ ...rowSnippetInline, fontWeight: unread ? 700 : 500 }}>
+              — {previewText}
+            </span>
+          ) : null}
+        </div>
       </div>
-      <div style={rowSide}>
+      <div className="mailbox-conversation-row__side" style={rowSide}>
         {responseAge != null ? (
           <span style={responseOverdue ? responseTimeBadgeDanger : responseTimeBadge}>
             <Clock3 size={13} />
@@ -5175,13 +5175,13 @@ const conversationScroller: React.CSSProperties = {
 
 const conversationRow: React.CSSProperties = {
   width: "100%",
-  minHeight: 60,
+  minHeight: 48,
   border: 0,
   borderBottom: "1px solid #edf0f2",
   display: "grid",
   gridTemplateColumns: "20px minmax(0, 1fr) minmax(176px, max-content)",
   gap: 10,
-  padding: "12px 14px",
+  padding: "6px 14px",
   textAlign: "left",
   cursor: "pointer",
   alignItems: "center",
@@ -5226,7 +5226,7 @@ const menuCloseButton: React.CSSProperties = {
 const checkboxStyle: React.CSSProperties = {
   width: 16,
   height: 16,
-  margin: "7px 0 0",
+  margin: 0,
   cursor: "pointer",
   borderRadius: 4,
   border: "1px solid #cbd5e1",
@@ -5251,9 +5251,9 @@ const avatar: React.CSSProperties = {
 
 const rowBody: React.CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "minmax(170px, 220px) minmax(0, 1fr) minmax(0, max-content)",
+  gridTemplateColumns: "minmax(170px, 220px) minmax(0, max-content) minmax(0, 1fr)",
   alignItems: "center",
-  gap: 10,
+  gap: 8,
   minWidth: 0,
   alignSelf: "center",
 };
@@ -5271,7 +5271,7 @@ const rowTop: React.CSSProperties = {
 const rowIdentity: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
-  gap: 8,
+  gap: 6,
   minWidth: 0,
 };
 
@@ -5327,10 +5327,10 @@ const rowSnippetInline: React.CSSProperties = {
 
 const rowMeta: React.CSSProperties = {
   display: "flex",
-  gap: 7,
+  gap: 4,
   alignItems: "center",
   minWidth: 0,
-  maxWidth: "100%",
+  maxWidth: 280,
   overflow: "hidden",
   whiteSpace: "nowrap",
 };
@@ -5355,13 +5355,14 @@ const storeBadge: React.CSSProperties = {
 };
 
 const neutralBadge: React.CSSProperties = {
-  border: "1px solid #e5e7eb",
-  background: "#f8fafc",
+  border: "1px solid transparent",
+  background: "#eef0f2",
   color: "#475467",
-  borderRadius: 999,
-  padding: "5px 10px",
-  fontSize: 12,
+  borderRadius: 4,
+  padding: "1px 6px",
+  fontSize: 11,
   fontWeight: 800,
+  lineHeight: "18px",
 };
 
 const repliedBadge: React.CSSProperties = {
