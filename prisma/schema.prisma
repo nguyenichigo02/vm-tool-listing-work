@@ -657,6 +657,9 @@ model WizardDraftDesign {
   updatedAt                   DateTime @updatedAt @map("updated_at")
 
   aiContent Json? @map("ai_content")
+  // Source of truth for colors when this row is an independent publish unit.
+  // For paired artwork rows, WizardDraftDesignPair.enabledColorIds is authoritative.
+  enabledColorIds String[] @default([]) @map("enabled_color_ids")
 
   draft      WizardDraft             @relation(fields: [draftId], references: [id], onDelete: Cascade)
   design     Design                  @relation(fields: [designId], references: [id], onDelete: Cascade)
@@ -679,6 +682,9 @@ model WizardDraftDesignPair {
   darkDraftDesignId  String   @map("dark_draft_design_id")
   sortOrder          Int      @default(0) @map("sort_order")
   aiContent          Json?    @map("ai_content")
+  // Full listing color selection. Mockup generation splits this set between
+  // the light and dark artwork according to the effective color group.
+  enabledColorIds    String[] @default([]) @map("enabled_color_ids")
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @updatedAt @map("updated_at")
 

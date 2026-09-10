@@ -11,6 +11,7 @@ import {
   evaluatePrintifyVariantLimit,
   type PrintifyVariantLimitResult,
 } from "@/lib/printify/variant-limit";
+import { getWizardPublishUnits } from "@/lib/wizard/publish-units";
 
 type VariantTemplate = {
   printifyBlueprintId: number | null;
@@ -28,6 +29,25 @@ export type DraftVariantPreflightSource = {
     colors?: Array<{ id: string; name: string }>;
     templates?: VariantTemplate[];
   } | null;
+  draftDesigns?: Array<{
+    id: string;
+    enabledColorIds?: string[] | null;
+    design?: { id?: string | null; name?: string | null } | null;
+  }>;
+  designPairs?: Array<{
+    id: string;
+    baseName?: string | null;
+    lightDraftDesignId: string;
+    darkDraftDesignId: string;
+    enabledColorIds?: string[] | null;
+  }>;
+};
+
+export type PublishUnitVariantPreflight = PrintifyVariantLimitResult & {
+  unitType: "PAIR" | "DESIGN";
+  unitId: string;
+  label: string;
+  selectionFingerprint: string;
 };
 
 export type DraftVariantPreflightResult = PrintifyVariantLimitResult & {
@@ -36,6 +56,7 @@ export type DraftVariantPreflightResult = PrintifyVariantLimitResult & {
   commercialCacheFresh: boolean;
   commercialCacheComplete: boolean;
   catalogFreshness: "fresh" | "stale" | "emergency-stale";
+  unitResults: PublishUnitVariantPreflight[];
 };
 
 export function selectionFingerprint(enabledVariantIds: number[]): string {
@@ -123,13 +144,51 @@ export async function loadDraftVariantPreflight(
       enabledSizes: draft.enabledSizes ?? [],
       enabledSizesByColor: normalizeSizesByColor(draft.enabledSizesByColor),
     });
+    const units = getWizardPublishUnits(
+      draft.draftDesigns,
+      draft.designPairs,
+      draft.enabledColorIds,
+    );
+    const unitResults: PublishUnitVariantPreflight[] = units.map((unit) => {
+      const unitColorIds = new Set(unit.enabledColorIds);
+      const unitColorNames = (draft.store?.colors ?? [])
+        .filter((color) => unitColorIds.has(color.id))
+        .map((color) => color.name);
+      return {
+        unitType: unit.type,
+        unitId: unit.id,
+        label: unit.label,
+        ...evaluateDraftVariantPreflight({
+          variants: selectionCatalog.variants,
+          selectedColorNames: unitColorNames,
+          enabledSizes: draft.enabledSizes ?? [],
+          enabledSizesByColor: normalizeSizesByColor(draft.enabledSizesByColor),
+        }),
+      };
+    });
+    const effectiveResult =
+      unitResults.length === 0
+        ? result
+        : {
+            selectedCount: Math.max(...unitResults.map((unit) => unit.selectedCount)),
+            limit: unitResults[0]?.limit ?? result.limit,
+            excessCount: Math.max(...unitResults.map((unit) => unit.excessCount)),
+            exceeded: unitResults.some((unit) => unit.exceeded),
+            enabledVariantIds: [
+              ...new Set(unitResults.flatMap((unit) => unit.enabledVariantIds)),
+            ].sort((a, b) => a - b),
+            selectionFingerprint: selectionFingerprint(
+              unitResults.flatMap((unit) => unit.enabledVariantIds),
+            ),
+          };
 
     return {
-      ...result,
+      ...effectiveResult,
       variants: selectionCatalog.variants,
       commercialCacheFresh: selectionCatalog.commercialCacheFresh,
       commercialCacheComplete: selectionCatalog.commercialCacheComplete,
       catalogFreshness: selectionCatalog.catalogFreshness,
+      unitResults,
     };
   } finally {
     account.close();

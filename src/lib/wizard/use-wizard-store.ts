@@ -40,6 +40,7 @@ interface DraftDesign {
   id: string;
   designId: string;
   sortOrder: number;
+  enabledColorIds?: string[];
   aiContent?: unknown | null;
   design?: {
     id: string;
@@ -65,6 +66,7 @@ interface WizardDraftDesignPair {
   lightDraftDesignId: string;
   darkDraftDesignId: string;
   sortOrder: number;
+  enabledColorIds?: string[];
   aiContent?: unknown | null;
   lightDesign?: DraftDesign | null;
   darkDesign?: DraftDesign | null;
@@ -157,6 +159,7 @@ export interface ChecklistData {
   placementValid: boolean;
   mockupsNotStale: boolean;
   colorGroupsBalanced?: boolean;
+  allPublishUnitsHaveColors?: boolean;
   variantCount: number | null;
   variantLimit: number;
   variantExcessCount: number;

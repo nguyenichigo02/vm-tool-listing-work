@@ -45,7 +45,11 @@ export async function POST(request: Request) {
     if (!access) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
     if (!access.canGenerateMockups) {
       return NextResponse.json(
-        { error: "Wizard đã khóa; không thể tạo lại mockup ngoài Step 5", code: "WIZARD_LOCKED", state: access.state },
+        {
+          error: "Wizard đã khóa; không thể tạo lại mockup ngoài Step 5",
+          code: "WIZARD_LOCKED",
+          state: access.state,
+        },
         { status: 409 },
       );
     }
@@ -164,10 +168,14 @@ function buildGenerationConfiguration(
     designs: draft.draftDesigns.map((entry) => ({
       draftDesignId: entry.id,
       designId: entry.designId,
+      enabledColorIds: entry.enabledColorIds,
       designUpdatedAt: entry.design.updatedAt,
       storagePath: entry.design.storagePath,
     })),
-    pairs: draft.designPairs,
+    pairs: draft.designPairs.map((pair) => ({
+      ...pair,
+      enabledColorIds: pair.enabledColorIds,
+    })),
     picks: draft.mockupLibraryPicks,
     draftMockups: draft.draftMockupItems,
     colors: prepared.effectiveStoreColors.map((color) => ({

@@ -11,6 +11,13 @@ import { deleteDraftWithPrintifyCleanup } from "./cleanup";
 import { buildPairRowsFromDraftDesigns, stablePairKey } from "./design-pairs";
 import { getDraftDesignIds, normalizeDesignIds, sameDesignSelection } from "./design-selection";
 import { getWizardAccessState, WizardDraftLockedError } from "./publish-lock";
+import { getPublishUnitColorUnion, getPairedDraftDesignIds } from "./publish-units";
+
+export interface PublishUnitColorSelectionPatch {
+  unitType: "PAIR" | "DESIGN";
+  unitId: string;
+  enabledColorIds: string[];
+}
 
 export interface DraftPatch {
   designId?: string | null;
@@ -18,6 +25,7 @@ export interface DraftPatch {
   storeId?: string | null;
   templateId?: string | null;
   enabledColorIds?: string[];
+  publishUnitColorSelection?: PublishUnitColorSelectionPatch;
   enabledSizes?: string[];
   // Per-color sizes: { colorName → string[] }
   enabledSizesByColor?: Record<string, string[]> | null;
@@ -34,6 +42,7 @@ const draftPatchKeys = [
   "storeId",
   "templateId",
   "enabledColorIds",
+  "publishUnitColorSelection",
   "enabledSizes",
   "enabledSizesByColor",
   "enabledVariantIdsOverride",
@@ -92,6 +101,7 @@ async function syncDraftDesignPairs(tx: Prisma.TransactionClient, draftId: strin
     select: {
       id: true,
       designId: true,
+      enabledColorIds: true,
       design: { select: { id: true, name: true } },
     },
   });
@@ -128,6 +138,18 @@ async function syncDraftDesignPairs(tx: Prisma.TransactionClient, draftId: strin
     }
   }
 
+  const removedPairs = existingPairs.filter(
+    (pair) =>
+      !nextPairIds.includes(pair.id) &&
+      !pairRows.some((row) => stablePairKey(row) === stablePairKey(pair)),
+  );
+  for (const pair of removedPairs) {
+    await tx.wizardDraftDesign.updateMany({
+      where: { id: { in: [pair.lightDraftDesignId, pair.darkDraftDesignId] }, draftId },
+      data: { enabledColorIds: pair.enabledColorIds },
+    });
+  }
+
   await tx.wizardDraftDesignPair.deleteMany({
     where: {
       draftId,
@@ -136,10 +158,24 @@ async function syncDraftDesignPairs(tx: Prisma.TransactionClient, draftId: strin
   });
 
   for (const pairRow of pairRowsToCreate) {
+    const memberColorIds = selectedDraftDesigns
+      .filter((design) =>
+        [pairRow.lightDraftDesignId, pairRow.darkDraftDesignId].includes(design.id),
+      )
+      .flatMap((design) => design.enabledColorIds);
+    const inheritedPairColorIds = existingPairs
+      .filter((pair) =>
+        [pair.lightDraftDesignId, pair.darkDraftDesignId].some((draftDesignId) =>
+          [pairRow.lightDraftDesignId, pairRow.darkDraftDesignId].includes(draftDesignId),
+        ),
+      )
+      .flatMap((pair) => pair.enabledColorIds);
+    const enabledColorIds = [...new Set([...memberColorIds, ...inheritedPairColorIds])];
     const saved = await tx.wizardDraftDesignPair.create({
       data: {
         draftId,
         ...pairRow,
+        enabledColorIds,
       },
     });
 
@@ -233,7 +269,15 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
     include: {
       draftDesigns: {
         orderBy: { sortOrder: "asc" },
-        select: { designId: true, sortOrder: true },
+        select: { id: true, designId: true, sortOrder: true, enabledColorIds: true },
+      },
+      designPairs: {
+        select: {
+          id: true,
+          lightDraftDesignId: true,
+          darkDraftDesignId: true,
+          enabledColorIds: true,
+        },
       },
       listings: {
         select: {
@@ -258,6 +302,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
   const {
     designId: sanitizedDesignId,
     designIds: sanitizedDesignIds,
+    publishUnitColorSelection,
     ...draftDataPatch
   } = sanitized;
   const nextDesignIds =
@@ -277,6 +322,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
   const enabledColorIdsChanged =
     sanitized.enabledColorIds !== undefined &&
     JSON.stringify(sanitized.enabledColorIds ?? []) !== JSON.stringify(draft.enabledColorIds ?? []);
+  const publishUnitColorsChanged = publishUnitColorSelection !== undefined;
   const staleDraftPatch = templateChanged
     ? {
         mockupsStale: true,
@@ -292,16 +338,17 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
             mockupsStale: true,
             mockupsStaleReason: "colors_changed",
           }
-        : enabledColorIdsChanged
+        : enabledColorIdsChanged || publishUnitColorsChanged
           ? {
               mockupsStale: true,
               mockupsStaleReason: "colors_changed",
             }
           : {};
 
-  if (sanitized.enabledColorIds !== undefined) {
+  const requestedColorIds = publishUnitColorSelection?.enabledColorIds ?? sanitized.enabledColorIds;
+  if (requestedColorIds !== undefined) {
     const targetStoreId = sanitized.storeId ?? draft.storeId;
-    const selectedColorIds = [...new Set(sanitized.enabledColorIds)];
+    const selectedColorIds = [...new Set(requestedColorIds)];
     if (!targetStoreId && selectedColorIds.length > 0) {
       throw new Error("Select a store before selecting colors");
     }
@@ -425,6 +472,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
             draftId: id,
             designId,
             sortOrder,
+            enabledColorIds: draft.enabledColorIds,
           },
         });
       }
@@ -432,9 +480,66 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
       await syncDraftDesignPairs(tx, id);
     }
 
+    let effectiveDraftColorIds = sanitized.enabledColorIds;
+    if (sanitized.enabledColorIds !== undefined) {
+      await tx.wizardDraftDesign.updateMany({
+        where: { draftId: id },
+        data: { enabledColorIds: sanitized.enabledColorIds },
+      });
+      await tx.wizardDraftDesignPair.updateMany({
+        where: { draftId: id },
+        data: { enabledColorIds: sanitized.enabledColorIds },
+      });
+    } else if (publishUnitColorSelection) {
+      const selectedColorIds = [...new Set(publishUnitColorSelection.enabledColorIds)];
+      if (publishUnitColorSelection.unitType === "PAIR") {
+        const result = await tx.wizardDraftDesignPair.updateMany({
+          where: { id: publishUnitColorSelection.unitId, draftId: id },
+          data: { enabledColorIds: selectedColorIds },
+        });
+        if (result.count !== 1) throw new Error("Publish unit not found");
+      } else {
+        const pairedIds = getPairedDraftDesignIds(draft.designPairs);
+        if (pairedIds.has(publishUnitColorSelection.unitId)) {
+          throw new Error("Paired design colors must be updated through its pair");
+        }
+        const result = await tx.wizardDraftDesign.updateMany({
+          where: { id: publishUnitColorSelection.unitId, draftId: id },
+          data: { enabledColorIds: selectedColorIds },
+        });
+        if (result.count !== 1) throw new Error("Publish unit not found");
+      }
+
+      const [nextDraftDesigns, nextDesignPairs] = await Promise.all([
+        tx.wizardDraftDesign.findMany({
+          where: { draftId: id },
+          select: { id: true, enabledColorIds: true },
+        }),
+        tx.wizardDraftDesignPair.findMany({
+          where: { draftId: id },
+          select: {
+            id: true,
+            baseName: true,
+            lightDraftDesignId: true,
+            darkDraftDesignId: true,
+            enabledColorIds: true,
+          },
+        }),
+      ]);
+      effectiveDraftColorIds = getPublishUnitColorUnion(nextDraftDesigns, nextDesignPairs);
+      await tx.wizardDraft.update({
+        where: { id },
+        data: {
+          enabledColorIds: effectiveDraftColorIds,
+          mockupsStale: true,
+          mockupsStaleReason: "colors_changed",
+        },
+      });
+    }
+
     // ── Đồng bộ mockup library picks khi enabledColorIds thay đổi ──
     // Chỉ chạy khi template là CUSTOM (Printify không dùng picks)
-    if (sanitized.enabledColorIds !== undefined) {
+    if (effectiveDraftColorIds !== undefined) {
       const activeTemplateId = sanitized.templateId ?? draft.templateId;
       if (activeTemplateId) {
         const tmpl = await tx.storeMockupTemplate.findUnique({
@@ -469,7 +574,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
           });
 
           const plan = buildTemplateMockupPickPlan({
-            selectedColorIds: sanitized.enabledColorIds,
+            selectedColorIds: effectiveDraftColorIds,
             templateMockupItems,
             existingPicks,
           });
@@ -505,7 +610,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
       await tx.wizardDraftMockupItem.deleteMany({
         where: {
           draftId: id,
-          colorId: { notIn: sanitized.enabledColorIds },
+          colorId: { notIn: effectiveDraftColorIds },
         },
       });
     }

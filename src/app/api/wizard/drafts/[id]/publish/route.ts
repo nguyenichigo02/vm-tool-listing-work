@@ -8,11 +8,14 @@ import { validateSession } from "@/lib/auth/session";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
 import { normalizeMoneyValue, resolveBaseTemplatePrice } from "@/lib/pricing/template-pricing";
-import type { DraftVariantPreflightResult } from "@/lib/publish/variant-preflight";
+import type {
+  DraftVariantPreflightResult,
+  PublishUnitVariantPreflight,
+} from "@/lib/publish/variant-preflight";
 import { loadDraftVariantPreflight } from "@/lib/publish/variant-preflight";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
-import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
 import { getWizardAccessState } from "@/lib/wizard/publish-lock";
+import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
 import {
   draftChangedDuringPublishBody,
   noVariantsSelectedBody,
@@ -27,6 +30,7 @@ type DraftDesignSelection = {
   designId: string;
   sortOrder: number;
   aiContent?: unknown | null;
+  enabledColorIds?: string[];
   design?: {
     id: string;
     name: string;
@@ -133,7 +137,10 @@ async function createPublishAttemptForListing(input: {
   };
   draftId: string;
   tenantId: string;
-  variantPreflight: DraftVariantPreflightResult;
+  variantPreflight: Pick<
+    DraftVariantPreflightResult,
+    "selectionFingerprint" | "selectedCount" | "enabledVariantIds"
+  >;
 }) {
   const attempt = await input.tx.publishAttempt.create({
     data: {
@@ -244,6 +251,7 @@ function resolveSelectedDraftDesigns(draft: any): DraftDesignSelection[] {
         designId: entry.designId,
         sortOrder: entry.sortOrder ?? 0,
         aiContent: entry.aiContent ?? null,
+        enabledColorIds: entry.enabledColorIds ?? [],
         design: entry.design ?? null,
       }));
   }
@@ -353,13 +361,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     });
 
   const colors =
-    draft.store?.colors
-      ?.filter((c: any) => (draft.enabledColorIds ?? []).includes(c.id))
-      .map((c: any) => ({
-        name: c.name,
-        hex: c.hex,
-      })) || [];
-
+    draft.store?.colors?.map((c: any) => ({
+      name: c.name,
+      hex: c.hex,
+      id: c.id,
+    })) || [];
+  const colorsForIds = (enabledColorIds: readonly string[]) => {
+    const selectedIds = new Set(enabledColorIds);
+    return colors.filter((color) => selectedIds.has(color.id));
+  };
   const independentDraftDesigns = getIndependentDraftDesigns(
     selectedDraftDesigns,
     draft.designPairs,
@@ -398,12 +408,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     });
     return NextResponse.json(variantCheckUnavailableBody(), { status: 503 });
   }
+  const emptyUnit = variantPreflight.unitResults.find((unit) => unit.selectedCount === 0);
+  if (emptyUnit) {
+    return NextResponse.json(
+      {
+        ...noVariantsSelectedBody(),
+        message: `${emptyUnit.label} chưa chọn màu/size khả dụng.`,
+        unitType: emptyUnit.unitType,
+        unitId: emptyUnit.unitId,
+      },
+      { status: 422 },
+    );
+  }
   if (variantPreflight.exceeded) {
     return NextResponse.json(variantLimitExceededBody(variantPreflight), { status: 422 });
   }
   if (variantPreflight.selectedCount === 0) {
     return NextResponse.json(noVariantsSelectedBody(), { status: 422 });
   }
+  const preflightForUnit = (unitType: PublishUnitVariantPreflight["unitType"], unitId: string) =>
+    variantPreflight.unitResults.find(
+      (result) => result.unitType === unitType && result.unitId === unitId,
+    ) ?? variantPreflight;
 
   let listings: PublishListingResponse[];
   try {
@@ -418,182 +444,190 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         throw new DraftChangedDuringPublishError();
       }
 
-    const createdListings: PublishListingResponse[] = [];
+      const createdListings: PublishListingResponse[] = [];
 
-    for (const pair of draft.designPairs) {
-      const pairContent = pair.aiContent as {
-        title?: string;
-        description?: string;
-        tags?: string[];
-        collections?: string[];
-      };
+      for (const pair of draft.designPairs) {
+        const pairColors = colorsForIds(pair.enabledColorIds ?? draft.enabledColorIds ?? []);
+        const pairPreflight = preflightForUnit("PAIR", pair.id);
+        const pairContent = pair.aiContent as {
+          title?: string;
+          description?: string;
+          tags?: string[];
+          collections?: string[];
+        };
 
-      const existingListing = await tx.listing.findUnique({
-        where: { wizardDraftDesignPairId: pair.id },
-        include: {
-          publishAttempts: { select: { id: true, attemptNo: true } },
-          publishJobs: {
-            select: { stage: true, status: true, publishAttemptId: true, progressData: true },
-            orderBy: { createdAt: "desc" },
+        const existingListing = await tx.listing.findUnique({
+          where: { wizardDraftDesignPairId: pair.id },
+          include: {
+            publishAttempts: { select: { id: true, attemptNo: true } },
+            publishJobs: {
+              select: { stage: true, status: true, publishAttemptId: true, progressData: true },
+              orderBy: { createdAt: "desc" },
+            },
           },
-        },
-      });
+        });
 
-      if (existingListing) {
-        const retryExisting = shouldRetryExistingListing(existingListing);
+        if (existingListing) {
+          const retryExisting = shouldRetryExistingListing(existingListing);
+          createdListings.push({
+            listingId: existingListing.id,
+            designPairId: pair.id,
+            draftDesignId: existingListing.wizardDraftDesignId ?? null,
+            designId: existingListing.designId ?? pair.lightDesign.designId,
+            designName: pair.baseName,
+            status: statusForExistingListing(existingListing),
+            alreadyPublished: !retryExisting,
+          });
+          if (retryExisting) {
+            await createPublishAttemptForListing({
+              tx,
+              listing: existingListing,
+              draftId,
+              tenantId: session.tenantId,
+              variantPreflight: pairPreflight,
+            });
+          }
+          continue;
+        }
+
+        const listing = await tx.listing.create({
+          data: {
+            tenantId: session.tenantId,
+            storeId: draft.storeId,
+            designId: pair.lightDesign.designId,
+            templateId: template?.id || null,
+            wizardDraftId: draftId,
+            wizardDraftDesignId: pair.lightDraftDesignId,
+            wizardDraftDesignPairId: pair.id,
+            title: pairContent.title || "",
+            descriptionHtml: formatDescriptionHtml(pairContent.description),
+            tags: pairContent.tags || [],
+            organizationCollections: normalizeOrganizationCollections(pairContent.collections),
+            priceUsd,
+            createdBy: session.id,
+            variants: {
+              create: pairColors.map((c) => ({
+                colorName: c.name,
+                colorHex: c.hex,
+              })),
+            },
+          },
+        });
+
+        await createPublishAttemptForListing({
+          tx,
+          listing: { ...listing, publishJobs: [], publishAttempts: [] },
+          draftId,
+          tenantId: session.tenantId,
+          variantPreflight: pairPreflight,
+        });
+
         createdListings.push({
-          listingId: existingListing.id,
+          listingId: listing.id,
           designPairId: pair.id,
-          draftDesignId: existingListing.wizardDraftDesignId ?? null,
-          designId: existingListing.designId ?? pair.lightDesign.designId,
-          designName: pair.baseName,
-          status: statusForExistingListing(existingListing),
-          alreadyPublished: !retryExisting,
-        });
-        if (retryExisting) {
-          await createPublishAttemptForListing({
-            tx,
-            listing: existingListing,
-            draftId,
-            tenantId: session.tenantId,
-            variantPreflight,
-          });
-        }
-        continue;
-      }
-
-      const listing = await tx.listing.create({
-        data: {
-          tenantId: session.tenantId,
-          storeId: draft.storeId,
+          draftDesignId: listing.wizardDraftDesignId ?? null,
           designId: pair.lightDesign.designId,
-          templateId: template?.id || null,
-          wizardDraftId: draftId,
-          wizardDraftDesignId: pair.lightDraftDesignId,
-          wizardDraftDesignPairId: pair.id,
-          title: pairContent.title || "",
-          descriptionHtml: formatDescriptionHtml(pairContent.description),
-          tags: pairContent.tags || [],
-          organizationCollections: normalizeOrganizationCollections(pairContent.collections),
-          priceUsd,
-          createdBy: session.id,
-          variants: {
-            create: colors.map((c) => ({
-              colorName: c.name,
-              colorHex: c.hex,
-            })),
-          },
-        },
-      });
-
-      await createPublishAttemptForListing({
-        tx,
-        listing: { ...listing, publishJobs: [], publishAttempts: [] },
-        draftId,
-        tenantId: session.tenantId,
-        variantPreflight,
-      });
-
-      createdListings.push({
-        listingId: listing.id,
-        designPairId: pair.id,
-        draftDesignId: listing.wizardDraftDesignId ?? null,
-        designId: pair.lightDesign.designId,
-        designName: pair.baseName,
-        status: "PUBLISHING",
-        alreadyPublished: false,
-      });
-    }
-
-    for (const draftDesign of independentDraftDesigns) {
-      const independentContent = draftDesign.aiContent as {
-        title?: string;
-        description?: string;
-        tags?: string[];
-        collections?: string[];
-      };
-
-      const existingListing = await tx.listing.findUnique({
-        where: { wizardDraftDesignId: draftDesign.id },
-        include: {
-          publishAttempts: { select: { id: true, attemptNo: true } },
-          publishJobs: {
-            select: { stage: true, status: true, publishAttemptId: true, progressData: true },
-            orderBy: { createdAt: "desc" },
-          },
-        },
-      });
-
-      if (existingListing) {
-        const retryExisting = shouldRetryExistingListing(existingListing);
-        createdListings.push({
-          listingId: existingListing.id,
-          designPairId: null,
-          draftDesignId: existingListing.wizardDraftDesignId ?? null,
-          designId: existingListing.designId ?? draftDesign.designId,
-          designName: draftDesign.design?.name ?? "Design",
-          status: statusForExistingListing(existingListing),
-          alreadyPublished: !retryExisting,
+          designName: pair.baseName,
+          status: "PUBLISHING",
+          alreadyPublished: false,
         });
-        if (retryExisting) {
-          await createPublishAttemptForListing({
-            tx,
-            listing: existingListing,
-            draftId,
-            tenantId: session.tenantId,
-            variantPreflight,
-          });
-        }
-        continue;
       }
 
-      const listing = await tx.listing.create({
-        data: {
-          tenantId: session.tenantId,
-          storeId: draft.storeId,
-          designId: draftDesign.designId,
-          templateId: template?.id || null,
-          wizardDraftId: draftId,
-          wizardDraftDesignId: draftDesign.id,
-          wizardDraftDesignPairId: null,
-          title: independentContent.title || "",
-          descriptionHtml: formatDescriptionHtml(independentContent.description),
-          tags: independentContent.tags || [],
-          organizationCollections: normalizeOrganizationCollections(independentContent.collections),
-          priceUsd,
-          createdBy: session.id,
-          variants: {
-            create: colors.map((c) => ({
-              colorName: c.name,
-              colorHex: c.hex,
-            })),
+      for (const draftDesign of independentDraftDesigns) {
+        const designColors = colorsForIds(
+          draftDesign.enabledColorIds ?? draft.enabledColorIds ?? [],
+        );
+        const designPreflight = preflightForUnit("DESIGN", draftDesign.id);
+        const independentContent = draftDesign.aiContent as {
+          title?: string;
+          description?: string;
+          tags?: string[];
+          collections?: string[];
+        };
+
+        const existingListing = await tx.listing.findUnique({
+          where: { wizardDraftDesignId: draftDesign.id },
+          include: {
+            publishAttempts: { select: { id: true, attemptNo: true } },
+            publishJobs: {
+              select: { stage: true, status: true, publishAttemptId: true, progressData: true },
+              orderBy: { createdAt: "desc" },
+            },
           },
-        },
-      });
+        });
 
-      await createPublishAttemptForListing({
-        tx,
-        listing: { ...listing, publishJobs: [], publishAttempts: [] },
-        draftId,
-        tenantId: session.tenantId,
-        variantPreflight,
-      });
+        if (existingListing) {
+          const retryExisting = shouldRetryExistingListing(existingListing);
+          createdListings.push({
+            listingId: existingListing.id,
+            designPairId: null,
+            draftDesignId: existingListing.wizardDraftDesignId ?? null,
+            designId: existingListing.designId ?? draftDesign.designId,
+            designName: draftDesign.design?.name ?? "Design",
+            status: statusForExistingListing(existingListing),
+            alreadyPublished: !retryExisting,
+          });
+          if (retryExisting) {
+            await createPublishAttemptForListing({
+              tx,
+              listing: existingListing,
+              draftId,
+              tenantId: session.tenantId,
+              variantPreflight: designPreflight,
+            });
+          }
+          continue;
+        }
 
-      createdListings.push({
-        listingId: listing.id,
-        designPairId: null,
-        draftDesignId: listing.wizardDraftDesignId ?? null,
-        designId: draftDesign.designId,
-        designName: draftDesign.design?.name ?? "Design",
-        status: "PUBLISHING",
-        alreadyPublished: false,
-      });
-    }
+        const listing = await tx.listing.create({
+          data: {
+            tenantId: session.tenantId,
+            storeId: draft.storeId,
+            designId: draftDesign.designId,
+            templateId: template?.id || null,
+            wizardDraftId: draftId,
+            wizardDraftDesignId: draftDesign.id,
+            wizardDraftDesignPairId: null,
+            title: independentContent.title || "",
+            descriptionHtml: formatDescriptionHtml(independentContent.description),
+            tags: independentContent.tags || [],
+            organizationCollections: normalizeOrganizationCollections(
+              independentContent.collections,
+            ),
+            priceUsd,
+            createdBy: session.id,
+            variants: {
+              create: designColors.map((c) => ({
+                colorName: c.name,
+                colorHex: c.hex,
+              })),
+            },
+          },
+        });
 
-    await tx.wizardDraft.update({
-      where: { id: draftId },
-      data: { status: "PUBLISHED" },
-    });
+        await createPublishAttemptForListing({
+          tx,
+          listing: { ...listing, publishJobs: [], publishAttempts: [] },
+          draftId,
+          tenantId: session.tenantId,
+          variantPreflight: designPreflight,
+        });
+
+        createdListings.push({
+          listingId: listing.id,
+          designPairId: null,
+          draftDesignId: listing.wizardDraftDesignId ?? null,
+          designId: draftDesign.designId,
+          designName: draftDesign.design?.name ?? "Design",
+          status: "PUBLISHING",
+          alreadyPublished: false,
+        });
+      }
+
+      await tx.wizardDraft.update({
+        where: { id: draftId },
+        data: { status: "PUBLISHED" },
+      });
 
       return createdListings;
     });

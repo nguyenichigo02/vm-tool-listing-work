@@ -11,6 +11,11 @@ import {
 import { useWizardStore } from "@/lib/wizard/use-wizard-store";
 import { useAuthedUser } from "@/lib/auth/user-context";
 import type { WizardAvailableColor } from "@/lib/wizard/available-colors";
+import {
+  getPublishUnitColorUnion,
+  getPublishUnitForDraftDesign,
+  getWizardPublishUnits,
+} from "@/lib/wizard/publish-units";
 
 import { isTerminalMockupJobStatus } from "@/lib/mockup/job-sync";
 import { MOCKUP_JOB_SOFT_WAIT_MS } from "@/lib/mockup/job-timeout";
@@ -37,6 +42,7 @@ import {
   ArrowRight,
   SlidersHorizontal,
   X,
+  Check,
 } from "lucide-react";
 import { CanvasPlacementEditor } from "@/components/placement/CanvasPlacementEditor";
 import type { Placement, PlacementData, ViewKey } from "@/lib/placement/types";
@@ -102,6 +108,7 @@ type DraftDesignEntry = {
   id: string;
   designId: string;
   sortOrder: number;
+  enabledColorIds?: string[];
   design?: {
     id: string;
     name?: string | null;
@@ -168,7 +175,7 @@ function shouldShowMockupImageForSelectedColor(
 export default function Step3PreviewPage() {
   const { draftId } = useParams<{ draftId: string }>();
   const router = useRouter();
-  const { draft, updateDraft, saveDraftImmediately, loadDraft } = useWizardStore();
+  const { draft, updateDraft, saveDraftImmediately, loadDraft, setDraft } = useWizardStore();
 
   const [loading, setLoading] = useState(true);
   const [storeColors, setStoreColors] = useState<any[]>([]);
@@ -249,7 +256,9 @@ export default function Step3PreviewPage() {
         draftMockupCoverageIds.has(color.id) ||
           (catalogColor
             ? catalogColor.customMockupCoverage === "available"
-            : Boolean(templateColor?.hasCustomMockup || (templateColor?.customMockupCount ?? 0) > 0)),
+            : Boolean(
+                templateColor?.hasCustomMockup || (templateColor?.customMockupCount ?? 0) > 0,
+              )),
       );
     }
     return map;
@@ -269,10 +278,11 @@ export default function Step3PreviewPage() {
   const groupedColorNames = useMemo(() => {
     const groups: Record<EffectiveColorGroup, string[]> = { light: [], dark: [] };
     for (const color of storeColors) {
+      if (!selectedColorIds.has(color.id)) continue;
       groups[effectiveColorGroups.get(color.id) ?? "dark"].push(color.name);
     }
     return groups;
-  }, [effectiveColorGroups, storeColors]);
+  }, [effectiveColorGroups, selectedColorIds, storeColors]);
   const selectedMissingCustomColors = useMemo(() => {
     if (!isCustomTemplateDefault) return [];
     return storeColors.filter(
@@ -280,7 +290,6 @@ export default function Step3PreviewPage() {
     );
   }, [customAvailabilityByColorId, isCustomTemplateDefault, selectedColorIds, storeColors]);
   const hasSelectedMissingCustomColors = selectedMissingCustomColors.length > 0;
-  const draftEnabledColorKey = (draft?.enabledColorIds ?? []).join("|");
   const draftPlacementOverrideKey = useMemo(
     () => JSON.stringify(draft?.placementOverride ?? null),
     [draft?.placementOverride],
@@ -328,20 +337,6 @@ export default function Step3PreviewPage() {
       cancelled = true;
     };
   }, [draftId, draft?.id, loadDraft]);
-
-  useEffect(() => {
-    if (!draft) return;
-    const nextSelectedColorIds = new Set(draft.enabledColorIds ?? []);
-    setSelectedColorIds((current) => {
-      if (
-        current.size === nextSelectedColorIds.size &&
-        Array.from(current).every((id) => nextSelectedColorIds.has(id))
-      ) {
-        return current;
-      }
-      return nextSelectedColorIds;
-    });
-  }, [draft?.id, draftEnabledColorKey]);
 
   // Coverage is an optimistic UI hint for the currently open listing. Do not
   // carry it into another draft if Next reuses this page component instance.
@@ -583,6 +578,87 @@ export default function Step3PreviewPage() {
     () => selectedDraftDesigns.map((entry) => entry.id),
     [selectedDraftDesigns],
   );
+  const designPairs = useMemo(
+    () =>
+      (draft?.designPairs ?? []) as Array<{
+        id: string;
+        baseName: string;
+        lightDraftDesignId: string;
+        darkDraftDesignId: string;
+        enabledColorIds?: string[];
+      }>,
+    [draft?.designPairs],
+  );
+  const publishUnits = useMemo(
+    () => getWizardPublishUnits(selectedDraftDesigns, designPairs, draft?.enabledColorIds),
+    [selectedDraftDesigns, designPairs, draft?.enabledColorIds],
+  );
+  const activePublishUnit = useMemo(
+    () =>
+      activeDraftDesignId
+        ? getPublishUnitForDraftDesign(
+            activeDraftDesignId,
+            selectedDraftDesigns,
+            designPairs,
+            draft?.enabledColorIds,
+          )
+        : (publishUnits[0] ?? null),
+    [activeDraftDesignId, selectedDraftDesigns, designPairs, publishUnits],
+  );
+  const publishUnitSelectionKey = publishUnits
+    .map((unit) => `${unit.type}:${unit.id}:${unit.enabledColorIds.join(",")}`)
+    .join("|");
+
+  useEffect(() => {
+    if (!draft) return;
+    const nextSelectedColorIds = new Set(
+      activePublishUnit?.enabledColorIds ?? draft.enabledColorIds ?? [],
+    );
+    setSelectedColorIds((current) => {
+      if (
+        current.size === nextSelectedColorIds.size &&
+        Array.from(current).every((id) => nextSelectedColorIds.has(id))
+      ) {
+        return current;
+      }
+      return nextSelectedColorIds;
+    });
+  }, [activePublishUnit?.id, draft?.id, publishUnitSelectionKey]);
+
+  const updateActivePublishUnitColors = useCallback(
+    (nextSelectedIds: Set<string>, persist = true) => {
+      if (!draft || !activePublishUnit) return;
+      const enabledColorIds = Array.from(nextSelectedIds);
+      const nextDraftDesigns = (draft.draftDesigns ?? []).map((entry) =>
+        activePublishUnit.type === "DESIGN" && entry.id === activePublishUnit.id
+          ? { ...entry, enabledColorIds }
+          : entry,
+      );
+      const nextDesignPairs = (draft.designPairs ?? []).map((pair) =>
+        activePublishUnit.type === "PAIR" && pair.id === activePublishUnit.id
+          ? { ...pair, enabledColorIds }
+          : pair,
+      );
+      setDraft({
+        ...draft,
+        draftDesigns: nextDraftDesigns,
+        designPairs: nextDesignPairs,
+        enabledColorIds: getPublishUnitColorUnion(nextDraftDesigns, nextDesignPairs),
+        mockupsStale: true,
+        mockupsStaleReason: "colors_changed",
+      });
+      if (persist) {
+        void updateDraft({
+          publishUnitColorSelection: {
+            unitType: activePublishUnit.type,
+            unitId: activePublishUnit.id,
+            enabledColorIds,
+          },
+        });
+      }
+    },
+    [activePublishUnit, draft, setDraft, updateDraft],
+  );
 
   const selectedDesignJobs = useMemo(() => {
     return selectedDraftDesigns.flatMap((entry) =>
@@ -740,6 +816,11 @@ export default function Step3PreviewPage() {
           setError("Vui lòng chọn ít nhất 1 màu");
           return;
         }
+        const emptyUnit = publishUnits.find((unit) => unit.enabledColorIds.length === 0);
+        if (emptyUnit) {
+          setError(`${emptyUnit.label} chưa chọn màu.`);
+          return;
+        }
         if (!selectedTemplate?.readiness.ready) {
           setError(
             "Template đang chọn chưa sẵn sàng. Vui lòng chọn template READY hoặc hoàn tất preset.",
@@ -755,6 +836,18 @@ export default function Step3PreviewPage() {
           );
           return;
         }
+        if (isCustomTemplateDefault) {
+          const unionColorIds = new Set(publishUnits.flatMap((unit) => unit.enabledColorIds));
+          const missingAcrossUnits = storeColors.filter(
+            (color) => unionColorIds.has(color.id) && !customAvailabilityByColorId.get(color.id),
+          );
+          if (missingAcrossUnits.length > 0) {
+            setError(
+              `Chưa có mockup custom cho màu ${missingAcrossUnits.map((color) => color.name).join(", ")}.`,
+            );
+            return;
+          }
+        }
 
         setGenerating(true);
         setGenerationStartedAt(Date.now());
@@ -763,12 +856,11 @@ export default function Step3PreviewPage() {
         setError("");
         setMockupJobsByDesign(new Map());
 
-        const enabledColorIds = Array.from(selectedColorIds);
-
         // Build enabledSizesByColor (colorName → string[]) from sizesByColorId (colorId → Set<size>)
         const enabledSizesByColor: Record<string, string[]> = {};
+        const allUnitColorIds = new Set(publishUnits.flatMap((unit) => unit.enabledColorIds));
         for (const color of storeColors) {
-          if (selectedColorIds.has(color.id)) {
+          if (allUnitColorIds.has(color.id)) {
             enabledSizesByColor[color.name] = Array.from(sizesByColorId.get(color.id) ?? []);
           }
         }
@@ -777,7 +869,6 @@ export default function Step3PreviewPage() {
 
         await updateDraft({
           templateId: selectedTemplate.id,
-          enabledColorIds,
           enabledSizes: allEnabledSizes,
           enabledSizesByColor,
           placementOverride: placementOverride || undefined,
@@ -857,9 +948,12 @@ export default function Step3PreviewPage() {
       saveDraftImmediately,
       selectedColorIds,
       selectedMissingCustomColors,
+      customAvailabilityByColorId,
+      isCustomTemplateDefault,
       sizesByColorId,
       storeColors,
       selectedTemplate,
+      publishUnits,
       updateDraft,
     ],
   );
@@ -869,6 +963,7 @@ export default function Step3PreviewPage() {
     if (selectedDraftDesigns.length === 0) return;
     if (selectedColorIds.size === 0 || !selectedTemplateReady || hasSelectedMissingCustomColors)
       return;
+    if (publishUnits.some((unit) => unit.enabledColorIds.length === 0)) return;
 
     // When mockups are stale (placement/color/design changed), regenerate regardless
     // of hasTriggeredBatchRender guard. Only check isGenerating to prevent double-fire.
@@ -895,6 +990,7 @@ export default function Step3PreviewPage() {
     hasTriggeredBatchRender,
     isGenerating,
     loading,
+    publishUnits,
     selectedColorIds.size,
     selectedDesignJobs,
     selectedDraftDesignIds,
@@ -1101,13 +1197,17 @@ export default function Step3PreviewPage() {
   }, [draftId, isGenerating]);
 
   const addCatalogColor = async (catalogColor: WizardAvailableColor) => {
-    if (!draft?.storeId || addingColorKey) return;
+    if (!draft?.storeId || !activePublishUnit || addingColorKey) return;
     setAddingColorKey(catalogColor.catalogColorKey);
     try {
       const res = await fetch(`/api/wizard/drafts/${draftId}/available-colors`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ catalogColorKey: catalogColor.catalogColorKey }),
+        body: JSON.stringify({
+          catalogColorKey: catalogColor.catalogColorKey,
+          unitType: activePublishUnit.type,
+          unitId: activePublishUnit.id,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.color?.id) {
@@ -1126,7 +1226,9 @@ export default function Step3PreviewPage() {
             )
           : [...current, addedColor],
       );
-      setSelectedColorIds((current) => new Set([...current, addedColor.id]));
+      const nextSelectedColorIds = new Set([...selectedColorIds, addedColor.id]);
+      setSelectedColorIds(nextSelectedColorIds);
+      updateActivePublishUnitColors(nextSelectedColorIds, false);
       const returnedSizeMap = (data.enabledSizesByColor ?? {}) as Record<string, string[]>;
       setSizesByColorId((current) => {
         const next = new Map(current);
@@ -1171,7 +1273,9 @@ export default function Step3PreviewPage() {
       );
       toast.success(`Đã thêm màu ${addedColor.name}`);
       if (data.requiresUpload) {
-        toast.info("Màu mới chưa có mockup custom. Upload mockup ở khối Mockup & Vị trí design bên dưới.");
+        toast.info(
+          "Màu mới chưa có mockup custom. Upload mockup ở khối Mockup & Vị trí design bên dưới.",
+        );
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể thêm màu");
@@ -1194,7 +1298,7 @@ export default function Step3PreviewPage() {
         return nextCoverage;
       });
     }
-    updateDraft({ enabledColorIds: Array.from(next) });
+    updateActivePublishUnitColors(next);
   };
 
   const updateColorGroup = async (colorName: string, colorGroup: StoreColorGroup) => {
@@ -1240,13 +1344,13 @@ export default function Step3PreviewPage() {
       next.add(color.id);
     });
     setSelectedColorIds(next);
-    updateDraft({ enabledColorIds: Array.from(next) });
+    updateActivePublishUnitColors(next);
   };
 
   const deselectAllColors = () => {
     setSelectedColorIds(new Set());
     setDraftMockupCoverageIds(new Set());
-    updateDraft({ enabledColorIds: [] });
+    updateActivePublishUnitColors(new Set());
   };
 
   const toggleSize = (colorId: string, size: string) => {
@@ -1359,7 +1463,7 @@ export default function Step3PreviewPage() {
       nextCoverage.delete(colorId);
       return nextCoverage;
     });
-    await updateDraft({ enabledColorIds: Array.from(next) });
+    updateActivePublishUnitColors(next);
   };
 
   const retryPageData = async () => {
@@ -1500,9 +1604,23 @@ export default function Step3PreviewPage() {
   const activeDesignTabLabel = activeDesignTab
     ? (activeDesignTab.design?.name ?? `Design ${activeDesignTabIndex + 1}`)
     : "Design";
+  const allPublishUnitsHaveColors =
+    publishUnits.length > 0 && publishUnits.every((unit) => unit.enabledColorIds.length > 0);
+  const allPairsHaveLightAndDarkColors = publishUnits.every((unit) => {
+    if (unit.type !== "PAIR") return true;
+    const unitColorIds = new Set(unit.enabledColorIds);
+    const hasLight = storeColors.some(
+      (color) => unitColorIds.has(color.id) && effectiveColorGroups.get(color.id) === "light",
+    );
+    const hasDark = storeColors.some(
+      (color) => unitColorIds.has(color.id) && effectiveColorGroups.get(color.id) === "dark",
+    );
+    return hasLight && hasDark;
+  });
   const canGenerateMockups =
     selectedDraftDesigns.length > 0 &&
-    selectedColorIds.size > 0 &&
+    allPublishUnitsHaveColors &&
+    allPairsHaveLightAndDarkColors &&
     selectedTemplateReady &&
     !hasSelectedMissingCustomColors &&
     !isGenerating;
@@ -1581,7 +1699,8 @@ export default function Step3PreviewPage() {
           <AlertTriangle size={16} style={{ color: "#b45309", marginTop: 2 }} />
           <div className="flex-1">
             <p style={{ margin: 0, fontWeight: 800 }}>
-              Chưa có mockup cho màu {selectedMissingCustomColors.map((color) => color.name).join(", ")}.
+              Chưa có mockup cho màu{" "}
+              {selectedMissingCustomColors.map((color) => color.name).join(", ")}.
             </p>
             <p
               style={{ margin: "4px 0 10px", fontSize: "0.82rem", opacity: 0.72, lineHeight: 1.45 }}
@@ -1593,7 +1712,11 @@ export default function Step3PreviewPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => document.querySelector("[data-listing-mockup-cards]")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                onClick={() =>
+                  document
+                    .querySelector("[data-listing-mockup-cards]")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
               >
                 Đi tới upload mockup
               </button>
@@ -1746,20 +1869,208 @@ export default function Step3PreviewPage() {
             )}
           </div>
 
-          <ColorPicker
-            colors={storeColors}
-            selectedIds={selectedColorIds}
-            onToggle={toggleColor}
-            onSelectAll={selectAllColors}
-            onDeselectAll={deselectAllColors}
-            customAvailabilityByColorId={customAvailabilityByColorId}
-            isCustomTemplate={isCustomTemplateDefault}
-            availableColors={availableColors}
-            onAddColor={addCatalogColor}
-            addingColorKey={addingColorKey}
-            catalogError={availableColorsError}
-            onRetryCatalog={() => setRetryNonce((value) => value + 1)}
-          />
+          {publishUnits.length > 1 && (
+            <div
+              className="card"
+              style={{ padding: 14, borderRadius: "var(--radius-lg)" }}
+              role="group"
+              aria-label="Cấu hình màu theo listing"
+            >
+              <div className="flex items-start justify-between gap-3" style={{ marginBottom: 10 }}>
+                <div className="flex items-start gap-2" style={{ minWidth: 0 }}>
+                  <span
+                    className="wizard-publish-unit__header-icon"
+                    aria-hidden="true"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: 28,
+                      height: 28,
+                      flexShrink: 0,
+                      borderRadius: "var(--radius-sm)",
+                      backgroundColor: "rgba(159, 232, 112, 0.14)",
+                    }}
+                  >
+                    <SlidersHorizontal size={15} strokeWidth={2.25} />
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <h3 style={{ margin: 0, fontSize: "0.88rem", fontWeight: 800 }}>
+                      Màu theo listing
+                    </h3>
+                    <p
+                      style={{
+                        margin: "2px 0 0",
+                        fontSize: "0.68rem",
+                        lineHeight: 1.3,
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      Mỗi listing có bộ màu riêng
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className="wizard-publish-unit__count"
+                  aria-label={`${publishUnits.length} listing`}
+                  style={{
+                    flexShrink: 0,
+                    padding: "4px 7px",
+                    borderRadius: "var(--radius-sm)",
+                    backgroundColor: "var(--bg-secondary)",
+                    color: "var(--text-secondary)",
+                    fontSize: "0.65rem",
+                    fontWeight: 800,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {publishUnits.length} listing
+                </span>
+              </div>
+
+              <div
+                role="list"
+                aria-label="Các listing có thể cấu hình màu"
+                style={{ display: "flex", flexDirection: "column", gap: 8 }}
+              >
+                {publishUnits.map((unit, index) => {
+                  const active =
+                    unit.id === activePublishUnit?.id && unit.type === activePublishUnit.type;
+                  const colorCount = unit.enabledColorIds.length;
+                  const unitTypeLabel = unit.type === "PAIR" ? "Cặp sáng/tối" : "Listing riêng";
+                  return (
+                    <button
+                      key={`${unit.type}:${unit.id}`}
+                      type="button"
+                      className="wizard-publish-unit__option"
+                      data-active={active}
+                      aria-pressed={active}
+                      aria-label={`Chọn màu cho ${unit.label}`}
+                      title={unit.label}
+                      onClick={() => setActiveDraftDesignId(unit.draftDesigns[0]?.id ?? null)}
+                      style={{
+                        width: "100%",
+                        minWidth: 0,
+                        minHeight: 58,
+                        padding: "9px 10px",
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          width: 26,
+                          height: 26,
+                          flexShrink: 0,
+                          borderRadius: "var(--radius-sm)",
+                          border: active
+                            ? "1px solid var(--color-wise-green)"
+                            : "1px solid var(--border-default)",
+                          backgroundColor: active ? "var(--color-wise-green)" : "var(--bg-surface)",
+                          color: active ? "var(--color-wise-dark-green)" : "var(--text-muted)",
+                          fontSize: "0.7rem",
+                          fontWeight: 800,
+                        }}
+                      >
+                        {active ? <Check size={14} strokeWidth={2.75} /> : index + 1}
+                      </span>
+                      <span
+                        style={{
+                          display: "flex",
+                          flex: 1,
+                          minWidth: 0,
+                          flexDirection: "column",
+                          gap: 3,
+                        }}
+                      >
+                        <span
+                          style={{
+                            display: "-webkit-box",
+                            overflow: "hidden",
+                            WebkitBoxOrient: "vertical",
+                            WebkitLineClamp: 2,
+                            fontSize: "0.76rem",
+                            fontWeight: 800,
+                            lineHeight: 1.25,
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          {unit.label}
+                        </span>
+                        <span
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 5,
+                            minWidth: 0,
+                            color: "var(--text-muted)",
+                            fontSize: "0.64rem",
+                            fontWeight: 600,
+                            lineHeight: 1.2,
+                          }}
+                        >
+                          <span>{unitTypeLabel}</span>
+                          {active && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span style={{ color: "var(--color-positive)" }}>Đang chọn</span>
+                            </>
+                          )}
+                        </span>
+                      </span>
+                      <span
+                        className="wizard-publish-unit__count"
+                        data-active={active}
+                        style={{
+                          flexShrink: 0,
+                          padding: "4px 7px",
+                          borderRadius: "var(--radius-sm)",
+                          backgroundColor: active
+                            ? "rgba(159, 232, 112, 0.2)"
+                            : "var(--bg-surface)",
+                          fontSize: "0.67rem",
+                          fontWeight: 800,
+                          lineHeight: 1.2,
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {colorCount} màu
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {activePublishUnit?.type === "PAIR" && (
+                <p style={{ margin: "8px 0 0", fontSize: "0.68rem", opacity: 0.58 }}>
+                  Cặp sáng/tối · tự match artwork theo nhóm màu
+                </p>
+              )}
+            </div>
+          )}
+
+          <div>
+            {activePublishUnit && (
+              <p style={{ margin: "0 0 6px", fontSize: "0.72rem", opacity: 0.62 }}>
+                Đang chọn màu cho <strong>{activePublishUnit.label}</strong>
+              </p>
+            )}
+            <ColorPicker
+              colors={storeColors}
+              selectedIds={selectedColorIds}
+              onToggle={toggleColor}
+              onSelectAll={selectAllColors}
+              onDeselectAll={deselectAllColors}
+              customAvailabilityByColorId={customAvailabilityByColorId}
+              isCustomTemplate={isCustomTemplateDefault}
+              availableColors={availableColors}
+              onAddColor={addCatalogColor}
+              addingColorKey={addingColorKey}
+              catalogError={availableColorsError}
+              onRetryCatalog={() => setRetryNonce((value) => value + 1)}
+            />
+          </div>
 
           <div className="card" style={{ padding: 16 }}>
             <div style={{ marginBottom: 12 }}>
@@ -1777,66 +2088,68 @@ export default function Step3PreviewPage() {
             </div>
 
             <div style={{ display: "grid", gap: 8 }}>
-              {storeColors.map((color) => {
-                const effectiveGroup = effectiveColorGroups.get(color.id) ?? "dark";
-                return (
-                  <div
-                    key={color.id}
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "minmax(0, 1fr) 112px",
-                      gap: 10,
-                      alignItems: "center",
-                      padding: "8px 10px",
-                      border: "1px solid var(--border-default)",
-                      borderRadius: "var(--radius-sm)",
-                    }}
-                  >
-                    <div className="flex items-center gap-2" style={{ minWidth: 0 }}>
-                      <span
-                        aria-hidden="true"
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: "50%",
-                          backgroundColor: color.hex,
-                          border: "1px solid var(--border-default)",
-                          flexShrink: 0,
-                        }}
-                      />
-                      <div style={{ minWidth: 0 }}>
-                        <p
-                          style={{
-                            margin: 0,
-                            fontWeight: 800,
-                            fontSize: "0.78rem",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {color.name}
-                        </p>
-                        <p style={{ margin: "2px 0 0", fontSize: "0.68rem", opacity: 0.5 }}>
-                          {effectiveGroup === "light" ? "Sáng" : "Tối"}
-                        </p>
-                      </div>
-                    </div>
-                    <select
-                      className="input"
-                      value={color.colorGroup ?? "auto"}
-                      onChange={(event) => {
-                        void updateColorGroup(color.name, event.target.value as StoreColorGroup);
+              {storeColors
+                .filter((color) => selectedColorIds.has(color.id))
+                .map((color) => {
+                  const effectiveGroup = effectiveColorGroups.get(color.id) ?? "dark";
+                  return (
+                    <div
+                      key={color.id}
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "minmax(0, 1fr) 112px",
+                        gap: 10,
+                        alignItems: "center",
+                        padding: "8px 10px",
+                        border: "1px solid var(--border-default)",
+                        borderRadius: "var(--radius-sm)",
                       }}
-                      style={{ height: 34, fontSize: "0.75rem", padding: "0 8px" }}
                     >
-                      <option value="auto">Auto</option>
-                      <option value="light">Sáng</option>
-                      <option value="dark">Tối</option>
-                    </select>
-                  </div>
-                );
-              })}
+                      <div className="flex items-center gap-2" style={{ minWidth: 0 }}>
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: 18,
+                            height: 18,
+                            borderRadius: "50%",
+                            backgroundColor: color.hex,
+                            border: "1px solid var(--border-default)",
+                            flexShrink: 0,
+                          }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <p
+                            style={{
+                              margin: 0,
+                              fontWeight: 800,
+                              fontSize: "0.78rem",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {color.name}
+                          </p>
+                          <p style={{ margin: "2px 0 0", fontSize: "0.68rem", opacity: 0.5 }}>
+                            {effectiveGroup === "light" ? "Sáng" : "Tối"}
+                          </p>
+                        </div>
+                      </div>
+                      <select
+                        className="input"
+                        value={color.colorGroup ?? "auto"}
+                        onChange={(event) => {
+                          void updateColorGroup(color.name, event.target.value as StoreColorGroup);
+                        }}
+                        style={{ height: 34, fontSize: "0.75rem", padding: "0 8px" }}
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="light">Sáng</option>
+                        <option value="dark">Tối</option>
+                      </select>
+                    </div>
+                  );
+                })}
             </div>
           </div>
 
@@ -2064,6 +2377,14 @@ export default function Step3PreviewPage() {
                     <MockupGallery
                       draftId={draftId as string}
                       images={allMockupImages.filter((img) => {
+                        if (
+                          activePublishUnit &&
+                          !activePublishUnit.draftDesigns.some(
+                            (design) => design.id === img.draftDesignId,
+                          )
+                        ) {
+                          return false;
+                        }
                         return storeColors.some(
                           (c) =>
                             selectedColorIds.has(c.id) &&

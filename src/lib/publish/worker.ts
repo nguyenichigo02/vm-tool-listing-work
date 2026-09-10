@@ -906,7 +906,7 @@ export async function runPublishWorker(
         // carries the full Color + Size + SKU + price matrix. Falls back to a
         // colors-only payload when the catalog can't be resolved.
         try {
-          variantPlan = await resolveShopifyVariantPlan(draft, store.id);
+          variantPlan = await resolveShopifyVariantPlan(draft, store.id, listingColorNames);
         } catch (err) {
           console.warn(
             "[PublishWorker] Failed to resolve Shopify variant plan, falling back to colors-only:",
@@ -1380,15 +1380,18 @@ export async function runPrintifyStage(
           );
 
           const globalColorGroupOverrides = await loadColorGroupOverrideMap(store.tenantId);
+          const selectedVariantIds = new Set(variantIds);
           return {
             imageGroups: buildPairedPrintifyImageGroups({
               lightImageId,
               darkImageId,
-              variants: cachedVariants.map((variant) => ({
-                id: variant.variantId,
-                colorName: variant.colorName,
-                colorHex: variant.colorHex,
-              })),
+              variants: cachedVariants
+                .filter((variant) => selectedVariantIds.has(variant.variantId))
+                .map((variant) => ({
+                  id: variant.variantId,
+                  colorName: variant.colorName,
+                  colorHex: variant.colorHex,
+                })),
               storeColors: effectiveStoreColors,
               globalColorGroupOverrides,
             }),
@@ -1427,7 +1430,14 @@ export async function runPrintifyStage(
     const customMockupPlacementData = !effectivePlacementData
       ? await resolveCustomMockupPlacementData({
           draftId: draft.id,
-          colorIds: draft.enabledColorIds ?? [],
+          colorIds: ((draft.store as any)?.colors ?? [])
+            .filter((color: any) =>
+              listing.variants.some(
+                (variant: any) =>
+                  normalizeColorName(variant.colorName) === normalizeColorName(color.name),
+              ),
+            )
+            .map((color: any) => color.id),
           design: targetDesign ? { width: targetDesign.width, height: targetDesign.height } : null,
           printAreaByView,
         })
@@ -1494,11 +1504,10 @@ export async function runPrintifyStage(
         });
 
         // 3. Extract colors & sizes from draft
-        const enabledColorIdSet = new Set(draft.enabledColorIds ?? []);
         const storeColors = (draft.store as any)?.colors ?? [];
-        const selectedColorNames: string[] = storeColors
-          .filter((c: any) => enabledColorIdSet.has(c.id))
-          .map((c: any) => c.name);
+        const selectedColorNames: string[] = Array.from(
+          new Set(listing.variants.map((variant: any) => variant.colorName)),
+        );
 
         // 4. Per-color sizes or global fallback (shared with Shopify variant plan)
         const sizesByColor = draft.enabledSizesByColor as Record<string, string[]> | null;
@@ -2884,16 +2893,15 @@ async function resolvePrintifyProductPublishInput(input: {
     },
   );
 
-  const enabledColorIdSet = new Set(input.draft.enabledColorIds ?? []);
   const storeColors = ((input.draft.store as any)?.colors ?? []) as StoreColorForGrouping[];
   const selectedColorNames =
-    storeColors.length > 0
-      ? storeColors
-          .filter((color: any) => enabledColorIdSet.has(color.id))
-          .map((color: any) => color.name)
-      : Array.from(
-          new Set((input.listing.variants ?? []).map((variant: any) => variant.colorName)),
-        );
+    (input.listing.variants ?? []).length > 0
+      ? Array.from(
+          new Set<string>((input.listing.variants ?? []).map((variant: any) => variant.colorName)),
+        )
+      : storeColors
+          .filter((color: any) => (input.draft.enabledColorIds ?? []).includes(color.id))
+          .map((color: any) => color.name);
   if (selectedColorNames.length === 0) {
     throw new Error("No selected colors for Printify publish");
   }
@@ -2984,11 +2992,13 @@ async function resolvePrintifyProductPublishInput(input: {
     imageGroups = buildPairedPrintifyImageGroups({
       lightImageId,
       darkImageId,
-      variants: cachedVariants.map((variant) => ({
-        id: variant.variantId,
-        colorName: variant.colorName,
-        colorHex: variant.colorHex,
-      })),
+      variants: cachedVariants
+        .filter((variant) => enabledSet.has(variant.variantId))
+        .map((variant) => ({
+          id: variant.variantId,
+          colorName: variant.colorName,
+          colorHex: variant.colorHex,
+        })),
       storeColors: effectiveStoreColors,
       globalColorGroupOverrides: input.globalColorGroupOverrides,
     });
@@ -3360,6 +3370,7 @@ async function resolveShopifyVariantPlan(
   // biome-ignore lint/suspicious/noExplicitAny: prisma draft shape, matches runPrintifyStage convention
   draft: any,
   storeId: string,
+  listingColorNames: string[],
 ): Promise<ShopifyVariantPlanItem[] | null> {
   const template = draft.template;
   const blueprintId = template?.printifyBlueprintId ?? 0;
@@ -3391,12 +3402,7 @@ async function resolveShopifyVariantPlan(
     preferredAccountId: merchantAccountId,
   });
 
-  const enabledColorIdSet = new Set(draft.enabledColorIds ?? []);
-  const storeColors =
-    (draft.store as { colors?: Array<{ id: string; name: string }> } | null)?.colors ?? [];
-  const selectedColorNames = storeColors
-    .filter((c) => enabledColorIdSet.has(c.id))
-    .map((c) => c.name);
+  const selectedColorNames = [...new Set(listingColorNames)];
   if (selectedColorNames.length === 0) return null;
 
   const sizesByColor = draft.enabledSizesByColor as Record<string, string[]> | null;

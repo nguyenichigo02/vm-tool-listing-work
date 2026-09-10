@@ -10,6 +10,7 @@ import { normalizeColorKey } from "@/lib/printify/catalog-variant-lookup";
 import { readVariantCatalogForSelectionWithStatus } from "@/lib/printify/variant-catalog";
 import { buildAvailableWizardColors } from "@/lib/wizard/available-colors";
 import { getWizardAccessState, WizardDraftLockedError } from "@/lib/wizard/publish-lock";
+import { getPairedDraftDesignIds, getPublishUnitColorUnion } from "@/lib/wizard/publish-units";
 
 export const runtime = "nodejs";
 
@@ -118,6 +119,17 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     typeof body === "object" && body !== null && "catalogColorKey" in body
       ? normalizeColorKey(String((body as { catalogColorKey?: unknown }).catalogColorKey ?? ""))
       : "";
+  const unitType =
+    typeof body === "object" && body !== null && "unitType" in body
+      ? String((body as { unitType?: unknown }).unitType ?? "")
+      : "";
+  const unitId =
+    typeof body === "object" && body !== null && "unitId" in body
+      ? String((body as { unitId?: unknown }).unitId ?? "")
+      : "";
+  if ((unitType || unitId) && (!unitId || (unitType !== "PAIR" && unitType !== "DESIGN"))) {
+    return NextResponse.json({ error: "Valid unitType and unitId are required" }, { status: 400 });
+  }
   if (!catalogColorKey) {
     return NextResponse.json({ error: "catalogColorKey is required" }, { status: 400 });
   }
@@ -191,14 +203,62 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             },
           });
 
-      const selectedColorIds = [
-        ...new Set([
-          ...(loaded.draft.enabledColorIds ?? []).filter((colorId) =>
-            currentStoreColorIds.has(colorId),
-          ),
-          storeColor.id,
-        ]),
-      ];
+      let unitEnabledColorIds: string[];
+      let selectedColorIds: string[];
+      if (unitType === "PAIR") {
+        const pair = loaded.draft.designPairs.find((entry) => entry.id === unitId);
+        if (!pair) throw new Error("Publish unit not found");
+        unitEnabledColorIds = [...new Set([...pair.enabledColorIds, storeColor.id])];
+        await tx.wizardDraftDesignPair.update({
+          where: { id: pair.id },
+          data: { enabledColorIds: unitEnabledColorIds },
+        });
+      } else if (unitType === "DESIGN") {
+        const pairedIds = getPairedDraftDesignIds(loaded.draft.designPairs);
+        const draftDesign = loaded.draft.draftDesigns.find((entry) => entry.id === unitId);
+        if (!draftDesign || pairedIds.has(unitId)) throw new Error("Publish unit not found");
+        unitEnabledColorIds = [...new Set([...draftDesign.enabledColorIds, storeColor.id])];
+        await tx.wizardDraftDesign.update({
+          where: { id: draftDesign.id },
+          data: { enabledColorIds: unitEnabledColorIds },
+        });
+      } else {
+        unitEnabledColorIds = [
+          ...new Set([
+            ...(loaded.draft.enabledColorIds ?? []).filter((colorId) =>
+              currentStoreColorIds.has(colorId),
+            ),
+            storeColor.id,
+          ]),
+        ];
+        await Promise.all([
+          tx.wizardDraftDesign.updateMany({
+            where: { draftId },
+            data: { enabledColorIds: unitEnabledColorIds },
+          }),
+          tx.wizardDraftDesignPair.updateMany({
+            where: { draftId },
+            data: { enabledColorIds: unitEnabledColorIds },
+          }),
+        ]);
+      }
+      const [nextDraftDesigns, nextDesignPairs] = await Promise.all([
+        tx.wizardDraftDesign.findMany({
+          where: { draftId },
+          select: { id: true, enabledColorIds: true },
+        }),
+        tx.wizardDraftDesignPair.findMany({
+          where: { draftId },
+          select: {
+            id: true,
+            baseName: true,
+            lightDraftDesignId: true,
+            darkDraftDesignId: true,
+            enabledColorIds: true,
+          },
+        }),
+      ]);
+      selectedColorIds = getPublishUnitColorUnion(nextDraftDesigns, nextDesignPairs);
       const nextSizeMap: Record<string, string[]> = { ...currentSizeMap };
       if (
         !Array.isArray(nextSizeMap[storeColor.name]) ||
@@ -263,7 +323,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         select: { enabledColorIds: true, enabledSizes: true, enabledSizesByColor: true },
       });
 
-      return { storeColor, updatedDraft };
+      return { storeColor, updatedDraft, unitEnabledColorIds };
     });
 
     const finalColors = buildAvailableWizardColors({
@@ -301,6 +361,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           sortOrder: result.storeColor.sortOrder,
         },
         enabledColorIds: result.updatedDraft.enabledColorIds,
+        unitEnabledColorIds: result.unitEnabledColorIds,
         enabledSizes: result.updatedDraft.enabledSizes,
         enabledSizesByColor: result.updatedDraft.enabledSizesByColor,
         customMockupCoverage: registeredColor.customMockupCoverage,
@@ -329,6 +390,18 @@ async function loadDraftColorContext(draftId: string, tenantId: string) {
     include: {
       draftMockupItems: {
         select: { colorId: true },
+      },
+      draftDesigns: {
+        select: { id: true, enabledColorIds: true },
+      },
+      designPairs: {
+        select: {
+          id: true,
+          baseName: true,
+          lightDraftDesignId: true,
+          darkDraftDesignId: true,
+          enabledColorIds: true,
+        },
       },
       template: {
         include: {

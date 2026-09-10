@@ -10,7 +10,11 @@ import type { DesignMeta, PlacementData } from "@/lib/placement/types";
 import { DEFAULT_PRINT_AREA } from "@/lib/placement/types";
 import { validatePlacementSet } from "@/lib/placement/validate";
 import type { PrintifyVariantLimitResult } from "@/lib/printify/variant-limit";
-import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
+import {
+  getIndependentDraftDesigns,
+  getWizardPublishUnits,
+  hasAiTitle,
+} from "@/lib/wizard/publish-units";
 
 type VariantLimitChecklistInput = PrintifyVariantLimitResult & {
   commercialCacheFresh?: boolean;
@@ -69,6 +73,7 @@ export async function buildChecklist(
     baseName: string;
     lightDraftDesignId: string;
     darkDraftDesignId: string;
+    enabledColorIds?: string[];
     aiContent?: { title?: string } | null;
   }> = Array.isArray(draft.designPairs) ? draft.designPairs : [];
   const hasPairs = designPairs.length > 0;
@@ -76,6 +81,15 @@ export async function buildChecklist(
     Array.isArray(draft.draftDesigns) ? draft.draftDesigns : [],
     designPairs,
   );
+  const publishUnits = getWizardPublishUnits(
+    Array.isArray(draft.draftDesigns) ? draft.draftDesigns : [],
+    designPairs,
+    draft.enabledColorIds,
+  );
+  const colorsForIds = (colorIds: readonly string[] | null | undefined) => {
+    const ids = new Set(colorIds ?? []);
+    return effectiveStoreColors.filter((color) => ids.has(color.id));
+  };
 
   // Resolve effective color groups when pairs exist
   let effectiveColorGroups: Map<string, EffectiveColorGroup> | null = null;
@@ -99,11 +113,12 @@ export async function buildChecklist(
     if (!darkJob || darkJob.status.toLowerCase() !== "completed") return false;
 
     if (effectiveColorGroups) {
-      const lightColorNames = selectedColors
-        .filter((c) => effectiveColorGroups!.get(c.id) === "light")
+      const pairSelectedColors = colorsForIds(pair.enabledColorIds ?? draft.enabledColorIds);
+      const lightColorNames = pairSelectedColors
+        .filter((c) => effectiveColorGroups?.get(c.id) === "light")
         .map((c) => normalizeColorName(c.name));
-      const darkColorNames = selectedColors
-        .filter((c) => effectiveColorGroups!.get(c.id) === "dark")
+      const darkColorNames = pairSelectedColors
+        .filter((c) => effectiveColorGroups?.get(c.id) === "dark")
         .map((c) => normalizeColorName(c.name));
 
       const lightMockupColors = new Set(
@@ -141,12 +156,17 @@ export async function buildChecklist(
       includedImages.map((image) => normalizeColorName(image.colorName)),
     );
 
-    return selectedColors.every((color) => colorsWithMockup.has(normalizeColorName(color.name)));
+    const designSelectedColors = colorsForIds(draftDesign.enabledColorIds ?? draft.enabledColorIds);
+    return (
+      designSelectedColors.length > 0 &&
+      designSelectedColors.every((color) => colorsWithMockup.has(normalizeColorName(color.name)))
+    );
   });
 
   const hasPublishUnits = designPairs.length + independentDraftDesigns.length > 0;
+  const allPublishUnitsHaveColors = publishUnits.every((unit) => unit.enabledColorIds.length > 0);
   const mockupsMatchColors =
-    selectedColors.length > 0 &&
+    allPublishUnitsHaveColors &&
     hasPublishUnits &&
     pairMockupsMatchColors &&
     independentMockupsMatchColors;
@@ -160,9 +180,16 @@ export async function buildChecklist(
   // Color group balance: when pairs exist, must have at least one light and one dark color
   let colorGroupsBalanced = true;
   if (hasPairs && effectiveColorGroups) {
-    const hasLight = selectedColors.some((c) => effectiveColorGroups!.get(c.id) === "light");
-    const hasDark = selectedColors.some((c) => effectiveColorGroups!.get(c.id) === "dark");
-    colorGroupsBalanced = hasLight && hasDark;
+    colorGroupsBalanced = designPairs.every((pair) => {
+      const pairSelectedColors = colorsForIds(pair.enabledColorIds ?? draft.enabledColorIds);
+      const hasLight = pairSelectedColors.some(
+        (color) => effectiveColorGroups?.get(color.id) === "light",
+      );
+      const hasDark = pairSelectedColors.some(
+        (color) => effectiveColorGroups?.get(color.id) === "dark",
+      );
+      return hasLight && hasDark;
+    });
   }
 
   let placementValid = true;
@@ -212,6 +239,7 @@ export async function buildChecklist(
     placementValid,
     mockupsNotStale,
     colorGroupsBalanced,
+    allPublishUnitsHaveColors,
     variantCount: input.variantLimit?.selectedCount ?? null,
     variantLimit: input.variantLimit?.limit ?? 100,
     variantExcessCount: input.variantLimit?.excessCount ?? 0,

@@ -1492,6 +1492,80 @@ a:focus-visible {
   border-color: var(--border-hover);
 }
 
+/* ============================================================
+   WIZARD PUBLISH UNIT PICKER — independent listing color sets
+   ============================================================ */
+
+.wizard-publish-unit__option {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.wizard-publish-unit__header-icon {
+  color: var(--color-wise-dark-green);
+}
+
+.wizard-publish-unit__count {
+  color: var(--text-secondary);
+}
+
+.wizard-publish-unit__count[data-active="true"] {
+  color: var(--color-wise-dark-green);
+}
+
+.wizard-publish-unit__option:hover {
+  background-color: rgba(159, 232, 112, 0.08);
+  border-color: var(--border-hover);
+}
+
+.wizard-publish-unit__option[data-active="true"] {
+  background-color: rgba(159, 232, 112, 0.12);
+  border-color: var(--color-wise-green);
+  box-shadow: inset 3px 0 0 var(--color-wise-green);
+}
+
+.wizard-publish-unit__option[data-active="true"]:hover {
+  background-color: rgba(159, 232, 112, 0.16);
+}
+
+.wizard-publish-unit__option:focus-visible {
+  outline: 2px solid var(--color-wise-green);
+  outline-offset: 2px;
+}
+
+.wizard-publish-unit__option:active {
+  transform: translateY(1px);
+}
+
+.dark .wizard-publish-unit__option:hover {
+  background-color: rgba(159, 232, 112, 0.12);
+}
+
+.dark .wizard-publish-unit__header-icon,
+.dark .wizard-publish-unit__count[data-active="true"] {
+  color: var(--color-wise-green);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wizard-publish-unit__option {
+    transition: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wizard-color-picker__catalog-trigger,
   .wizard-color-picker__row,

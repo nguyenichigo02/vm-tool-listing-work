@@ -94,6 +94,7 @@ interface DraftDesignEntry {
   id: string;
   designId: string;
   sortOrder: number;
+  enabledColorIds?: string[];
   aiContent?: unknown | null;
   design?: {
     id: string;
@@ -509,6 +510,7 @@ export default function Step5ReviewPage() {
       baseName: string;
       lightDraftDesignId: string;
       darkDraftDesignId: string;
+      enabledColorIds?: string[];
       lightDesign?: any;
       darkDesign?: any;
       aiContent?: any;
@@ -694,6 +696,13 @@ export default function Step5ReviewPage() {
     if (!activeDesign || pairedDraftDesignIds.has(activeDesign.id)) return null;
     return independentDesigns.find((draftDesign) => draftDesign.id === activeDesign.id) ?? null;
   }, [activeDesign, independentDesigns, pairedDraftDesignIds]);
+  const activeColorIds = new Set(
+    activePair?.enabledColorIds ??
+      activeIndependentDesign?.enabledColorIds ??
+      draft?.enabledColorIds ??
+      [],
+  );
+  const activeColors = storeColors.filter((color) => activeColorIds.has(color.id));
 
   const aiContent = useMemo(() => {
     if (activePair) return (activePair.aiContent as AiContent | null) || null;
@@ -797,7 +806,15 @@ export default function Step5ReviewPage() {
   const summaryListingsCount = designPairs.length + independentCount;
   const selectedMockupColorCount = useMemo(() => {
     const allMockupImages: MockupImage[] = [];
+    const activeDesignIds = new Set(
+      activePair
+        ? [activePair.lightDraftDesignId, activePair.darkDraftDesignId]
+        : activeIndependentDesign
+          ? [activeIndependentDesign.id]
+          : [],
+    );
     for (const entry of selectedDraftDesigns) {
+      if (!activeDesignIds.has(entry.id)) continue;
       const job = latestMockupJobByDesign.get(entry.id);
       if (job && job.status.toLowerCase() === "completed") {
         for (const img of job.images ?? []) {
@@ -807,12 +824,18 @@ export default function Step5ReviewPage() {
         }
       }
     }
-    return colors.filter((color) =>
+    return activeColors.filter((color) =>
       allMockupImages.some(
         (image) => normalizeColorName(image.colorName) === normalizeColorName(color.name),
       ),
     ).length;
-  }, [colors, selectedDraftDesigns, latestMockupJobByDesign]);
+  }, [
+    activeColors,
+    activePair,
+    activeIndependentDesign,
+    selectedDraftDesigns,
+    latestMockupJobByDesign,
+  ]);
 
   const isLoadingPage = loading || !draft;
   const allListingsPublished = overallPublishStatus === "SUCCESS";
@@ -1168,7 +1191,7 @@ export default function Step5ReviewPage() {
     <div>
       <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 4px" }}>Review</h2>
       <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 24px" }}>
-        {overallSummaryLabel}. Tất cả listings dùng chung template, màu sắc và placement.
+        {overallSummaryLabel}. Các listing dùng chung template và placement, nhưng có bộ màu riêng.
       </p>
 
       {selectedDraftDesigns.length === 0 && (
@@ -1217,7 +1240,7 @@ export default function Step5ReviewPage() {
             )}
             <ChecklistItem
               ok={localChecklist.mockupsMatchColors}
-              label={`Mockup khớp số màu của design đang chọn (${selectedMockupColorCount}/${colors.length})`}
+              label={`Mockup khớp số màu của listing đang chọn (${selectedMockupColorCount}/${activeColors.length})`}
               linkLabel="Fix ở Mockups"
               linkHref={`/wizard/${draftId}/step-3`}
             />
@@ -1920,7 +1943,7 @@ export default function Step5ReviewPage() {
             </div>
             <div style={{ lineHeight: 1.8 }}>
               • Product: {selectedTemplateBlueprint || "—"}
-              <br />• Colors: {colors.length} màu
+              <br />• Colors (listing đang chọn): {activeColors.length} màu
               <br />• Sizes: {selectedSizesCount} size
               <br />• Mockups: {activeMockups.length} ảnh cho design đang chọn
               <br />• Base Price: ${formatPriceDisplay(price)}

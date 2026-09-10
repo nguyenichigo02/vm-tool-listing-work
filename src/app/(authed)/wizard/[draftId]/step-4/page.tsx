@@ -44,6 +44,7 @@ interface PairContentEntry {
   darkDraftDesignId: string;
   sortOrder?: number | null;
   aiContent?: unknown | null;
+  enabledColorIds?: string[];
   lightDesign?: { design?: { name?: string | null } | null } | null;
   darkDesign?: { design?: { name?: string | null } | null } | null;
 }
@@ -53,6 +54,7 @@ interface DraftDesignEntry {
   designId: string;
   sortOrder?: number | null;
   aiContent?: unknown | null;
+  enabledColorIds?: string[];
   design?: { name?: string | null } | null;
 }
 
@@ -67,6 +69,7 @@ export default function Step5ContentPage() {
       id: string;
       name: string;
       aiContent: any;
+      enabledColorIds: string[];
     }> = [];
 
     const sortedPairs = [...((draft?.designPairs ?? []) as PairContentEntry[])].sort(
@@ -79,13 +82,15 @@ export default function Step5ContentPage() {
         id: pair.id,
         name: pair.baseName,
         aiContent: pair.aiContent,
+        enabledColorIds: pair.enabledColorIds ?? draft?.enabledColorIds ?? [],
       });
     }
 
     const childRows = (draft?.draftDesigns ?? []) as DraftDesignEntry[];
     if (childRows.length > 0) {
-      const sortedIndependents = getIndependentDraftDesigns(childRows, sortedPairs)
-        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+      const sortedIndependents = getIndependentDraftDesigns(childRows, sortedPairs).sort(
+        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+      );
       for (const draftDesign of sortedIndependents) {
         list.push({
           key: `independent:${draftDesign.id}`,
@@ -93,6 +98,7 @@ export default function Step5ContentPage() {
           id: draftDesign.id,
           name: draftDesign.design?.name ?? "Design",
           aiContent: draftDesign.aiContent,
+          enabledColorIds: draftDesign.enabledColorIds ?? draft?.enabledColorIds ?? [],
         });
       }
     } else if (draft?.designId && list.length === 0) {
@@ -102,6 +108,7 @@ export default function Step5ContentPage() {
         id: draft.id,
         name: draft.design?.name ?? "Design",
         aiContent: draft.aiContent,
+        enabledColorIds: draft.enabledColorIds ?? [],
       });
     }
 
@@ -116,9 +123,12 @@ export default function Step5ContentPage() {
   const initialTags = existingTags.length > 0 ? existingTags : templateDefaultTags;
   const existingTagsKey = existingTags.join("\u0000");
   const templateDefaultTagsKey = templateDefaultTags.join("\u0000");
-  const templateDefaultCollections = normalizeOrganizationCollections(draft?.template?.defaultCollections);
+  const templateDefaultCollections = normalizeOrganizationCollections(
+    draft?.template?.defaultCollections,
+  );
   const existingCollections = normalizeOrganizationCollections(existing?.collections || []);
-  const initialCollections = existingCollections.length > 0 ? existingCollections : templateDefaultCollections;
+  const initialCollections =
+    existingCollections.length > 0 ? existingCollections : templateDefaultCollections;
   const existingCollectionsKey = existingCollections.join("\u0000");
   const templateDefaultCollectionsKey = templateDefaultCollections.join("\u0000");
 
@@ -135,16 +145,19 @@ export default function Step5ContentPage() {
     if (!existing) {
       return Boolean(
         content.title.trim() ||
-        content.description.trim() ||
-        content.tags.length > 0 ||
-        content.collections.length > 0 ||
-        content.altText.trim()
+          content.description.trim() ||
+          content.tags.length > 0 ||
+          content.collections.length > 0 ||
+          content.altText.trim(),
       );
     }
     const titleChanged = content.title !== (existing.title || "");
     const descChanged = content.description !== (existing.description || "");
-    const tagsChanged = JSON.stringify(content.tags) !== JSON.stringify(normalizeTags(existing.tags || []));
-    const collsChanged = JSON.stringify(content.collections) !== JSON.stringify(normalizeOrganizationCollections(existing.collections || []));
+    const tagsChanged =
+      JSON.stringify(content.tags) !== JSON.stringify(normalizeTags(existing.tags || []));
+    const collsChanged =
+      JSON.stringify(content.collections) !==
+      JSON.stringify(normalizeOrganizationCollections(existing.collections || []));
     const altChanged = content.altText !== (existing.altText || "");
     return titleChanged || descChanged || tagsChanged || collsChanged || altChanged;
   }, [content, existing]);
@@ -173,7 +186,15 @@ export default function Step5ContentPage() {
       altText: existing?.altText || "",
     });
     setState(existing?.title ? "ready" : "empty");
-  }, [activeTabKey, draft?.id, existing?.title, existingTagsKey, templateDefaultTagsKey, existingCollectionsKey, templateDefaultCollectionsKey]);
+  }, [
+    activeTabKey,
+    draft?.id,
+    existing?.title,
+    existingTagsKey,
+    templateDefaultTagsKey,
+    existingCollectionsKey,
+    templateDefaultCollectionsKey,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -216,7 +237,10 @@ export default function Step5ContentPage() {
         ...content,
         tags: mergeOptimizedTags([], content.tags),
         collections: normalizeOrganizationCollections(content.collections),
-        source: (state === "manual-edit" ? "manual" : existing?.source) as "ai" | "manual" | undefined,
+        source: (state === "manual-edit" ? "manual" : existing?.source) as
+          | "ai"
+          | "manual"
+          | undefined,
       };
 
       try {
@@ -382,7 +406,10 @@ export default function Step5ContentPage() {
         ...content,
         tags: mergeOptimizedTags([], content.tags),
         collections: normalizeOrganizationCollections(content.collections),
-        source: (state === "manual-edit" ? "manual" : existing?.source) as "ai" | "manual" | undefined,
+        source: (state === "manual-edit" ? "manual" : existing?.source) as
+          | "ai"
+          | "manual"
+          | undefined,
       };
       try {
         await saveTabContent(contentToSave);
@@ -418,13 +445,19 @@ export default function Step5ContentPage() {
         body: JSON.stringify({
           title: content.title,
           descriptionHtml: content.description,
-          productType: draft?.template?.blueprintTitle ?? draft?.store?.template?.blueprintTitle ?? "",
+          productType:
+            draft?.template?.blueprintTitle ?? draft?.store?.template?.blueprintTitle ?? "",
           canonicalProductType: null,
           currentTags: content.tags,
           currentCollections: content.collections,
-          designContext: activeTab?.kind === "pair"
-            ? `${activeTab.name}`
-            : activeTab?.name ?? draft?.design?.name ?? null,
+          selectedColors:
+            draft?.store?.colors
+              ?.filter((color) => activeTab?.enabledColorIds.includes(color.id))
+              .map((color) => color.name) ?? [],
+          designContext:
+            activeTab?.kind === "pair"
+              ? `${activeTab.name}`
+              : (activeTab?.name ?? draft?.design?.name ?? null),
           niche: null,
         }),
       });
@@ -507,7 +540,14 @@ export default function Step5ContentPage() {
           <label style={{ fontWeight: 600, fontSize: "0.85rem" }}>
             Tags ({content.tags.length}/{MAX_TAGS})
             {content.tags.length >= MAX_TAGS && (
-              <span style={{ color: "var(--color-warning, #f59e0b)", fontWeight: 400, marginLeft: 8, fontSize: "0.78rem" }}>
+              <span
+                style={{
+                  color: "var(--color-warning, #f59e0b)",
+                  fontWeight: 400,
+                  marginLeft: 8,
+                  fontSize: "0.78rem",
+                }}
+              >
                 Đã đạt giới hạn Shopify
               </span>
             )}
@@ -529,10 +569,26 @@ export default function Step5ContentPage() {
             <span
               key={tag}
               className="flex items-center gap-1"
-              style={{ padding: "4px 10px", borderRadius: "var(--radius-sm)", backgroundColor: "var(--bg-tertiary)", fontSize: "0.78rem", fontWeight: 500 }}
+              style={{
+                padding: "4px 10px",
+                borderRadius: "var(--radius-sm)",
+                backgroundColor: "var(--bg-tertiary)",
+                fontSize: "0.78rem",
+                fontWeight: 500,
+              }}
             >
               {tag}
-              <button onClick={() => removeTag(tag)} style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex", opacity: 0.5 }}>
+              <button
+                onClick={() => removeTag(tag)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "flex",
+                  opacity: 0.5,
+                }}
+              >
                 <X size={12} />
               </button>
             </span>
@@ -545,7 +601,10 @@ export default function Step5ContentPage() {
             value={tagInput}
             onChange={(e) => setTagInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") { e.preventDefault(); addTag(); }
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addTag();
+              }
             }}
             placeholder="Thêm tag..."
             style={{ flex: 1 }}
@@ -571,10 +630,26 @@ export default function Step5ContentPage() {
             <span
               key={collection}
               className="flex items-center gap-1"
-              style={{ padding: "4px 10px", borderRadius: "var(--radius-sm)", backgroundColor: "var(--bg-tertiary)", fontSize: "0.78rem", fontWeight: 500 }}
+              style={{
+                padding: "4px 10px",
+                borderRadius: "var(--radius-sm)",
+                backgroundColor: "var(--bg-tertiary)",
+                fontSize: "0.78rem",
+                fontWeight: 500,
+              }}
             >
               {collection}
-              <button onClick={() => removeCollection(collection)} style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex", opacity: 0.5 }}>
+              <button
+                onClick={() => removeCollection(collection)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "flex",
+                  opacity: 0.5,
+                }}
+              >
                 <X size={12} />
               </button>
             </span>
@@ -587,7 +662,10 @@ export default function Step5ContentPage() {
             value={collectionInput}
             onChange={(e) => setCollectionInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") { e.preventDefault(); addCollection(); }
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addCollection();
+              }
             }}
             placeholder="Thêm collection..."
             style={{ flex: 1 }}
@@ -608,7 +686,9 @@ export default function Step5ContentPage() {
       <div>
         <label style={{ fontWeight: 600, fontSize: "0.85rem", display: "block", marginBottom: 6 }}>
           Alt Text (SEO)
-          <span style={{ opacity: 0.4, fontWeight: 400, marginLeft: 8 }}>{content.altText.length}/512</span>
+          <span style={{ opacity: 0.4, fontWeight: 400, marginLeft: 8 }}>
+            {content.altText.length}/512
+          </span>
         </label>
         <input
           type="text"
@@ -631,17 +711,33 @@ export default function Step5ContentPage() {
         {state === "ready" && (
           <div className="flex items-center gap-2">
             {cached && (
-              <span className="flex items-center gap-1" style={{ fontSize: "0.75rem", color: "var(--color-wise-green)", fontWeight: 600 }}>
+              <span
+                className="flex items-center gap-1"
+                style={{ fontSize: "0.75rem", color: "var(--color-wise-green)", fontWeight: 600 }}
+              >
                 <Zap size={12} /> Cached
               </span>
             )}
-            <button className="btn btn-secondary" onClick={handleGenerateAI} style={{ fontSize: "0.8rem" }}>
+            <button
+              className="btn btn-secondary"
+              onClick={handleGenerateAI}
+              style={{ fontSize: "0.8rem" }}
+            >
               <RefreshCw size={14} /> Regenerate AI
             </button>
-            <button className="btn btn-secondary" onClick={() => setState("manual-edit")} style={{ fontSize: "0.8rem" }}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => setState("manual-edit")}
+              style={{ fontSize: "0.8rem" }}
+            >
               <Pencil size={14} /> Sửa tay
             </button>
-            <button className="btn btn-primary" onClick={handleSaveReady} disabled={saving} style={{ fontSize: "0.8rem" }}>
+            <button
+              className="btn btn-primary"
+              onClick={handleSaveReady}
+              disabled={saving}
+              style={{ fontSize: "0.8rem" }}
+            >
               {saving ? <Loader2 size={14} className="animate-spin" /> : null}
               Lưu
             </button>
@@ -649,7 +745,9 @@ export default function Step5ContentPage() {
         )}
       </div>
       <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 20px" }}>
-        {tabs.length > 1 ? "Tạo nội dung riêng cho từng listing" : "Tạo nội dung SEO bằng AI hoặc viết tay"}
+        {tabs.length > 1
+          ? "Tạo nội dung riêng cho từng listing"
+          : "Tạo nội dung SEO bằng AI hoặc viết tay"}
       </p>
 
       {tabs.length > 1 && (
@@ -709,9 +807,13 @@ export default function Step5ContentPage() {
         <div className="card" style={{ padding: 48, textAlign: "center" }}>
           <div
             style={{
-              width: 64, height: 64, borderRadius: "50%",
+              width: 64,
+              height: 64,
+              borderRadius: "50%",
               background: "linear-gradient(135deg, var(--color-wise-green), #6ba832)",
-              display: "flex", alignItems: "center", justifyContent: "center",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
               margin: "0 auto 16px",
             }}
           >
@@ -722,11 +824,19 @@ export default function Step5ContentPage() {
             AI sẽ viết title, description, tags và alt text dựa trên design & product
           </p>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "center" }}>
-            <button className="btn btn-primary" onClick={handleGenerateAI} style={{ fontSize: "0.9rem", padding: "12px 32px" }}>
+            <button
+              className="btn btn-primary"
+              onClick={handleGenerateAI}
+              style={{ fontSize: "0.9rem", padding: "12px 32px" }}
+            >
               <Wand2 size={18} /> Tạo nội dung AI
             </button>
             <span style={{ opacity: 0.4, fontSize: "0.8rem" }}>hoặc</span>
-            <button className="btn btn-secondary" onClick={() => setState("manual-edit")} style={{ fontSize: "0.85rem" }}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => setState("manual-edit")}
+              style={{ fontSize: "0.85rem" }}
+            >
               <Pencil size={16} /> Viết tay
             </button>
           </div>
@@ -736,7 +846,11 @@ export default function Step5ContentPage() {
       {/* ── AI LOADING ── */}
       {state === "ai-loading" && (
         <div className="card" style={{ padding: 48, textAlign: "center" }}>
-          <Loader2 size={36} className="animate-spin" style={{ margin: "0 auto 16px", display: "block", color: "var(--color-wise-green)" }} />
+          <Loader2
+            size={36}
+            className="animate-spin"
+            style={{ margin: "0 auto 16px", display: "block", color: "var(--color-wise-green)" }}
+          />
           <p style={{ fontWeight: 600 }}>AI đang tạo nội dung…</p>
           <p style={{ opacity: 0.4, fontSize: "0.82rem", marginTop: 6 }}>
             Tự động thử lại nếu bị gián đoạn
@@ -750,28 +864,44 @@ export default function Step5ContentPage() {
           <div
             className="flex items-start gap-3"
             style={{
-              padding: "12px 16px", borderRadius: "var(--radius-sm)",
+              padding: "12px 16px",
+              borderRadius: "var(--radius-sm)",
               backgroundColor: "rgba(239,68,68,0.08)",
               border: "1px solid rgba(239,68,68,0.2)",
               marginBottom: 16,
             }}
           >
-            <AlertTriangle size={16} style={{ color: "var(--color-error)", flexShrink: 0, marginTop: 2 }} />
+            <AlertTriangle
+              size={16}
+              style={{ color: "var(--color-error)", flexShrink: 0, marginTop: 2 }}
+            />
             <div>
               <div style={{ fontWeight: 600, fontSize: "0.85rem" }}>Không tạo được nội dung</div>
-              <div style={{ fontSize: "0.82rem", opacity: 0.8, marginTop: 2 }}>{aiError.userMessage}</div>
+              <div style={{ fontSize: "0.82rem", opacity: 0.8, marginTop: 2 }}>
+                {aiError.userMessage}
+              </div>
               {aiError.supportHint && (
-                <div style={{ fontSize: "0.78rem", opacity: 0.55, marginTop: 6 }}>{aiError.supportHint}</div>
+                <div style={{ fontSize: "0.78rem", opacity: 0.55, marginTop: 6 }}>
+                  {aiError.supportHint}
+                </div>
               )}
             </div>
           </div>
           <div className="flex gap-2">
             {aiError.retryable && (
-              <button className="btn btn-primary" onClick={handleGenerateAI} style={{ fontSize: "0.85rem" }}>
+              <button
+                className="btn btn-primary"
+                onClick={handleGenerateAI}
+                style={{ fontSize: "0.85rem" }}
+              >
                 <RefreshCw size={14} /> Thử lại
               </button>
             )}
-            <button className="btn btn-secondary" onClick={() => setState("manual-edit")} style={{ fontSize: "0.85rem" }}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => setState("manual-edit")}
+              style={{ fontSize: "0.85rem" }}
+            >
               <Pencil size={14} /> Viết tay
             </button>
           </div>
@@ -784,7 +914,11 @@ export default function Step5ContentPage() {
           <div className="flex items-center justify-between" style={{ marginBottom: 20 }}>
             <h3 style={{ margin: 0, fontWeight: 700, fontSize: "0.95rem" }}>Viết tay</h3>
             <div className="flex gap-2">
-              <button className="btn btn-secondary" onClick={handleGenerateAI} style={{ fontSize: "0.8rem" }}>
+              <button
+                className="btn btn-secondary"
+                onClick={handleGenerateAI}
+                style={{ fontSize: "0.8rem" }}
+              >
                 <Wand2 size={14} /> Thử AI
               </button>
               <button
@@ -800,7 +934,16 @@ export default function Step5ContentPage() {
           </div>
 
           {saveError && (
-            <div style={{ marginBottom: 16, padding: "10px 14px", borderRadius: "var(--radius-sm)", backgroundColor: "rgba(239,68,68,0.1)", color: "var(--color-error)", fontSize: "0.82rem" }}>
+            <div
+              style={{
+                marginBottom: 16,
+                padding: "10px 14px",
+                borderRadius: "var(--radius-sm)",
+                backgroundColor: "rgba(239,68,68,0.1)",
+                color: "var(--color-error)",
+                fontSize: "0.82rem",
+              }}
+            >
               {saveError}
             </div>
           )}
@@ -811,9 +954,7 @@ export default function Step5ContentPage() {
 
       {/* ── READY (content exists) ── */}
       {state === "ready" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          {ContentForm}
-        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>{ContentForm}</div>
       )}
     </div>
   );

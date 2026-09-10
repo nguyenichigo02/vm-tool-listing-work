@@ -12,6 +12,14 @@ test("publish route creates listings for both design pairs and independent draft
   assert.match(source, /wizardDraftDesignId/);
 });
 
+test("publish route creates each listing from its own color selection", () => {
+  assert.match(source, /const pairColors = colorsForIds\(pair\.enabledColorIds/);
+  assert.match(source, /const designColors = colorsForIds\(/);
+  assert.match(source, /draftDesign\.enabledColorIds/);
+  assert.match(source, /create: pairColors\.map/);
+  assert.match(source, /create: designColors\.map/);
+});
+
 test("publish route does not require selected design count to equal pairs times two", () => {
   assert.doesNotMatch(
     source,

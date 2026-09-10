@@ -1,19 +1,16 @@
 import { NextResponse } from "next/server";
-import { validateSession } from "@/lib/auth/session";
-import { prisma } from "@/lib/db";
-import { getAiProvider } from "@/lib/ai/factory";
 import { generateCacheKey, getCachedContent, saveToCache } from "@/lib/ai/cache";
 import { parseAIError } from "@/lib/ai/errors";
+import { getAiProvider } from "@/lib/ai/factory";
 import { withRetry } from "@/lib/ai/retry";
 import { recordAiUsageEvent } from "@/lib/ai/usage";
+import { validateSession } from "@/lib/auth/session";
+import { prisma } from "@/lib/db";
+import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 import { getIndependentDraftDesigns, getPairedDraftDesignIds } from "@/lib/wizard/publish-units";
-import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
-export async function POST(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -70,10 +67,13 @@ export async function POST(
   }
 
   // Cast JsonValue to structured fallback
-  const colors =
-    draft.store?.colors
-      ?.filter((c: any) => (draft.enabledColorIds ?? []).includes(c.id))
-      .map((c: any) => c.name) || [];
+  const colorsForIds = (enabledColorIds: readonly string[]) => {
+    const selectedIds = new Set(enabledColorIds);
+    return (
+      draft.store?.colors.filter((color) => selectedIds.has(color.id)).map((color) => color.name) ??
+      []
+    );
+  };
   const placementObj = (draft.placementOverride as { position?: string }) || {};
   const productType = draft.template?.blueprintTitle || draft.store?.name || "T-Shirt";
   const pairedDraftDesignIds = getPairedDraftDesignIds(draft.designPairs);
@@ -157,6 +157,7 @@ export async function POST(
     };
 
     const pairResults = await runWithConcurrency(targetPairs, 3, async (pair) => {
+      const colors = colorsForIds(pair.enabledColorIds ?? draft.enabledColorIds ?? []);
       const { aiContent, cached } = await generateForInput({
         designName: `${pair.baseName} | Light: ${pair.lightDesign.design.name} | Dark: ${pair.darkDesign.design.name}`,
         productType,
@@ -176,6 +177,7 @@ export async function POST(
       targetIndependentDesigns,
       3,
       async (draftDesign) => {
+        const colors = colorsForIds(draftDesign.enabledColorIds ?? draft.enabledColorIds ?? []);
         const { aiContent, cached } = await generateForInput({
           designName: draftDesign.design.name,
           productType,
@@ -241,8 +243,6 @@ async function runWithConcurrency<T, R>(
     await runNext();
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, () => runNext()),
-  );
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => runNext()));
   return results;
 }

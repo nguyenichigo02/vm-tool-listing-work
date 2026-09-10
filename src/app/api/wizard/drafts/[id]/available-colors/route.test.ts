@@ -32,6 +32,15 @@ describe("wizard available colors contract", () => {
     assert.match(stepThreeSource, /mockupsStaleReason:\s*["']colors_changed["']/);
   });
 
+  it("adds catalog colors to the active publish unit only", () => {
+    assert.match(stepThreeSource, /publishUnitColorSelection/);
+    assert.match(stepThreeSource, /unitType:\s*activePublishUnit\.type/);
+    assert.match(stepThreeSource, /unitId:\s*activePublishUnit\.id/);
+    assert.match(routeSource, /if \(unitType === "PAIR"\)/);
+    assert.match(routeSource, /else if \(unitType === "DESIGN"\)/);
+    assert.match(routeSource, /getPublishUnitColorUnion/);
+  });
+
   it("shows a retryable catalog error instead of an empty catalog message", () => {
     assert.match(stepThreeSource, /setAvailableColorsError\(availableColorResult\.error\)/);
     assert.match(colorPickerSource, /catalogError/);

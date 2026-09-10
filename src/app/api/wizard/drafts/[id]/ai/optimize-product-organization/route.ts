@@ -5,8 +5,8 @@ import type { ProductOrganizationInput, ProductOrganizationOptimizer } from "@/l
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { normalizeProductType } from "@/lib/publish/shopify";
-import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
+import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 
 type RequestBody = {
   title?: string;
@@ -29,10 +29,7 @@ function isOrganizationOptimizer(value: unknown): value is ProductOrganizationOp
   );
 }
 
-export async function POST(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -81,16 +78,15 @@ export async function POST(
     canonicalProductType,
     currentTags: Array.isArray(body.currentTags)
       ? body.currentTags.map((tag) => String(tag ?? "").trim()).filter(Boolean)
-      : aiContent.tags ?? [],
+      : (aiContent.tags ?? []),
     currentCollections: normalizeOrganizationCollections(
-      Array.isArray(body.currentCollections) ? body.currentCollections : aiContent.collections ?? [],
+      Array.isArray(body.currentCollections)
+        ? body.currentCollections
+        : (aiContent.collections ?? []),
     ),
-    selectedColors:
-      selectedColors.length > 0
-        ? selectedColors
-        : Array.isArray(body.selectedColors)
-          ? body.selectedColors.map((color) => String(color ?? "").trim()).filter(Boolean)
-          : [],
+    selectedColors: Array.isArray(body.selectedColors)
+      ? body.selectedColors.map((color) => String(color ?? "").trim()).filter(Boolean)
+      : selectedColors,
     designContext: body.designContext ?? primaryDesign?.name ?? null,
     niche: body.niche ?? null,
   };
@@ -99,7 +95,10 @@ export async function POST(
     const { generator } = await getAiProvider(session.tenantId);
     if (!isOrganizationOptimizer(generator)) {
       return NextResponse.json(
-        { error: "optimizer_unavailable", message: "AI provider không hỗ trợ tối ưu organization." },
+        {
+          error: "optimizer_unavailable",
+          message: "AI provider không hỗ trợ tối ưu organization.",
+        },
         { status: 500 },
       );
     }

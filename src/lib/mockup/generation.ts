@@ -28,6 +28,7 @@ import {
 } from "@/lib/printify/variant-catalog";
 import { sseChannels } from "@/lib/sse/channel";
 import { formatTemplateMissing, getTemplateReadiness } from "@/lib/stores/template-readiness";
+import { getPublishUnitForDraftDesign, getWizardPublishUnits } from "@/lib/wizard/publish-units";
 
 const DEFAULT_PLACEMENT_DATA = {
   version: "2.1",
@@ -101,8 +102,11 @@ export async function loadMockupGenerationContext(draftId: string, tenantId: str
       designPairs: {
         orderBy: { sortOrder: "asc" },
         select: {
+          id: true,
+          baseName: true,
           lightDraftDesignId: true,
           darkDraftDesignId: true,
+          enabledColorIds: true,
         },
       },
       template: {
@@ -292,6 +296,41 @@ export async function prepareMockupGeneration(
     printifyColorHexes,
   );
   const globalColorGroupOverrides = await loadColorGroupOverrideMap(context.tenantId);
+  const publishUnits = getWizardPublishUnits(
+    draft.draftDesigns,
+    draft.designPairs,
+    draft.enabledColorIds,
+  );
+  const emptyUnit = publishUnits.find((unit) => unit.enabledColorIds.length === 0);
+  if (emptyUnit) {
+    throw new MockupGenerationError(
+      `${emptyUnit.label} chưa chọn màu.`,
+      400,
+      "PUBLISH_UNIT_HAS_NO_COLORS",
+      { unitType: emptyUnit.type, unitId: emptyUnit.id },
+    );
+  }
+  for (const pair of draft.designPairs) {
+    for (const draftDesignId of [pair.lightDraftDesignId, pair.darkDraftDesignId]) {
+      const filter = resolveColorFilterForDraftDesign({
+        draftDesignId,
+        selectedColorIds: pair.enabledColorIds,
+        storeColors: effectiveStoreColors,
+        pairs: draft.designPairs,
+        globalColorGroupOverrides,
+      });
+      try {
+        assertColorFilterHasColors(filter);
+      } catch {
+        throw new MockupGenerationError(
+          `${pair.baseName} cần ít nhất một màu sáng và một màu tối.`,
+          400,
+          "PAIR_COLOR_GROUP_MISSING",
+          { pairId: pair.id },
+        );
+      }
+    }
+  }
 
   // For Printify path only: validate that selected colors exist in Printify catalog
   if (!isCustom) {
@@ -755,9 +794,22 @@ function getColorFilterForDraftDesign(
   globalColorGroupOverrides: Map<string, EffectiveColorGroup> = new Map(),
 ): PairColorFilterResult {
   const { draft } = context;
+  const publishUnit = draftDesignId
+    ? getPublishUnitForDraftDesign(
+        draftDesignId,
+        draft.draftDesigns,
+        draft.designPairs,
+        draft.enabledColorIds,
+      )
+    : null;
+  const unitColorIds = publishUnit
+    ? publishUnit.type === "PAIR"
+      ? publishUnit.pair.enabledColorIds
+      : publishUnit.draftDesign.enabledColorIds
+    : undefined;
   const filter = resolveColorFilterForDraftDesign({
     draftDesignId,
-    selectedColorIds: draft.enabledColorIds,
+    selectedColorIds: unitColorIds ?? draft.enabledColorIds,
     storeColors,
     pairs: draft.designPairs ?? [],
     globalColorGroupOverrides,
@@ -773,8 +825,6 @@ function resolveVariantIdsForColorFilter(input: {
   storeColors: Array<{ id: string; name: string }>;
   colorFilter: PairColorFilterResult;
 }): number[] {
-  if (!input.colorFilter.colorGroup) return input.enabledVariantIds;
-
   const colorNames = new Set(
     input.storeColors
       .filter((color) => input.colorFilter.colorIds.includes(color.id))
@@ -890,7 +940,10 @@ async function validateCustomMockupCoverage(
   // For each selected color, check if it has at least one COMPOSITE source with a region.
   const effectivePicks = picks.filter((pick, index) => {
     const key = `${pick.colorId}|${pick.mockup.view}`;
-    return picks.findIndex((candidate) => `${candidate.colorId}|${candidate.mockup.view}` === key) === index;
+    return (
+      picks.findIndex((candidate) => `${candidate.colorId}|${candidate.mockup.view}` === key) ===
+      index
+    );
   });
   const colorIds = [...new Set(effectivePicks.map((p) => p.colorId))];
   const colorsWithNoValidRegion = colorIds.filter((colorId) => {

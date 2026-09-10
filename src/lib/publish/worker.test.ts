@@ -197,7 +197,11 @@ describe("Printify Shopify-channel publish branch", () => {
     const stageSource = source.slice(stageStart, stageEnd);
 
     assert.match(source, /buildPairedPrintifyImageGroups/);
-    assert.match(stageSource, /(?:imageGroups =|return) buildPairedPrintifyImageGroups\(/);
+    assert.match(stageSource, /imageGroups:\s*buildPairedPrintifyImageGroups\(/);
+    assert.match(
+      stageSource,
+      /filter\(\(variant\) => selectedVariantIds\.has\(variant\.variantId\)\)/,
+    );
     assert.match(stageSource, /storeColors:\s*effectiveStoreColors/);
     assert.doesNotMatch(stageSource, /resolveColorGroups/);
     assert.doesNotMatch(stageSource, /classifyColorHex/);
@@ -264,7 +268,10 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
   });
 
   it("retains the latest Shopify request telemetry when sync reaches a terminal error", () => {
-    assert.match(channelSource, /let latestShopifySyncProgress: Prisma\.InputJsonObject \| null = null/);
+    assert.match(
+      channelSource,
+      /let latestShopifySyncProgress: Prisma\.InputJsonObject \| null = null/,
+    );
     assert.match(channelSource, /latestShopifySyncProgress = shopifySync/);
     assert.match(
       channelSource,

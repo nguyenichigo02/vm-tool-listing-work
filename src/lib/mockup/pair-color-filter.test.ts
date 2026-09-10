@@ -60,6 +60,18 @@ test("resolveColorFilterForDraftDesign keeps legacy unpaired designs on all sele
   );
 });
 
+test("independent design selection can be a subset of the draft color union", () => {
+  assert.deepEqual(
+    resolveColorFilterForDraftDesign({
+      draftDesignId: "independent",
+      selectedColorIds: ["white", "grey"],
+      storeColors: colors,
+      pairs: [],
+    }),
+    { colorIds: ["white", "grey"], colorGroup: null },
+  );
+});
+
 test("assertColorFilterHasColors blocks empty paired groups", () => {
   assert.throws(
     () => assertColorFilterHasColors({ colorIds: [], colorGroup: "light" }),
