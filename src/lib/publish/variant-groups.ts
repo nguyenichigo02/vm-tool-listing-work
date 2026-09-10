@@ -86,7 +86,10 @@ export function resolveVariantGroupsByColor(input: {
 export function buildPairedPrintifyImageGroups(input: {
   lightImageId: string;
   darkImageId: string;
+  /** All catalog variants required for complete Printify print-area coverage. */
   variants: CachedPrintifyVariantLike[];
+  /** Optional listing-specific subset used only to enforce the light/dark business rule. */
+  selectedVariantIds?: readonly number[];
   storeColors: StoreColorLike[];
   globalColorGroupOverrides: Map<string, EffectiveColorGroup>;
 }): Array<{ imageId: string; variantIds: number[] }> {
@@ -116,6 +119,14 @@ export function buildPairedPrintifyImageGroups(input: {
     } else {
       darkVariantIds.push(variant.id);
     }
+  }
+
+  if (input.selectedVariantIds) {
+    const selectedVariantIdSet = new Set(input.selectedVariantIds);
+    assertNonEmptyVariantGroups({
+      lightVariantIds: lightVariantIds.filter((variantId) => selectedVariantIdSet.has(variantId)),
+      darkVariantIds: darkVariantIds.filter((variantId) => selectedVariantIdSet.has(variantId)),
+    });
   }
 
   assertNonEmptyVariantGroups({ lightVariantIds, darkVariantIds });

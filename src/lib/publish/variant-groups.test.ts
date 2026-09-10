@@ -162,6 +162,7 @@ test("buildPairedPrintifyImageGroups assigns every catalog variant exactly once 
       { id: 603, colorName: "White", colorHex: "#ffffff" },
       { id: 604, colorName: "Black", colorHex: "#000000" },
     ],
+    selectedVariantIds: [601, 602],
     storeColors: [
       { id: "white", name: "White", hex: "#ffffff" },
       { id: "black", name: "Black", hex: "#000000" },
@@ -176,6 +177,27 @@ test("buildPairedPrintifyImageGroups assigns every catalog variant exactly once 
   assert.deepEqual(
     groups.flatMap((group) => group.variantIds).sort((a, b) => a - b),
     [601, 602, 603, 604],
+  );
+});
+
+test("buildPairedPrintifyImageGroups validates both sides against only the selected variants", () => {
+  assert.throws(
+    () =>
+      buildPairedPrintifyImageGroups({
+        lightImageId: "light-image",
+        darkImageId: "dark-image",
+        variants: [
+          { id: 651, colorName: "White", colorHex: "#ffffff" },
+          { id: 652, colorName: "Black", colorHex: "#000000" },
+        ],
+        selectedVariantIds: [651],
+        storeColors: [
+          { id: "white", name: "White", hex: "#ffffff" },
+          { id: "black", name: "Black", hex: "#000000" },
+        ],
+        globalColorGroupOverrides: new Map(),
+      }),
+    /No dark color variants/,
   );
 });
 

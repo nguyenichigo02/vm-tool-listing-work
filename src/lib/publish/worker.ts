@@ -1380,18 +1380,16 @@ export async function runPrintifyStage(
           );
 
           const globalColorGroupOverrides = await loadColorGroupOverrideMap(store.tenantId);
-          const selectedVariantIds = new Set(variantIds);
           return {
             imageGroups: buildPairedPrintifyImageGroups({
               lightImageId,
               darkImageId,
-              variants: cachedVariants
-                .filter((variant) => selectedVariantIds.has(variant.variantId))
-                .map((variant) => ({
-                  id: variant.variantId,
-                  colorName: variant.colorName,
-                  colorHex: variant.colorHex,
-                })),
+              variants: cachedVariants.map((variant) => ({
+                id: variant.variantId,
+                colorName: variant.colorName,
+                colorHex: variant.colorHex,
+              })),
+              selectedVariantIds: variantIds,
               storeColors: effectiveStoreColors,
               globalColorGroupOverrides,
             }),
@@ -2992,13 +2990,12 @@ async function resolvePrintifyProductPublishInput(input: {
     imageGroups = buildPairedPrintifyImageGroups({
       lightImageId,
       darkImageId,
-      variants: cachedVariants
-        .filter((variant) => enabledSet.has(variant.variantId))
-        .map((variant) => ({
-          id: variant.variantId,
-          colorName: variant.colorName,
-          colorHex: variant.colorHex,
-        })),
+      variants: cachedVariants.map((variant) => ({
+        id: variant.variantId,
+        colorName: variant.colorName,
+        colorHex: variant.colorHex,
+      })),
+      selectedVariantIds: effectiveVariantIds,
       storeColors: effectiveStoreColors,
       globalColorGroupOverrides: input.globalColorGroupOverrides,
     });

@@ -198,10 +198,11 @@ describe("Printify Shopify-channel publish branch", () => {
 
     assert.match(source, /buildPairedPrintifyImageGroups/);
     assert.match(stageSource, /imageGroups:\s*buildPairedPrintifyImageGroups\(/);
-    assert.match(
+    assert.doesNotMatch(
       stageSource,
       /filter\(\(variant\) => selectedVariantIds\.has\(variant\.variantId\)\)/,
     );
+    assert.match(stageSource, /selectedVariantIds:\s*variantIds/);
     assert.match(stageSource, /storeColors:\s*effectiveStoreColors/);
     assert.doesNotMatch(stageSource, /resolveColorGroups/);
     assert.doesNotMatch(stageSource, /classifyColorHex/);
@@ -515,6 +516,11 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
     );
     assert.match(resolverSource, /applyEffectivePrintifyColorHexes/);
     assert.match(resolverSource, /imageGroups = buildPairedPrintifyImageGroups\(/);
+    assert.doesNotMatch(
+      resolverSource,
+      /filter\(\(variant\) => enabledSet\.has\(variant\.variantId\)\)/,
+    );
+    assert.match(resolverSource, /selectedVariantIds:\s*effectiveVariantIds/);
     assert.match(resolverSource, /storeColors:\s*effectiveStoreColors/);
     assert.doesNotMatch(resolverSource, /resolveColorGroups/);
     assert.doesNotMatch(resolverSource, /classifyColorHex/);
