@@ -223,8 +223,8 @@ model PrintifyShop {
   unpublishAfterShopifySync Boolean  @default(true) @map("unpublish_after_shopify_sync")
   syncedAt                  DateTime @default(now()) @map("synced_at")
 
-  account PrintifyAccount @relation(fields: [printifyAccountId], references: [id], onDelete: Cascade)
-  stores  Store[] // reverse relation — shops linked by stores
+  account      PrintifyAccount            @relation(fields: [printifyAccountId], references: [id], onDelete: Cascade)
+  stores       Store[] // reverse relation — shops linked by stores
   variantCache PrintifyShopVariantCache[]
 
   @@unique([printifyAccountId, externalShopId])
@@ -236,23 +236,23 @@ model PrintifyShop {
 // ============================================================
 
 model Store {
-  id                String      @id @default(cuid())
-  tenantId          String      @map("tenant_id")
-  name              String
-  shopifyDomain     String      @map("shopify_domain") // mystore.myshopify.com
-  shopifyShopId     String?     @map("shopify_shop_id") // gid://shopify/Shop/...
-  shopifyCurrencyCode String?   @map("shopify_currency_code")
-  shopifyStoreName  String?     @map("shopify_store_name")
-  printifyShopId    String?     @unique @map("printify_shop_id") // 1 shop = 1 store
-  printifyShopTitle String?     @map("printify_shop_title") // Cached shop display name
-  inkhubShopId      Int?        @map("inkhub_shop_id") // Inkhub shop id; stable sync key
-  inkhubShopLabel   String?     @map("inkhub_shop_label") // Cached Inkhub display name
-  status            StoreStatus @default(ACTIVE)
-  lastHealthCheck   DateTime?   @map("last_health_check")
-  createdBy         String?     @map("created_by")
-  createdAt         DateTime    @default(now()) @map("created_at")
-  updatedAt         DateTime    @updatedAt @map("updated_at")
-  deletedAt         DateTime?   @map("deleted_at")
+  id                  String      @id @default(cuid())
+  tenantId            String      @map("tenant_id")
+  name                String
+  shopifyDomain       String      @map("shopify_domain") // mystore.myshopify.com
+  shopifyShopId       String?     @map("shopify_shop_id") // gid://shopify/Shop/...
+  shopifyCurrencyCode String?     @map("shopify_currency_code")
+  shopifyStoreName    String?     @map("shopify_store_name")
+  printifyShopId      String?     @unique @map("printify_shop_id") // 1 shop = 1 store
+  printifyShopTitle   String?     @map("printify_shop_title") // Cached shop display name
+  inkhubShopId        Int?        @map("inkhub_shop_id") // Inkhub shop id; stable sync key
+  inkhubShopLabel     String?     @map("inkhub_shop_label") // Cached Inkhub display name
+  status              StoreStatus @default(ACTIVE)
+  lastHealthCheck     DateTime?   @map("last_health_check")
+  createdBy           String?     @map("created_by")
+  createdAt           DateTime    @default(now()) @map("created_at")
+  updatedAt           DateTime    @updatedAt @map("updated_at")
+  deletedAt           DateTime?   @map("deleted_at")
 
   // Phase 6.10 — Store-level preset fields (price/publish stay on Store)
   defaultPriceUsd Decimal @default(24.99) @map("default_price_usd") @db.Decimal(10, 2)
@@ -296,20 +296,20 @@ enum SalesTargetPeriodType {
 }
 
 model SalesTarget {
-  id            String                @id @default(cuid())
-  tenantId      String                @map("tenant_id")
-  scope         SalesTargetScope
-  scopeKey      String                @map("scope_key")
-  storeId       String?               @map("store_id")
-  periodType    SalesTargetPeriodType @map("period_type")
-  periodStart   DateTime              @map("period_start") @db.Date
-  periodEnd     DateTime              @map("period_end") @db.Date
-  currencyCode  String                @map("currency_code")
-  targetAmount  Decimal               @map("target_amount") @db.Decimal(14, 2)
-  createdBy     String?               @map("created_by")
-  updatedBy     String?               @map("updated_by")
-  createdAt     DateTime              @default(now()) @map("created_at")
-  updatedAt     DateTime              @updatedAt @map("updated_at")
+  id           String                @id @default(cuid())
+  tenantId     String                @map("tenant_id")
+  scope        SalesTargetScope
+  scopeKey     String                @map("scope_key")
+  storeId      String?               @map("store_id")
+  periodType   SalesTargetPeriodType @map("period_type")
+  periodStart  DateTime              @map("period_start") @db.Date
+  periodEnd    DateTime              @map("period_end") @db.Date
+  currencyCode String                @map("currency_code")
+  targetAmount Decimal               @map("target_amount") @db.Decimal(14, 2)
+  createdBy    String?               @map("created_by")
+  updatedBy    String?               @map("updated_by")
+  createdAt    DateTime              @default(now()) @map("created_at")
+  updatedAt    DateTime              @updatedAt @map("updated_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   store  Store? @relation(fields: [storeId], references: [id], onDelete: Cascade)
@@ -344,9 +344,10 @@ model StoreColor {
   enabled         Boolean @default(true)
   sortOrder       Int     @default(0) @map("sort_order")
 
-  store          Store                          @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  templateColors TemplateColor[]
-  libraryPicks   WizardDraftMockupLibraryPick[]
+  store            Store                          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  templateColors   TemplateColor[]
+  libraryPicks     WizardDraftMockupLibraryPick[]
+  draftMockupItems WizardDraftMockupItem[]
 
   @@unique([storeId, name])
   @@index([storeId])
@@ -485,10 +486,11 @@ model MockupLibraryItem {
   createdAt         DateTime                @default(now()) @map("created_at")
   updatedAt         DateTime                @updatedAt @map("updated_at")
 
-  tenant        Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  store         Store                @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  uploadedBy    User?                @relation("MockupLibraryUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
-  templateItems TemplateMockupItem[]
+  tenant           Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store            Store                   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  uploadedBy       User?                   @relation("MockupLibraryUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+  templateItems    TemplateMockupItem[]
+  draftMockupItems WizardDraftMockupItem[] @relation("WizardDraftMockupItemMockup")
 
   @@index([tenantId, storeId, isActive, deletedAt])
   @@index([tenantId, name])
@@ -496,15 +498,15 @@ model MockupLibraryItem {
 }
 
 model TemplateMockupItem {
-  id                String   @id @default(cuid())
-  templateId        String   @map("template_id")
-  mockupId          String   @map("mockup_id")
-  appliesToColorIds Json     @default("[]") @map("applies_to_color_ids")
-  sortOrder         Int      @default(0) @map("sort_order")
-  isPrimary         Boolean  @default(false) @map("is_primary")
+  id                String    @id @default(cuid())
+  templateId        String    @map("template_id")
+  mockupId          String    @map("mockup_id")
+  appliesToColorIds Json      @default("[]") @map("applies_to_color_ids")
+  sortOrder         Int       @default(0) @map("sort_order")
+  isPrimary         Boolean   @default(false) @map("is_primary")
   archivedAt        DateTime? @map("archived_at")
-  createdAt         DateTime @default(now()) @map("created_at")
-  updatedAt         DateTime @updatedAt @map("updated_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
 
   template StoreMockupTemplate            @relation(fields: [templateId], references: [id], onDelete: Cascade)
   mockup   MockupLibraryItem              @relation(fields: [mockupId], references: [id], onDelete: Restrict)
@@ -515,6 +517,30 @@ model TemplateMockupItem {
   @@index([templateId, isPrimary, sortOrder])
   @@index([mockupId])
   @@map("template_mockup_items")
+}
+
+/// A mockup uploaded for one listing/draft. It deliberately has no template
+/// relation so experiments with newly-added colors cannot change a reusable
+/// store template.
+model WizardDraftMockupItem {
+  id                String   @id @default(cuid())
+  draftId           String   @map("wizard_draft_id")
+  mockupId          String   @map("mockup_id")
+  colorId           String   @map("color_id")
+  isPrimary         Boolean  @default(false) @map("is_primary")
+  sortOrder         Int      @default(0) @map("sort_order")
+  compositeRegionPx Json?    @map("composite_region_px")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  draft  WizardDraft       @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  mockup MockupLibraryItem @relation("WizardDraftMockupItemMockup", fields: [mockupId], references: [id], onDelete: Restrict)
+  color  StoreColor        @relation(fields: [colorId], references: [id], onDelete: Cascade)
+
+  @@unique([draftId, mockupId, colorId])
+  @@index([draftId, colorId])
+  @@index([mockupId])
+  @@map("wizard_draft_mockup_items")
 }
 
 // ============================================================
@@ -577,29 +603,29 @@ model WizardDraft {
   designId String? @map("design_id")
   storeId  String? @map("store_id")
 
-  aiContent                 Json?                  @map("ai_content") // Phase 4: title, desc, tags, etc.
-  currentStep               Int                    @default(1) @map("current_step")
-  status                    DraftStatus            @default(DRAFT)
+  aiContent                   Json?                  @map("ai_content") // Phase 4: title, desc, tags, etc.
+  currentStep                 Int                    @default(1) @map("current_step")
+  status                      DraftStatus            @default(DRAFT)
   // Phase 6.9: mockup stale detection
-  mockupsStale              Boolean                @default(false) @map("mockups_stale")
-  mockupsStaleReason        String?                @map("mockups_stale_reason")
+  mockupsStale                Boolean                @default(false) @map("mockups_stale")
+  mockupsStaleReason          String?                @map("mockups_stale_reason")
   // Phase 6.10: variants user keeps after tick/untick at step-3 Preview
-  enabledVariantIdsOverride Int[]                  @default([]) @map("enabled_variant_ids_override")
+  enabledVariantIdsOverride   Int[]                  @default([]) @map("enabled_variant_ids_override")
   // Phase 6.10: new fields
-  enabledColorIds           String[]               @default([]) @map("enabled_color_ids")
-  enabledSizes              String[]               @default([]) @map("enabled_sizes")
+  enabledColorIds             String[]               @default([]) @map("enabled_color_ids")
+  enabledSizes                String[]               @default([]) @map("enabled_sizes")
   // Per-color size selection: { colorName → string[] }. Null = use enabledSizes as fallback.
-  enabledSizesByColor       Json?                  @map("enabled_sizes_by_color")
-  placementOverride         Json?                  @map("placement_override")
+  enabledSizesByColor         Json?                  @map("enabled_sizes_by_color")
+  placementOverride           Json?                  @map("placement_override")
   // Per-size retail price override: { sizeName → priceUSD }. Null = auto-calculate (base + costDelta).
-  priceBySizeOverride       Json?                  @map("price_by_size_override")
-  printifyDraftProductId    String?                @map("printify_draft_product_id")
-  printifyImageId           String?                @map("printify_image_id")
-  printifyPublishImageId     String?                @map("printify_publish_image_id")
-  printifyPublishAssetVersion Int                   @default(0) @map("printify_publish_asset_version")
+  priceBySizeOverride         Json?                  @map("price_by_size_override")
+  printifyDraftProductId      String?                @map("printify_draft_product_id")
+  printifyImageId             String?                @map("printify_image_id")
+  printifyPublishImageId      String?                @map("printify_publish_image_id")
+  printifyPublishAssetVersion Int                    @default(0) @map("printify_publish_asset_version")
   // Custom mockup source mode
-  mockupSourceMode          WizardMockupSourceMode @default(AUTO) @map("mockup_source_mode")
-  updatedAt                 DateTime               @updatedAt @map("updated_at")
+  mockupSourceMode            WizardMockupSourceMode @default(AUTO) @map("mockup_source_mode")
+  updatedAt                   DateTime               @updatedAt @map("updated_at")
 
   mockupJobs         MockupJob[]
   draftDesigns       WizardDraftDesign[]
@@ -611,23 +637,24 @@ model WizardDraft {
   templateId         String?                        @map("template_id")
   template           StoreMockupTemplate?           @relation(fields: [templateId], references: [id], onDelete: SetNull)
   mockupLibraryPicks WizardDraftMockupLibraryPick[]
+  draftMockupItems   WizardDraftMockupItem[]
 
   @@index([tenantId, updatedAt])
   @@map("wizard_drafts")
 }
 
 model WizardDraftDesign {
-  id                     String   @id @default(cuid())
-  draftId                String   @map("wizard_draft_id")
-  designId               String   @map("design_id")
-  sortOrder              Int      @default(0) @map("sort_order")
-  printifyImageId        String?  @map("printify_image_id")
-  printifyPublishImageId     String? @map("printify_publish_image_id")
-  printifyPublishAssetVersion Int    @default(0) @map("printify_publish_asset_version")
-  printifyDraftProductId String?  @map("printify_draft_product_id")
-  lastError              String?  @map("last_error")
-  createdAt              DateTime @default(now()) @map("created_at")
-  updatedAt              DateTime @updatedAt @map("updated_at")
+  id                          String   @id @default(cuid())
+  draftId                     String   @map("wizard_draft_id")
+  designId                    String   @map("design_id")
+  sortOrder                   Int      @default(0) @map("sort_order")
+  printifyImageId             String?  @map("printify_image_id")
+  printifyPublishImageId      String?  @map("printify_publish_image_id")
+  printifyPublishAssetVersion Int      @default(0) @map("printify_publish_asset_version")
+  printifyDraftProductId      String?  @map("printify_draft_product_id")
+  lastError                   String?  @map("last_error")
+  createdAt                   DateTime @default(now()) @map("created_at")
+  updatedAt                   DateTime @updatedAt @map("updated_at")
 
   aiContent Json? @map("ai_content")
 
@@ -1301,16 +1328,16 @@ model Mailbox {
   createdAt            DateTime          @default(now()) @map("created_at")
   updatedAt            DateTime          @updatedAt @map("updated_at")
 
-  tenant              Tenant                      @relation(fields: [tenantId], references: [id])
-  store               Store                       @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  syncCursor          MailboxSyncCursor?
-  labels              GmailLabel[]
-  conversations       MailboxConversation[]
-  messageLinks        GmailMessageLink[]
-  operations          GmailLabelOperation[]
-  responseMetrics     MailboxResponseMetric[]
-  responseCycles      MailboxResponseCycle[]
-  internalNotes       MailboxInternalNote[]
+  tenant                  Tenant                      @relation(fields: [tenantId], references: [id])
+  store                   Store                       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  syncCursor              MailboxSyncCursor?
+  labels                  GmailLabel[]
+  conversations           MailboxConversation[]
+  messageLinks            GmailMessageLink[]
+  operations              GmailLabelOperation[]
+  responseMetrics         MailboxResponseMetric[]
+  responseCycles          MailboxResponseCycle[]
+  internalNotes           MailboxInternalNote[]
   composerAttachments     MailboxComposerAttachment[]
   gmailMessageAttachments GmailMessageAttachment[]
   skippedSenders          MailboxSkippedSender[]
@@ -1369,33 +1396,33 @@ model GmailLabel {
 }
 
 model MailboxConversation {
-  id                   String                      @id @default(cuid())
-  mailboxId            String                      @map("mailbox_id")
-  rtTicketId           Int?                        @map("rt_ticket_id")
-  gmailThreadId        String                      @map("gmail_thread_id")
-  subject              String?                     @map("subject")
-  senderName           String?                     @map("sender_name")
-  senderEmail          String?                     @map("sender_email")
-  latestMessagePreview String?                     @map("latest_message_preview")
-  status               String                      @default("active")
-  isUnread             Boolean                     @default(false) @map("is_unread")
-  articleCount         Int                         @default(0) @map("article_count")
-  rtStatus             String?                     @map("rt_status")
-  rtCreatedAt          DateTime?                   @map("rt_created_at")
-  rtLastUpdatedAt      DateTime?                   @map("rt_last_updated_at")
-  lastActivityAt       DateTime?                   @map("last_activity_at")
-  lastCustomerMessageAt DateTime?                  @map("last_customer_message_at")
-  syncErrorCode        String?                     @map("sync_error_code")
-  createdAt            DateTime                    @default(now()) @map("created_at")
-  updatedAt            DateTime                    @updatedAt @map("updated_at")
-  mailbox              Mailbox                     @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
-  messages             GmailMessageLink[]
-  labels               ConversationLabel[]
-  operations           GmailLabelOperation[]
-  responseMetric       MailboxResponseMetric?
-  responseCycles       MailboxResponseCycle[]
-  internalNotes        MailboxInternalNote[]
-  composerAttachments  MailboxComposerAttachment[]
+  id                    String                      @id @default(cuid())
+  mailboxId             String                      @map("mailbox_id")
+  rtTicketId            Int?                        @map("rt_ticket_id")
+  gmailThreadId         String                      @map("gmail_thread_id")
+  subject               String?                     @map("subject")
+  senderName            String?                     @map("sender_name")
+  senderEmail           String?                     @map("sender_email")
+  latestMessagePreview  String?                     @map("latest_message_preview")
+  status                String                      @default("active")
+  isUnread              Boolean                     @default(false) @map("is_unread")
+  articleCount          Int                         @default(0) @map("article_count")
+  rtStatus              String?                     @map("rt_status")
+  rtCreatedAt           DateTime?                   @map("rt_created_at")
+  rtLastUpdatedAt       DateTime?                   @map("rt_last_updated_at")
+  lastActivityAt        DateTime?                   @map("last_activity_at")
+  lastCustomerMessageAt DateTime?                   @map("last_customer_message_at")
+  syncErrorCode         String?                     @map("sync_error_code")
+  createdAt             DateTime                    @default(now()) @map("created_at")
+  updatedAt             DateTime                    @updatedAt @map("updated_at")
+  mailbox               Mailbox                     @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  messages              GmailMessageLink[]
+  labels                ConversationLabel[]
+  operations            GmailLabelOperation[]
+  responseMetric        MailboxResponseMetric?
+  responseCycles        MailboxResponseCycle[]
+  internalNotes         MailboxInternalNote[]
+  composerAttachments   MailboxComposerAttachment[]
 
   @@unique([mailboxId, rtTicketId])
   @@unique([mailboxId, gmailThreadId])
@@ -1446,29 +1473,29 @@ model MailboxComposerAttachment {
 }
 
 model GmailMessageLink {
-  id                String                @id @default(cuid())
-  mailboxId         String                @map("mailbox_id")
-  conversationId    String?               @map("conversation_id")
-  gmailMessageId    String                @map("gmail_message_id")
-  gmailThreadId     String                @map("gmail_thread_id")
-  rfcMessageId      String?               @map("rfc_message_id")
-  imapUid           BigInt                @map("imap_uid")
-  uidValidity       BigInt                @map("uid_validity")
-  rtTicketId        Int?                  @map("rt_ticket_id")
-  rtTransactionId   Int?                  @map("rt_transaction_id")
-  direction         GmailMessageDirection
-  gmailInternalDate DateTime?             @map("gmail_internal_date")
-  body              String?
-  contentType       String?               @map("content_type")
-  attachmentsScannedAt DateTime?          @map("attachments_scanned_at")
-  attachmentScanVersion Int               @default(0) @map("attachment_scan_version")
-  createdAt         DateTime              @default(now()) @map("created_at")
-  updatedAt         DateTime              @updatedAt @map("updated_at")
-  mailbox           Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
-  conversation      MailboxConversation?  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  attachments       GmailMessageAttachment[]
-  responseCycleCustomerMessage MailboxResponseCycle? @relation("MailboxResponseCycleCustomerMessage")
-  responseCycleAdminReply      MailboxResponseCycle? @relation("MailboxResponseCycleAdminReply")
+  id                           String                   @id @default(cuid())
+  mailboxId                    String                   @map("mailbox_id")
+  conversationId               String?                  @map("conversation_id")
+  gmailMessageId               String                   @map("gmail_message_id")
+  gmailThreadId                String                   @map("gmail_thread_id")
+  rfcMessageId                 String?                  @map("rfc_message_id")
+  imapUid                      BigInt                   @map("imap_uid")
+  uidValidity                  BigInt                   @map("uid_validity")
+  rtTicketId                   Int?                     @map("rt_ticket_id")
+  rtTransactionId              Int?                     @map("rt_transaction_id")
+  direction                    GmailMessageDirection
+  gmailInternalDate            DateTime?                @map("gmail_internal_date")
+  body                         String?
+  contentType                  String?                  @map("content_type")
+  attachmentsScannedAt         DateTime?                @map("attachments_scanned_at")
+  attachmentScanVersion        Int                      @default(0) @map("attachment_scan_version")
+  createdAt                    DateTime                 @default(now()) @map("created_at")
+  updatedAt                    DateTime                 @updatedAt @map("updated_at")
+  mailbox                      Mailbox                  @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  conversation                 MailboxConversation?     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  attachments                  GmailMessageAttachment[]
+  responseCycleCustomerMessage MailboxResponseCycle?    @relation("MailboxResponseCycleCustomerMessage")
+  responseCycleAdminReply      MailboxResponseCycle?    @relation("MailboxResponseCycleAdminReply")
 
   @@unique([mailboxId, gmailMessageId])
   @@unique([mailboxId, uidValidity, imapUid])
@@ -1555,11 +1582,11 @@ model MailboxResponseMetric {
   createdAt                   DateTime  @default(now()) @map("created_at")
   updatedAt                   DateTime  @updatedAt @map("updated_at")
 
-  conversation          MailboxConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  mailbox               Mailbox             @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
-  tenant                Tenant              @relation(fields: [tenantId], references: [id])
-  store                 Store               @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  latestAdminReplyActor User?               @relation("MailboxResponseLatestReplyActor", fields: [latestAdminReplyActorUserId], references: [id], onDelete: SetNull)
+  conversation          MailboxConversation   @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  mailbox               Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  tenant                Tenant                @relation(fields: [tenantId], references: [id])
+  store                 Store                 @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  latestAdminReplyActor User?                 @relation("MailboxResponseLatestReplyActor", fields: [latestAdminReplyActorUserId], references: [id], onDelete: SetNull)
   currentCycle          MailboxResponseCycle? @relation("MailboxResponseCurrentSnapshot", fields: [currentCycleId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, storeId, responseStartedAt])
@@ -1586,13 +1613,13 @@ model MailboxResponseCycle {
   createdAt               DateTime                  @default(now()) @map("created_at")
   updatedAt               DateTime                  @updatedAt @map("updated_at")
 
-  tenant                Tenant                @relation(fields: [tenantId], references: [id])
-  store                 Store                 @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  mailbox               Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
-  conversation          MailboxConversation   @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  customerMessageLink  GmailMessageLink?     @relation("MailboxResponseCycleCustomerMessage", fields: [customerMessageLinkId], references: [id], onDelete: SetNull)
-  adminReplyMessageLink GmailMessageLink?    @relation("MailboxResponseCycleAdminReply", fields: [adminReplyMessageLinkId], references: [id], onDelete: SetNull)
-  adminReplyActor       User?                 @relation("MailboxResponseCycleReplyActor", fields: [adminReplyActorUserId], references: [id], onDelete: SetNull)
+  tenant                Tenant                 @relation(fields: [tenantId], references: [id])
+  store                 Store                  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  mailbox               Mailbox                @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  conversation          MailboxConversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  customerMessageLink   GmailMessageLink?      @relation("MailboxResponseCycleCustomerMessage", fields: [customerMessageLinkId], references: [id], onDelete: SetNull)
+  adminReplyMessageLink GmailMessageLink?      @relation("MailboxResponseCycleAdminReply", fields: [adminReplyMessageLinkId], references: [id], onDelete: SetNull)
+  adminReplyActor       User?                  @relation("MailboxResponseCycleReplyActor", fields: [adminReplyActorUserId], references: [id], onDelete: SetNull)
   currentSnapshot       MailboxResponseMetric? @relation("MailboxResponseCurrentSnapshot")
 
   @@index([conversationId, customerMessageAt])

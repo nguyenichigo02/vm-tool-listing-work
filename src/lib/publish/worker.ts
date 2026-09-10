@@ -517,21 +517,45 @@ async function resolveCustomMockupPlacementData(input: {
 }): Promise<PlacementData | null> {
   if (!input.design || input.colorIds.length === 0) return null;
 
-  const picks = await prisma.wizardDraftMockupLibraryPick.findMany({
-    where: {
-      draftId: input.draftId,
-      colorId: { in: input.colorIds },
-    },
-    orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    include: {
-      templateMockupItem: {
-        include: { mockup: true },
+  const [templatePicks, draftMockupItems] = await Promise.all([
+    prisma.wizardDraftMockupLibraryPick.findMany({
+      where: {
+        draftId: input.draftId,
+        colorId: { in: input.colorIds },
       },
-    },
-  });
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: { templateMockupItem: { include: { mockup: true } } },
+    }),
+    prisma.wizardDraftMockupItem.findMany({
+      where: {
+        draftId: input.draftId,
+        colorId: { in: input.colorIds },
+      },
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: { mockup: true },
+    }),
+  ]);
+
+  // A listing-only upload is an override for this draft. Keep those rows
+  // ahead of reusable template picks so publishing cannot silently fall back
+  // to the template mockup when the listing has its own source.
+  const picks = [
+    ...draftMockupItems.map((item) => ({
+      id: item.id,
+      colorId: item.colorId,
+      compositeRegionPx: item.compositeRegionPx,
+      mockup: item.mockup,
+    })),
+    ...templatePicks.map((pick) => ({
+      id: pick.id,
+      colorId: pick.colorId,
+      compositeRegionPx: pick.compositeRegionPx,
+      mockup: pick.templateMockupItem.mockup,
+    })),
+  ];
 
   for (const pick of picks) {
-    const mockup = pick.templateMockupItem.mockup;
+    const mockup = pick.mockup;
     const view = toPlacementView(mockup.view);
     if (!view) continue;
 

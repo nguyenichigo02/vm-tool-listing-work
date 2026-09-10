@@ -274,6 +274,9 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
   const enabledSizesChanged =
     sanitized.enabledSizes !== undefined &&
     JSON.stringify(sanitized.enabledSizes ?? []) !== JSON.stringify(draft.enabledSizes ?? []);
+  const enabledColorIdsChanged =
+    sanitized.enabledColorIds !== undefined &&
+    JSON.stringify(sanitized.enabledColorIds ?? []) !== JSON.stringify(draft.enabledColorIds ?? []);
   const staleDraftPatch = templateChanged
     ? {
         mockupsStale: true,
@@ -289,7 +292,33 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
             mockupsStale: true,
             mockupsStaleReason: "colors_changed",
           }
-        : {};
+        : enabledColorIdsChanged
+          ? {
+              mockupsStale: true,
+              mockupsStaleReason: "colors_changed",
+            }
+          : {};
+
+  if (sanitized.enabledColorIds !== undefined) {
+    const targetStoreId = sanitized.storeId ?? draft.storeId;
+    const selectedColorIds = [...new Set(sanitized.enabledColorIds)];
+    if (!targetStoreId && selectedColorIds.length > 0) {
+      throw new Error("Select a store before selecting colors");
+    }
+    if (targetStoreId && selectedColorIds.length > 0) {
+      const selectedColors = await prisma.storeColor.findMany({
+        where: {
+          id: { in: selectedColorIds },
+          storeId: targetStoreId,
+          store: { tenantId },
+        },
+        select: { id: true },
+      });
+      if (selectedColors.length !== selectedColorIds.length) {
+        throw new Error("Selected colors not found for draft store");
+      }
+    }
+  }
 
   if (sanitized.templateId) {
     const storeId = sanitized.storeId ?? draft.storeId;
@@ -469,6 +498,16 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
           }
         }
       }
+
+      // Listing-only mockups must follow the draft's selected colors. They are
+      // intentionally independent from template picks and are removed when a
+      // color is deselected from this listing.
+      await tx.wizardDraftMockupItem.deleteMany({
+        where: {
+          draftId: id,
+          colorId: { notIn: sanitized.enabledColorIds },
+        },
+      });
     }
 
     return tx.wizardDraft.findUniqueOrThrow({

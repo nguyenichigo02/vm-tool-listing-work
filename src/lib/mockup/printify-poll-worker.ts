@@ -260,6 +260,8 @@ type CustomSourceInput = {
   isPrimary: boolean;
   sortOrder: number;
   templateMockupItemId?: string;
+  /** Listing-only assignments override reusable template sources for a color/view slot. */
+  isDraftOnly?: boolean;
 };
 
 type CustomColorInput = {
@@ -295,7 +297,12 @@ export function buildCustomMockupImageRows(input: {
   // mockup sources for the same color+view slot.
   const seen = new Set<string>();
 
-  for (const source of [...input.sources].sort((a, b) => a.sortOrder - b.sortOrder)) {
+  for (const source of [...input.sources].sort((a, b) => {
+    if (a.colorId === b.colorId && a.isDraftOnly !== b.isDraftOnly) {
+      return a.isDraftOnly ? -1 : 1;
+    }
+    return a.sortOrder - b.sortOrder;
+  })) {
     const color = input.colorsById.get(source.colorId);
     if (!color) continue;
 
@@ -375,6 +382,15 @@ async function buildCustomRowsForDraft(input: {
         include: { colors: true },
       },
       mockupLibraryPicks: { select: { templateMockupItemId: true, compositeRegionPx: true, colorId: true } },
+      draftMockupItems: {
+        select: {
+          id: true,
+          mockupId: true,
+          compositeRegionPx: true,
+          colorId: true,
+          mockup: true,
+        },
+      },
     },
   });
   if (!draft) return { draftRows: [], templateRows: [], mode: "PRINTIFY" };
@@ -403,41 +419,60 @@ async function buildCustomRowsForDraft(input: {
 
   const colorIds = [...colorsById.keys()];
 
-  // Load picks for the draft (these cover both draft-specific and template-attached mockups)
-  const picks = await prisma.wizardDraftMockupLibraryPick.findMany({
-    where: {
-      draftId: input.draftId,
-      colorId: { in: colorIds },
-    },
-    orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    include: {
-      templateMockupItem: {
-        include: { mockup: true },
+  // Load both reusable template picks and listing-only mockups.
+  const [templatePicks, draftMockupItems] = await Promise.all([
+    prisma.wizardDraftMockupLibraryPick.findMany({
+      where: {
+        draftId: input.draftId,
+        colorId: { in: colorIds },
       },
-    },
-  });
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: { templateMockupItem: { include: { mockup: true } } },
+    }),
+    prisma.wizardDraftMockupItem.findMany({
+      where: { draftId: input.draftId, colorId: { in: colorIds } },
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: { mockup: true },
+    }),
+  ]);
 
-  // Map picks to source-like entries for the row builder
-  const mapPick = (pick: typeof picks[number]) => ({
-    id: pick.id,
-    colorId: pick.colorId,
-    label: pick.templateMockupItem.mockup.name,
-    view: pick.templateMockupItem.mockup.view,
-    sceneType: pick.templateMockupItem.mockup.sceneType,
-    renderMode: pick.templateMockupItem.mockup.renderMode as "COMPOSITE",
-    outputPath: null as string | null,
-    isPrimary: pick.isPrimary,
-    sortOrder: pick.sortOrder,
-    templateMockupItemId: pick.templateMockupItemId,
-  });
-  const isRenderablePick = (pick: typeof picks[number]) => {
-    // COMPOSITE picks need a valid region (on pick or on the library item)
-    if (pick.templateMockupItem.mockup.renderMode !== "COMPOSITE") return true;
-    const effective = pick.compositeRegionPx ?? pick.templateMockupItem.mockup.compositeRegionPx;
-    return effective !== null;
-  };
-
-  const renderablePicks = picks.filter(isRenderablePick).map(mapPick);
+  const renderablePicks = [
+    ...templatePicks.map((pick) => ({
+      id: pick.id,
+      colorId: pick.colorId,
+      label: pick.templateMockupItem.mockup.name,
+      view: pick.templateMockupItem.mockup.view,
+      sceneType: pick.templateMockupItem.mockup.sceneType,
+      renderMode: pick.templateMockupItem.mockup.renderMode as "COMPOSITE",
+      outputPath: null as string | null,
+      isPrimary: pick.isPrimary,
+      sortOrder: pick.sortOrder,
+      templateMockupItemId: pick.templateMockupItemId,
+      compositeRegionPx: pick.compositeRegionPx ?? pick.templateMockupItem.mockup.compositeRegionPx,
+      isDraftOnly: false,
+    })),
+    ...draftMockupItems.map((item) => ({
+      id: item.id,
+      colorId: item.colorId,
+      label: item.mockup.name,
+      view: item.mockup.view,
+      sceneType: item.mockup.sceneType,
+      renderMode: item.mockup.renderMode as "COMPOSITE",
+      outputPath: null as string | null,
+      isPrimary: item.isPrimary,
+      sortOrder: item.sortOrder,
+      templateMockupItemId: undefined,
+      compositeRegionPx: item.compositeRegionPx ?? item.mockup.compositeRegionPx,
+      isDraftOnly: true,
+    })),
+  ]
+    .filter((pick) => pick.compositeRegionPx !== null)
+    .sort((a, b) => {
+      if (a.colorId === b.colorId && a.isDraftOnly !== b.isDraftOnly) {
+        return a.isDraftOnly ? -1 : 1;
+      }
+      return a.sortOrder - b.sortOrder;
+    });
 
   const draftRows = buildCustomMockupImageRows({
     sources: renderablePicks,

@@ -11,16 +11,21 @@ import {
   resolveColorFilterForDraftDesign,
 } from "@/lib/mockup/pair-color-filter";
 import { resolveEffectivePlacementData } from "@/lib/mockup/plan";
-import {
-  buildCustomMockupImageRows,
-} from "@/lib/mockup/printify-poll-worker";
+import { buildCustomMockupImageRows } from "@/lib/mockup/printify-poll-worker";
 import { getMockupCompositeQueue, getPrintifyMockupQueue } from "@/lib/mockup/queue";
 import { buildListingReadyPlacementData } from "@/lib/placement/auto-place";
 import { DEFAULT_PLACEMENT, DEFAULT_PRINT_AREA } from "@/lib/placement/types";
 import { getClientForStore } from "@/lib/printify/account";
-import { buildVariantColorLookup } from "@/lib/printify/catalog-variant-lookup";
+import {
+  buildVariantColorLookup,
+  variantMatchesColor,
+} from "@/lib/printify/catalog-variant-lookup";
 import { buildPrintifyPlacementData } from "@/lib/printify/placement-profile";
 import { createOrUpdatePrintifyProduct, ensurePrintifyImage } from "@/lib/printify/product";
+import {
+  computeEnabledVariantSelection,
+  readVariantCatalogForSelection,
+} from "@/lib/printify/variant-catalog";
 import { sseChannels } from "@/lib/sse/channel";
 import { formatTemplateMissing, getTemplateReadiness } from "@/lib/stores/template-readiness";
 
@@ -117,7 +122,24 @@ export async function loadMockupGenerationContext(draftId: string, tenantId: str
         },
       },
       mockupLibraryPicks: {
-        select: { templateMockupItemId: true, isPrimary: true, sortOrder: true, compositeRegionPx: true, colorId: true },
+        select: {
+          templateMockupItemId: true,
+          isPrimary: true,
+          sortOrder: true,
+          compositeRegionPx: true,
+          colorId: true,
+        },
+      },
+      draftMockupItems: {
+        select: {
+          id: true,
+          mockupId: true,
+          colorId: true,
+          isPrimary: true,
+          sortOrder: true,
+          compositeRegionPx: true,
+          mockup: true,
+        },
       },
     },
   });
@@ -179,7 +201,7 @@ export async function prepareMockupGeneration(
   }
 
   const templateVariantIds = template.enabledVariantIds ?? [];
-  const enabledVariantIds: number[] =
+  let enabledVariantIds: number[] =
     draft.enabledVariantIdsOverride && draft.enabledVariantIdsOverride.length > 0
       ? draft.enabledVariantIdsOverride
       : templateVariantIds;
@@ -191,25 +213,11 @@ export async function prepareMockupGeneration(
   if (!draft.enabledColorIds || draft.enabledColorIds.length === 0) {
     throw new MockupGenerationError("No colors selected", 400);
   }
+  if (!draft.storeId) {
+    throw new MockupGenerationError("Draft has no store selected", 400);
+  }
 
   const isCustom = (template.defaultMockupSource ?? "PRINTIFY") === "CUSTOM";
-
-  // For PRINTIFY templates, colors must be in template_colors.
-  // For CUSTOM templates, colors link via CustomMockupSource — skip this check;
-  // validateCustomMockupCoverage handles color coverage instead.
-  if (!isCustom) {
-    const templateColorIds = new Set(template.colors.map((entry) => entry.colorId));
-    const invalidColorIds = draft.enabledColorIds.filter(
-      (colorId) => !templateColorIds.has(colorId),
-    );
-    if (invalidColorIds.length > 0) {
-      throw new MockupGenerationError(
-        "Một hoặc nhiều màu đã chọn không thuộc template hiện tại. Hãy chọn lại template/màu.",
-        400,
-        "COLOR_NOT_IN_TEMPLATE",
-      );
-    }
-  }
 
   if (isCustom) {
     await validateCustomMockupCoverage(draft, template);
@@ -245,11 +253,32 @@ export async function prepareMockupGeneration(
     );
   }
 
-  const { client, externalShopId, merchantAccountId } = await getClientForStore(draft.storeId!);
-  const variantColorLookup = await buildVariantColorLookup({
+  const { client, externalShopId, printifyShopId, merchantAccountId } = await getClientForStore(
+    draft.storeId,
+  );
+  let variantColorLookup = await buildVariantColorLookup({
     draftId: draft.id,
     preferredAccountId: merchantAccountId,
   });
+
+  // Template presets only contain TemplateColor variant ids. When Step 3 adds
+  // a catalog color, derive the effective matrix from the selected colors and
+  // per-color sizes so Printify receives that color's real variant ids too.
+  const templateColorIds = new Set(template.colors.map((entry) => entry.colorId));
+  const hasAddedCatalogColor = draft.enabledColorIds.some(
+    (colorId) => !templateColorIds.has(colorId),
+  );
+  if (hasAddedCatalogColor) {
+    const dynamicSelection = await resolveAddedCatalogVariantSelection({
+      draft,
+      template,
+      tenantId: context.tenantId,
+      printifyShopId,
+      merchantAccountId,
+    });
+    enabledVariantIds = dynamicSelection.enabledVariantIds;
+    variantColorLookup = dynamicSelection.variantColorLookup;
+  }
   const printifyColorHexes = await prisma.printifyVariantCache.findMany({
     where: {
       blueprintId: template.printifyBlueprintId,
@@ -300,6 +329,80 @@ export async function prepareMockupGeneration(
   };
 }
 
+function readEnabledSizesByColor(value: unknown): Record<string, string[]> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const result: Record<string, string[]> = {};
+  for (const [colorName, sizes] of Object.entries(value)) {
+    if (Array.isArray(sizes)) {
+      result[colorName] = sizes.filter((size): size is string => typeof size === "string");
+    }
+  }
+  return result;
+}
+
+async function resolveAddedCatalogVariantSelection(input: {
+  draft: MockupGenerationContext["draft"];
+  template: NonNullable<MockupGenerationContext["draft"]["template"]>;
+  tenantId: string;
+  printifyShopId: string;
+  merchantAccountId: string;
+}): Promise<{
+  enabledVariantIds: number[];
+  variantColorLookup: Map<number, { colorName: string }>;
+}> {
+  const selectedColors = (input.draft.store?.colors ?? []).filter((color) =>
+    input.draft.enabledColorIds.includes(color.id),
+  );
+  const selectionVariants = await readVariantCatalogForSelection(
+    {
+      printifyShopId: input.printifyShopId,
+      tenantId: input.tenantId,
+      blueprintId: input.template.printifyBlueprintId,
+      printProviderId: input.template.printifyPrintProviderId,
+      preferredAccountId: input.merchantAccountId,
+    },
+    undefined,
+    {
+      allowStaleCommercialRows: true,
+      assumeAvailableWhenCommercialCacheStale: true,
+    },
+  );
+  const selection = computeEnabledVariantSelection(
+    selectionVariants,
+    selectedColors.map((color) => color.name),
+    readEnabledSizesByColor(input.draft.enabledSizesByColor),
+    input.draft.enabledSizes ?? [],
+  );
+  if (selection.effectiveVariantIds.length === 0) {
+    throw new MockupGenerationError(
+      "Không tìm thấy variant khả dụng cho màu/size đã chọn trong catalog Printify.",
+      400,
+      "SELECTED_COLOR_HAS_NO_PRINTIFY_VARIANT",
+    );
+  }
+
+  const selectedVariantIds = new Set(selection.effectiveVariantIds);
+  const variantColorLookup = new Map<number, { colorName: string }>();
+  for (const variant of selectionVariants) {
+    if (!selectedVariantIds.has(variant.variantId)) continue;
+    const color = selectedColors.find((candidate) =>
+      variantMatchesColor(
+        {
+          title: `${variant.colorName} / ${variant.size}`,
+          options: { color: variant.colorName, size: variant.size },
+        },
+        { name: candidate.name, printifyColorId: candidate.printifyColorId },
+      ),
+    );
+    if (color) variantColorLookup.set(variant.variantId, { colorName: color.name });
+  }
+
+  return {
+    enabledVariantIds: selection.effectiveVariantIds,
+    variantColorLookup,
+  };
+}
+
 /**
  * Printify path: upload design, create Printify product, enqueue poll worker.
  * Used when template.defaultMockupSource === "PRINTIFY" (or unset).
@@ -311,6 +414,7 @@ export async function createMockupJobForDraftDesign(
   generationKey?: string,
 ): Promise<BatchMockupJobResult> {
   const { draft } = context;
+  if (!draft.storeId) throw new MockupGenerationError("Draft has no store selected", 400);
   const colorFilter = getColorFilterForDraftDesign(
     context,
     draftDesign.id,
@@ -392,7 +496,7 @@ export async function createMockupJobForDraftDesign(
     draftId: draft.id,
     draftDesignId: draftDesign.id,
     designId: draftDesign.designId,
-    storeId: draft.storeId!,
+    storeId: draft.storeId,
     productId: product.productId,
     colorFilterIds: colorFilter.colorIds,
     colorGroup: colorFilter.colorGroup,
@@ -424,7 +528,6 @@ export async function createCustomMockupJobForDraftDesign(
   generationKey?: string,
 ): Promise<BatchMockupJobResult> {
   const { draft } = context;
-  const template = prepared.template;
   const colorFilter = getColorFilterForDraftDesign(
     context,
     draftDesign.id,
@@ -443,38 +546,67 @@ export async function createCustomMockupJobForDraftDesign(
   );
   const colorIds = [...colorsById.keys()];
 
-  // Fetch template mockup picks for the draft, ordered by priority
-  const picks = await prisma.wizardDraftMockupLibraryPick.findMany({
-    where: {
-      draftId: draft.id,
-      colorId: { in: colorIds },
-    },
-    orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    include: {
-      color: true,
-      templateMockupItem: {
-        include: { mockup: true },
+  // Fetch both reusable template picks and listing-only mockups. The latter
+  // never need a TemplateMockupItem; their draft item id becomes the source id
+  // in the custom mockup URL.
+  const [templatePicks, draftMockupItems] = await Promise.all([
+    prisma.wizardDraftMockupLibraryPick.findMany({
+      where: {
+        draftId: draft.id,
+        colorId: { in: colorIds },
       },
-    },
-  });
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: {
+        color: true,
+        templateMockupItem: {
+          include: { mockup: true },
+        },
+      },
+    }),
+    prisma.wizardDraftMockupItem.findMany({
+      where: {
+        draftId: draft.id,
+        colorId: { in: colorIds },
+      },
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: { color: true, mockup: true },
+    }),
+  ]);
 
-  // Build source-like entries from picks for the custom mockup image row builder
-  const pickSources = picks.map((pick) => ({
-    id: pick.id,
-    colorId: pick.colorId,
-    label: pick.templateMockupItem.mockup.name,
-    view: pick.templateMockupItem.mockup.view,
-    sceneType: pick.templateMockupItem.mockup.sceneType,
-    renderMode: pick.templateMockupItem.mockup.renderMode as "COMPOSITE",
-    outputPath: null,
-    isPrimary: pick.isPrimary,
-    sortOrder: pick.sortOrder,
-    templateMockupItemId: pick.templateMockupItemId,
-    compositeRegionPx: pick.compositeRegionPx ?? pick.templateMockupItem.mockup.compositeRegionPx,
-    storagePath: pick.templateMockupItem.mockup.storagePath,
-    mockupWidth: pick.templateMockupItem.mockup.width,
-    mockupHeight: pick.templateMockupItem.mockup.height,
-  }));
+  // Build source-like entries from both pick types for the custom row builder.
+  const pickSources = [
+    ...templatePicks.map((pick) => ({
+      id: pick.id,
+      colorId: pick.colorId,
+      label: pick.templateMockupItem.mockup.name,
+      view: pick.templateMockupItem.mockup.view,
+      sceneType: pick.templateMockupItem.mockup.sceneType,
+      renderMode: pick.templateMockupItem.mockup.renderMode as "COMPOSITE",
+      outputPath: null,
+      isPrimary: pick.isPrimary,
+      sortOrder: pick.sortOrder,
+      templateMockupItemId: pick.templateMockupItemId,
+      isDraftOnly: false,
+    })),
+    ...draftMockupItems.map((item) => ({
+      id: item.id,
+      colorId: item.colorId,
+      label: item.mockup.name,
+      view: item.mockup.view,
+      sceneType: item.mockup.sceneType,
+      renderMode: item.mockup.renderMode as "COMPOSITE",
+      outputPath: null,
+      isPrimary: item.isPrimary,
+      sortOrder: item.sortOrder,
+      templateMockupItemId: undefined,
+      isDraftOnly: true,
+    })),
+  ].sort((a, b) => {
+    if (a.colorId === b.colorId && a.isDraftOnly !== b.isDraftOnly) {
+      return a.isDraftOnly ? -1 : 1;
+    }
+    return a.sortOrder - b.sortOrder;
+  });
 
   const draftRows = buildCustomMockupImageRows({
     sources: pickSources.map((s) => ({
@@ -488,6 +620,7 @@ export async function createCustomMockupJobForDraftDesign(
       isPrimary: s.isPrimary,
       sortOrder: s.sortOrder,
       templateMockupItemId: s.templateMockupItemId,
+      isDraftOnly: s.isDraftOnly,
     })),
     colorsById,
     variantColorLookup,
@@ -570,9 +703,13 @@ export async function createCustomMockupJobForDraftDesign(
       select: { id: true, sourceUrl: true, compositeStatus: true },
       orderBy: { sortOrder: "asc" },
     });
-    console.log(`[generation.ts] mockupJobId: ${mockupJob.id}, createdImages count: ${createdImages.length}`);
+    console.log(
+      `[generation.ts] mockupJobId: ${mockupJob.id}, createdImages count: ${createdImages.length}`,
+    );
     const pendingImages = createdImages.filter((img) => img.compositeStatus === "pending");
-    console.log(`[generation.ts] mockupJobId: ${mockupJob.id}, pendingImages count: ${pendingImages.length}`);
+    console.log(
+      `[generation.ts] mockupJobId: ${mockupJob.id}, pendingImages count: ${pendingImages.length}`,
+    );
     const compositeQueue = getMockupCompositeQueue();
     for (const image of pendingImages) {
       console.log(`[generation.ts] Enqueueing image: ${image.id}, sourceUrl: ${image.sourceUrl}`);
@@ -672,18 +809,56 @@ async function validateCustomMockupCoverage(
   template: NonNullable<MockupGenerationContext["draft"]["template"]>,
 ) {
   const selectedColorIds = new Set(draft.enabledColorIds);
-  const picks = await prisma.wizardDraftMockupLibraryPick.findMany({
-    where: {
-      draftId: draft.id,
-      colorId: { in: draft.enabledColorIds },
-    },
-    orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    include: {
-      color: true,
-      templateMockupItem: {
-        include: { mockup: true },
+  const [templatePicks, draftMockupItems] = await Promise.all([
+    prisma.wizardDraftMockupLibraryPick.findMany({
+      where: {
+        draftId: draft.id,
+        colorId: { in: draft.enabledColorIds },
       },
-    },
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: {
+        color: true,
+        templateMockupItem: {
+          include: { mockup: true },
+        },
+      },
+    }),
+    prisma.wizardDraftMockupItem.findMany({
+      where: {
+        draftId: draft.id,
+        colorId: { in: draft.enabledColorIds },
+      },
+      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      include: { color: true, mockup: true },
+    }),
+  ]);
+  const picks = [
+    // Draft-only rows are explicit listing overrides. Put them first so the
+    // effective source for a color/view is the same one the renderer uses.
+    ...draftMockupItems.map((item) => ({
+      id: item.id,
+      colorId: item.colorId,
+      compositeRegionPx: item.compositeRegionPx,
+      mockup: item.mockup,
+      isDraftOnly: true,
+      isPrimary: item.isPrimary,
+      sortOrder: item.sortOrder,
+    })),
+    ...templatePicks.map((pick) => ({
+      id: pick.id,
+      colorId: pick.colorId,
+      compositeRegionPx: pick.compositeRegionPx,
+      mockup: pick.templateMockupItem.mockup,
+      isDraftOnly: false,
+      isPrimary: pick.isPrimary,
+      sortOrder: pick.sortOrder,
+    })),
+  ].sort((a, b) => {
+    if (a.colorId === b.colorId && a.isDraftOnly !== b.isDraftOnly) {
+      return a.isDraftOnly ? -1 : 1;
+    }
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    return a.sortOrder - b.sortOrder;
   });
 
   if (picks.length === 0) {
@@ -702,7 +877,7 @@ async function validateCustomMockupCoverage(
   if (missingCustomColors.length > 0) {
     const missingColorNames = missingCustomColors.map((color) => color.name).join(", ");
     throw new MockupGenerationError(
-      `Template đang dùng Custom nhưng ${missingColorNames} chưa có mockup custom. Màu này sẽ chưa thể tạo mockup cho tới khi bạn upload mockup custom hoặc bỏ màu này khỏi listing.`,
+      `Listing đang dùng Custom nhưng ${missingColorNames} chưa có mockup riêng. Màu này sẽ chưa thể tạo mockup cho tới khi bạn upload mockup riêng cho listing hoặc bỏ màu này khỏi listing.`,
       400,
       "CUSTOM_MOCKUP_MISSING_COLOR",
       {
@@ -713,18 +888,19 @@ async function validateCustomMockupCoverage(
   }
 
   // For each selected color, check if it has at least one COMPOSITE source with a region.
-  const pickRegionByPickId = new Map(
-    picks.filter((p) => p.compositeRegionPx != null).map((p) => [p.id, p.compositeRegionPx]),
-  );
-  const colorIds = [...new Set(picks.map((p) => p.colorId))];
+  const effectivePicks = picks.filter((pick, index) => {
+    const key = `${pick.colorId}|${pick.mockup.view}`;
+    return picks.findIndex((candidate) => `${candidate.colorId}|${candidate.mockup.view}` === key) === index;
+  });
+  const colorIds = [...new Set(effectivePicks.map((p) => p.colorId))];
   const colorsWithNoValidRegion = colorIds.filter((colorId) => {
-    const picksForColor = picks.filter(
-      (p) => p.colorId === colorId && p.templateMockupItem.mockup.renderMode === "COMPOSITE",
+    const picksForColor = effectivePicks.filter(
+      (p) => p.colorId === colorId && p.mockup.renderMode === "COMPOSITE",
     );
     if (picksForColor.length === 0) return false; // No COMPOSITE picks = OK
     return picksForColor.every((p) => {
       const effective = normalizeCompositeRegionPx(
-        pickRegionByPickId.get(p.id) ?? p.templateMockupItem.mockup.compositeRegionPx
+        p.compositeRegionPx ?? p.mockup.compositeRegionPx,
       );
       return !effective;
     });

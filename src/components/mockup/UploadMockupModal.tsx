@@ -1,7 +1,5 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, ReactNode } from "react";
 import {
   AlertTriangle,
   Check,
@@ -11,6 +9,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import {
   CanvasPlacementEditor,
   type CanvasRegionPx,
@@ -73,6 +73,8 @@ interface UploadMockupModalProps {
   initialValue?: Partial<UploadMockupModalValue> | null;
   lockedTemplateId?: string | null;
   lockedColorId?: string | null;
+  /** In DRAFT scope the color is the only editable context; no template is shown. */
+  draftColor?: UploadMockupColor | null;
   /** Print area in millimeter dimensions (from template/blueprint) */
   printAreaMm?: { widthMm: number; heightMm: number } | null;
   onClose: () => void;
@@ -92,6 +94,7 @@ export function UploadMockupModal({
   initialValue,
   lockedTemplateId,
   lockedColorId,
+  draftColor,
   printAreaMm,
   onClose,
   onSave,
@@ -99,7 +102,7 @@ export function UploadMockupModal({
 }: UploadMockupModalProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [value, setValue] = useState<UploadMockupModalValue>(() =>
-    createInitialValue(templates, initialValue, lockedTemplateId, lockedColorId),
+    createInitialValue(templates, initialValue, lockedTemplateId, lockedColorId, draftColor),
   );
   const [fileError, setFileError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -107,19 +110,21 @@ export function UploadMockupModal({
 
   useEffect(() => {
     if (!open) return;
-    setValue(createInitialValue(templates, initialValue, lockedTemplateId, lockedColorId));
+    setValue(createInitialValue(templates, initialValue, lockedTemplateId, lockedColorId, draftColor));
     setFileError(null);
-  }, [open, templates, initialValue, lockedTemplateId, lockedColorId]);
+  }, [open, templates, initialValue, lockedTemplateId, lockedColorId, draftColor]);
 
   const selectedTemplate = useMemo(
     () => templates.find((template) => template.id === value.templateId) ?? templates[0] ?? null,
     [templates, value.templateId],
   );
-  const colorOptions = selectedTemplate?.colors ?? [];
-  const selectedColor = colorOptions.find((color) => color.id === value.colorId) ?? colorOptions[0] ?? null;
   const isEditMode = Boolean(value.sourceId);
   const isTemplateScope = scope === "TEMPLATE";
   const isDraftScope = scope === "DRAFT";
+  const colorOptions = isDraftScope
+    ? (draftColor ? [draftColor] : (selectedTemplate?.colors ?? []))
+    : (selectedTemplate?.colors ?? []);
+  const selectedColor = colorOptions.find((color) => color.id === value.colorId) ?? colorOptions[0] ?? null;
   const isDraftEditorReady = isDraftScope && Boolean(value.previewUrl) && value.imageWidth > 0 && value.imageHeight > 0;
   const modalWidth = isDraftEditorReady ? 1120 : 680;
   const subtitle =
@@ -144,7 +149,14 @@ export function UploadMockupModal({
       return;
     }
     const previewUrl = URL.createObjectURL(file);
-    const dimensions = await readImageDimensions(previewUrl);
+    let dimensions: { width: number; height: number };
+    try {
+      dimensions = await readImageDimensions(previewUrl);
+    } catch (error) {
+      URL.revokeObjectURL(previewUrl);
+      setFileError(error instanceof Error ? error.message : "Không đọc được kích thước ảnh");
+      return;
+    }
     const compositeRegionPx = isDraftScope
       ? defaultCanvasRegion(dimensions.width, dimensions.height)
       : null;
@@ -364,25 +376,33 @@ export function UploadMockupModal({
           </div>
         )}
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
-          <Field label="Template">
-            {isEditMode || !!lockedTemplateId ? (
-              <ReadOnlyField value={selectedTemplate?.name ?? "Template"} />
-            ) : (
-              <select
-                value={value.templateId}
-                onChange={(event) => {
-                  const template = templates.find((entry) => entry.id === event.target.value);
-                  update({ templateId: event.target.value, colorId: template?.colors[0]?.id ?? "" });
-                }}
-                style={inputStyle}
-              >
-                {templates.map((template) => (
-                  <option key={template.id} value={template.id}>{template.name}</option>
-                ))}
-              </select>
-            )}
-          </Field>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: isDraftScope ? "1fr" : "repeat(2, minmax(0, 1fr))",
+            gap: 12,
+          }}
+        >
+          {!isDraftScope && (
+            <Field label="Template">
+              {isEditMode || !!lockedTemplateId ? (
+                <ReadOnlyField value={selectedTemplate?.name ?? "Template"} />
+              ) : (
+                <select
+                  value={value.templateId}
+                  onChange={(event) => {
+                    const template = templates.find((entry) => entry.id === event.target.value);
+                    update({ templateId: event.target.value, colorId: template?.colors[0]?.id ?? "" });
+                  }}
+                  style={inputStyle}
+                >
+                  {templates.map((template) => (
+                    <option key={template.id} value={template.id}>{template.name}</option>
+                  ))}
+                </select>
+              )}
+            </Field>
+          )}
 
           <Field label="Màu">
             {isEditMode || !!lockedColorId ? (
@@ -514,7 +534,7 @@ export function UploadMockupModal({
               onClick={submit}
               disabled={
                 submitting ||
-                !value.templateId ||
+                (!isDraftScope && !value.templateId) ||
                 !value.colorId ||
                 (!isEditMode && !value.file) ||
                 (isDraftScope && !value.compositeRegionPx)
@@ -535,10 +555,11 @@ function createInitialValue(
   initialValue: Partial<UploadMockupModalValue> | null | undefined,
   lockedTemplateId?: string | null,
   lockedColorId?: string | null,
+  draftColor?: UploadMockupColor | null,
 ): UploadMockupModalValue {
   const templateId = initialValue?.templateId ?? lockedTemplateId ?? templates[0]?.id ?? "";
   const template = templates.find((entry) => entry.id === templateId) ?? templates[0];
-  const colorId = initialValue?.colorId ?? lockedColorId ?? template?.colors[0]?.id ?? "";
+  const colorId = initialValue?.colorId ?? lockedColorId ?? draftColor?.id ?? template?.colors[0]?.id ?? "";
   const imageWidth = initialValue?.imageWidth ?? 0;
   const imageHeight = initialValue?.imageHeight ?? 0;
   return {
@@ -634,16 +655,17 @@ function ReadOnlyField({ value, color }: { value: string; color?: string | null 
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label style={{ display: "grid", gap: 6, fontSize: "0.76rem", fontWeight: 900 }}>
+    <div style={{ display: "grid", gap: 6, fontSize: "0.76rem", fontWeight: 900 }}>
       <span>{label}</span>
       {children}
-    </label>
+    </div>
   );
 }
 
 function ErrorCard({ message, actionLabel, onAction }: { message: string; actionLabel: string; onAction: () => void }) {
   return (
     <div
+      role="alert"
       style={{
         display: "flex",
         alignItems: "center",

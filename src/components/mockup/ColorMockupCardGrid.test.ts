@@ -15,6 +15,13 @@ test("findSourceForColor: matches by colorId", () => {
   assert.equal(found?.id, "s1");
 });
 
+test("findSourceForColor: prefers a listing-only source over a template source", () => {
+  const templateSource = { ...sourceReady, id: "template-source", scope: "TEMPLATE" };
+  const draftSource = { ...sourceReady, id: "draft-source", scope: "DRAFT" };
+  const found = findSourceForColor("c1", [templateSource, draftSource]);
+  assert.equal(found?.id, "draft-source");
+});
+
 test("findSourceForColor: falls back to colorName match", () => {
   const sourceNoId = { ...sourceReady, colorId: null };
   const found = findSourceForColor("c1", [sourceNoId, sourceNoPlacement], colors);
@@ -45,4 +52,22 @@ test("computeReadiness: all ready when all colors have source with placement", (
   const result = computeReadiness(colors, sourceMap, new Map());
   assert.equal(result.readyCount, 2);
   assert.equal(result.allReady, true);
+});
+
+test("computeReadiness: sentinel placement is still blocked", () => {
+  const sentinelSource = {
+    ...sourceReady,
+    compositeRegionPx: {
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 800,
+      rotationDeg: 0,
+      imageWidth: 800,
+      imageHeight: 800,
+    },
+  };
+  const result = computeReadiness(colors, new Map([["c1", sentinelSource]]), new Map());
+  assert.equal(result.readyCount, 0);
+  assert.equal(result.allReady, false);
 });

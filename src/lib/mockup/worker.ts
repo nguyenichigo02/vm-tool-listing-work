@@ -106,6 +106,21 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
               mockupWidth = pick.templateMockupItem.mockup.width;
               mockupHeight = pick.templateMockupItem.mockup.height;
             }
+          } else if (parsed.scope === "draft") {
+            const draftMockup = await prisma.wizardDraftMockupItem.findFirst({
+              where: { id: parsed.sourceId, draftId: image.mockupJob.draftId },
+              select: {
+                compositeRegionPx: true,
+                mockup: {
+                  select: { compositeRegionPx: true, width: true, height: true },
+                },
+              },
+            });
+            if (draftMockup) {
+              compositeRegionPx = draftMockup.compositeRegionPx ?? draftMockup.mockup.compositeRegionPx;
+              mockupWidth = draftMockup.mockup.width;
+              mockupHeight = draftMockup.mockup.height;
+            }
           }
 
           const outputKey = `custom-mockups/renders/${image.mockupJobId}/${mockupImageId}-output.webp`;

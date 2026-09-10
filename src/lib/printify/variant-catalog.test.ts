@@ -239,6 +239,25 @@ test("selection catalog returns stale commercial rows for a non-publishing prefl
   assert.equal(result[0]?.isAvailable, true);
 });
 
+test("selection catalog assumes missing commercial rows are available for a non-publishing preflight", async () => {
+  const { deps } = dependencies([freshRow("shop-a", 500)], [], [variant, secondVariant]);
+
+  const result = await readVariantCatalogForSelection(
+    {
+      printifyShopId: "shop-a",
+      tenantId: "tenant-1",
+      blueprintId: 706,
+      printProviderId: 99,
+      preferredAccountId: "account-1",
+    },
+    deps,
+    { allowStaleCommercialRows: true, assumeAvailableWhenCommercialCacheStale: true },
+  );
+
+  assert.equal(result.length, 2);
+  assert.equal(result.find((item) => item.variantId === 2)?.isAvailable, true);
+});
+
 test("commercial rows are never reused across shops", async () => {
   const createProductCalls: number[] = [];
   const { deps, storedRows } = dependencies([freshRow("shop-a", 500)], createProductCalls);

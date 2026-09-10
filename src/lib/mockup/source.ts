@@ -36,7 +36,16 @@ export async function resolveMockupSourceBuffer(
   }
 
   if (parsed.kind === "custom") {
-    // Legacy custom source — may have been deleted; fall through to error
+    if (parsed.scope === "draft") {
+      const item = await prisma.wizardDraftMockupItem.findUniqueOrThrow({
+        where: { id: parsed.sourceId },
+        select: { mockup: { select: { storagePath: true } } },
+      });
+      return getStorage().getBuffer(item.mockup.storagePath);
+    }
+
+    // Template-scoped custom URLs are legacy and are intentionally not
+    // resolved: reusable template sources now use mockup://library URLs.
     throw new Error("Legacy custom mockup source no longer supported");
   }
 

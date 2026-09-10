@@ -266,14 +266,20 @@ export async function readVariantCatalogForSelectionWithStatus(
     throw new Error("Fresh Printify variant availability is unavailable");
   }
 
-  const rowsForMerge =
+  const assumeAvailable =
     options.assumeAvailableWhenCommercialCacheStale &&
-    (!commercialCacheFresh || !commercialCacheComplete)
-      ? commercialRows.map((row) => ({ ...row, isAvailable: true }))
-      : commercialRows;
+    (!commercialCacheFresh || !commercialCacheComplete);
+  const rowsForMerge = assumeAvailable
+    ? commercialRows.map((row) => ({ ...row, isAvailable: true }))
+    : commercialRows;
 
   return {
-    variants: mergeCatalogAndCommercialRows(catalog.variants, rowsForMerge),
+    variants: mergeCatalogAndCommercialRows(
+      catalog.variants,
+      rowsForMerge,
+      new Map(),
+      Boolean(assumeAvailable),
+    ),
     commercialCacheFresh,
     commercialCacheComplete,
     catalogFreshness: catalog.freshness,
@@ -710,6 +716,7 @@ function mergeCatalogAndCommercialRows(
   catalogVariants: CatalogReadResult["variants"],
   commercialRows: VariantCatalogCommercialRow[],
   colorHexByVariantId = new Map<number, string>(),
+  assumeMissingAvailable = false,
 ): CachedVariant[] {
   const commercialByVariantId = new Map(commercialRows.map((row) => [row.variantId, row]));
 
@@ -723,7 +730,7 @@ function mergeCatalogAndCommercialRows(
       size: variant.options.size ?? "ONE_SIZE",
       sku: commercial?.sku ?? null,
       costCents: commercial?.costCents ?? 0,
-      isAvailable: commercial?.isAvailable ?? false,
+      isAvailable: commercial?.isAvailable ?? assumeMissingAvailable,
     };
   });
 }

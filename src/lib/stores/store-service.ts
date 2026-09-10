@@ -9,7 +9,6 @@ import { ShopifyClient } from "@/lib/shopify/client";
 import { normalizeShopifyStoreName } from "@/lib/shopify/store-name";
 import { getPresetStatusSync } from "@/lib/stores/preset";
 import { enrichColorHex } from "@/lib/printify/color-hex";
-import { normalizeCompositeRegionPx } from "@/lib/mockup/custom-library";
 import {
   normalizeMoneyValue,
   normalizePriceBySizeDefault,
@@ -330,6 +329,12 @@ export async function listStores(tenantId: string) {
  */
 export async function deleteStore(storeId: string) {
   return prisma.$transaction(async (tx) => {
+    await tx.wizardDraftMockupItem.deleteMany({
+      where: {
+        draft: { storeId },
+      },
+    });
+
     await tx.wizardDraftMockupLibraryPick.deleteMany({
       where: {
         templateMockupItem: {

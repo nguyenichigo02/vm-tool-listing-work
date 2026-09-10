@@ -1,40 +1,45 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Loader2, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ColorMockupCard, type CardSource } from "./ColorMockupCard";
-import { UploadMockupModal, type UploadMockupModalValue } from "./UploadMockupModal";
 import { useWizardStore } from "@/lib/wizard/use-wizard-store";
+import { type CardSource, ColorMockupCard, getCardState } from "./ColorMockupCard";
+import { UploadMockupModal, type UploadMockupModalValue } from "./UploadMockupModal";
 
 // --- Types ---
 
 interface ColorInfo { id: string; name: string; hex: string }
 
+interface PickMockupData {
+  id: string;
+  name: string;
+  storagePath: string;
+  previewPath: string | null;
+  width: number;
+  height: number;
+  view: string;
+  sceneType: string;
+  renderMode: string;
+  compositeRegionPx: unknown;
+}
+
 interface PickData {
   id: string;
-  templateMockupItemId: string;
+  templateMockupItemId?: string;
+  mockupId?: string;
   colorId: string;
   isPrimary: boolean;
   sortOrder: number;
   compositeRegionPx: unknown;
-  templateMockupItem: {
+  sourceScope?: "TEMPLATE" | "DRAFT";
+  mockup?: PickMockupData | null;
+  templateMockupItem?: {
     id: string;
     mockupId: string;
     appliesToColorIds: unknown;
-    mockup: {
-      id: string;
-      name: string;
-      storagePath: string;
-      previewPath: string | null;
-      width: number;
-      height: number;
-      view: string;
-      sceneType: string;
-      renderMode: string;
-      compositeRegionPx: unknown;
-    };
-  };
+    mockup: PickMockupData;
+  } | null;
 }
 
 interface TemplateMockupItemData {
@@ -94,17 +99,24 @@ interface GridRow {
   designPairBaseName?: string;
 }
 
-type SourceWithColor = CardSource & { colorId?: string | null };
+type SourceWithColor = CardSource & {
+  colorId?: string | null;
+  colorName?: string | null;
+  color?: { name?: string | null } | null;
+};
 
 // --- Helpers ---
 
 function pickToCardSource(pick: PickData): SourceWithColor {
-  const m = pick.templateMockupItem.mockup;
+  const m = pick.templateMockupItem?.mockup ?? pick.mockup;
+  if (!m) {
+    throw new Error(`Mockup pick ${pick.id} is missing its mockup data`);
+  }
   const region = pick.compositeRegionPx ?? m.compositeRegionPx;
   return {
     id: pick.id,
     colorId: pick.colorId,
-    scope: "TEMPLATE",
+    scope: pick.sourceScope ?? (pick.templateMockupItem ? "TEMPLATE" : "DRAFT"),
     label: m.name,
     imageUrl: `/api/files/${m.storagePath}`,
     outputUrl: null,
@@ -145,12 +157,13 @@ export function findSourceForColor(
   sources: SourceWithColor[],
   colors?: ColorInfo[],
 ): SourceWithColor | null {
-  const byId = sources.find((s) => s.colorId === colorId);
+  const exactSources = sources.filter((s) => s.colorId === colorId);
+  const byId = exactSources.find((s) => s.scope === "DRAFT") ?? exactSources[0];
   if (byId) return byId;
   if (!colors) return null;
   const colorName = colors.find((c) => c.id === colorId)?.name;
   if (!colorName) return null;
-  return sources.find((s) => (s as any).colorName === colorName || (s as any).color?.name === colorName) ?? null;
+  return sources.find((s) => s.colorName === colorName || s.color?.name === colorName) ?? null;
 }
 
 export interface ReadinessResult {
@@ -162,11 +175,40 @@ export interface ReadinessResult {
 export function computeReadiness(
   rows: GridRow[],
   generatedByRowKey: Map<string, string | null>,
+): ReadinessResult;
+/** Backward-compatible signature used by the focused pure-logic tests. */
+export function computeReadiness(
+  colors: ColorInfo[],
+  sourcesByColorId: Map<string, SourceWithColor>,
+  generatedByColorId: Map<string, string | null>,
+): ReadinessResult;
+export function computeReadiness(
+  rowsOrColors: GridRow[] | ColorInfo[],
+  generatedOrSources: Map<string, string | null> | Map<string, SourceWithColor>,
+  generatedByColorId?: Map<string, string | null>,
 ): ReadinessResult {
+  if (generatedByColorId) {
+    let readyCount = 0;
+    for (const color of rowsOrColors as ColorInfo[]) {
+      const source = (generatedOrSources as Map<string, SourceWithColor>).get(color.id);
+      const generated = generatedByColorId.get(color.id) ?? null;
+      const state = getCardState(source ?? null, generated);
+      if (state === "READY" || state === "GENERATED") readyCount++;
+    }
+    return {
+      readyCount,
+      totalCount: rowsOrColors.length,
+      allReady: readyCount === rowsOrColors.length,
+    };
+  }
+
+  const rows = rowsOrColors as GridRow[];
+  const generatedByRowKey = generatedOrSources as Map<string, string | null>;
   let readyCount = 0;
   for (const row of rows) {
     const gen = generatedByRowKey.get(row.key) ?? null;
-    const isReady = Boolean(gen || (row.source && row.source.compositeRegionPx));
+    const state = getCardState(row.source, gen);
+    const isReady = state === "READY" || state === "GENERATED";
     if (isReady) readyCount++;
   }
   return { readyCount, totalCount: rows.length, allReady: readyCount === rows.length };
@@ -188,6 +230,7 @@ interface ColorMockupCardGridProps {
   onNextStep: () => Promise<void>;
   onDeselectColor?: (colorId: string) => void;
   onMockupsStale?: () => void;
+  onMockupCoverageChanged?: (colorId: string) => void;
   printAreaMm?: { widthMm: number; heightMm: number } | null;
   // Design pair / mapping props
   activeDraftDesignId?: string | null;
@@ -210,6 +253,7 @@ export function ColorMockupCardGrid({
   onNextStep,
   onDeselectColor,
   onMockupsStale,
+  onMockupCoverageChanged,
   printAreaMm,
   activeDraftDesignId,
   designPairs,
@@ -248,7 +292,9 @@ export function ColorMockupCardGrid({
     }
   }, [draftId, storeId, templateId]);
 
-  useEffect(() => { void loadData(); }, [loadData]);
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   // Reload picks khi save hoàn tất (saving chuyển true → false)
   useEffect(() => {
@@ -295,7 +341,7 @@ export function ColorMockupCardGrid({
           mappedDraftDesignId,
           mappedDesignName,
           mappedDesignId,
-          mappedMockupName: mockupItem?.mockup.name ?? "",
+          mappedMockupName: pickSource[0]?.label ?? mockupItem?.mockup.name ?? "",
           source: findSourceForColor(color.id, pickSource, selectedColors),
           generatedOutputUrl: null,
           isHighlighted: !activeDraftDesignId || mappedDraftDesignId === activeDraftDesignId,
@@ -313,12 +359,11 @@ export function ColorMockupCardGrid({
 
     return selectedColors.map((color) => {
       const mockupItem = findMockupItemForColor(color.id, templateItems);
-      const mappedMockupName = mockupItem?.mockup.name ?? "";
-
       const pickSource = picks
         .filter((p) => p.colorId === color.id)
         .map(pickToCardSource);
       const source = findSourceForColor(color.id, pickSource, selectedColors);
+      const mappedMockupName = pickSource[0]?.label ?? mockupItem?.mockup.name ?? "";
 
       return {
         key: `${mappedDraftDesignId}_${color.id}`,
@@ -358,20 +403,52 @@ export function ColorMockupCardGrid({
   );
 
   // --- Actions ---
-  async function savePickSelection(templateMockupItemIds: string[]) {
-    const uniqueIds = [...new Set(templateMockupItemIds)];
-    if (uniqueIds.length === 0) return;
-    await fetch(`/api/wizard/drafts/${draftId}/mockup-library-picks`, {
+  type DraftMockupAssignment = {
+    mockupId: string;
+    colorId: string;
+    compositeRegionPx?: unknown;
+    isPrimary?: boolean;
+    sortOrder?: number;
+  };
+
+  const savePickSelection = useCallback(async (options: {
+    templateMockupItemIds?: string[];
+    draftMockupAssignments?: DraftMockupAssignment[];
+    placementsByPickId?: Record<string, unknown>;
+  } = {}) => {
+    const uniqueIds = options.templateMockupItemIds
+      ? [...new Set(options.templateMockupItemIds)]
+      : undefined;
+    if (
+      uniqueIds !== undefined &&
+      uniqueIds.length === 0 &&
+      (options.draftMockupAssignments?.length ?? 0) === 0 &&
+      !options.placementsByPickId
+    ) {
+      return;
+    }
+    const response = await fetch(`/api/wizard/drafts/${draftId}/mockup-library-picks`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ templateMockupItemIds: uniqueIds }),
+      body: JSON.stringify({
+        ...(uniqueIds !== undefined ? { templateMockupItemIds: uniqueIds } : {}),
+        ...(options.draftMockupAssignments !== undefined
+          ? { draftMockupAssignments: options.draftMockupAssignments }
+          : {}),
+        ...(options.placementsByPickId ? { placementsByPickId: options.placementsByPickId } : {}),
+      }),
     });
-  }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(payload?.error || "Không lưu được mockup đã chọn");
+    }
+  }, [draftId]);
 
   async function handleUploadSave(value: UploadMockupModalValue) {
     if (value.file) {
       const form = new FormData();
       form.set("file", value.file);
+      form.set("storeId", storeId);
       form.set("name", value.file.name.replace(/\.[^.]+$/, ""));
       form.set("view", "front");
       form.set("sceneType", "flat_lay");
@@ -382,12 +459,43 @@ export function ColorMockupCardGrid({
       if (!uploadRes.ok) throw new Error((await uploadRes.json().catch(() => ({}))).error || "Upload thất bại");
       const uploaded = await uploadRes.json();
 
-      await fetch(`/api/stores/${storeId}/mockup-templates/${templateId}/mockups`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mockupId: uploaded.id, appliesToColorIds: value.colorId ? [value.colorId] : [] }),
+      // The uploaded asset is intentionally assigned to this draft only.
+      // Never call the template attachment endpoint from the listing flow.
+      const currentTemplateIds = picks
+        .map((pick) => pick.templateMockupItemId)
+        .filter((id): id is string => Boolean(id));
+      const currentDraftAssignments = picks
+        .filter((pick) => pick.mockupId)
+        .map((pick) => ({
+          mockupId: pick.mockupId as string,
+          colorId: pick.colorId,
+          compositeRegionPx: pick.compositeRegionPx,
+          isPrimary: pick.isPrimary,
+          sortOrder: pick.sortOrder,
+        }));
+      // The modal uploads one front mockup at a time. Replace an older
+      // listing-only assignment for that color instead of leaving two
+      // competing sources in the draft.
+      const nextDraftAssignments = value.colorId
+        ? currentDraftAssignments.filter((assignment) => assignment.colorId !== value.colorId)
+        : currentDraftAssignments;
+      await savePickSelection({
+        templateMockupItemIds: currentTemplateIds,
+        draftMockupAssignments: value.colorId
+          ? [
+              ...nextDraftAssignments,
+              {
+                mockupId: uploaded.id,
+                colorId: value.colorId,
+                compositeRegionPx: value.compositeRegionPx,
+                isPrimary: true,
+                sortOrder: 0,
+              },
+            ]
+          : nextDraftAssignments,
       });
-      toast.success("Đã upload mockup");
+      if (value.colorId) onMockupCoverageChanged?.(value.colorId);
+      toast.success("Đã upload mockup cho listing này");
     }
     setUploadOpen(false);
     setUploadColorId(null);
@@ -397,17 +505,11 @@ export function ColorMockupCardGrid({
 
   const handleSaveTemplatePlacement = useCallback(
     async (sourceId: string, region: { x: number; y: number; width: number; height: number; rotationDeg: number; imageWidth: number; imageHeight: number }) => {
-      const currentIds = picks.map((p) => p.templateMockupItemId);
-      const res = await fetch(`/api/wizard/drafts/${draftId}/mockup-library-picks`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ templateMockupItemIds: currentIds, placementsByPickId: { [sourceId]: region } }),
-      });
-      if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || "Lỗi lưu vị trí");
+      await savePickSelection({ placementsByPickId: { [sourceId]: region } });
       await loadData();
       onMockupsStale?.();
     },
-    [draftId, picks],
+    [loadData, onMockupsStale, savePickSelection],
   );
 
   // Design preview URL for the mapped design per row
@@ -428,7 +530,7 @@ export function ColorMockupCardGrid({
   }
 
   return (
-    <div>
+    <div data-listing-mockup-cards="true">
       <div className="flex items-center justify-between" style={{ marginBottom: 16 }}>
         <div>
           <h3 style={{ margin: 0, fontWeight: 700, fontSize: "1rem" }}>Mockup & Vị trí design</h3>
@@ -484,9 +586,10 @@ export function ColorMockupCardGrid({
           draftId={draftId}
           onClose={() => { setUploadOpen(false); setUploadColorId(null); }}
           onSave={handleUploadSave}
-          templates={[{ id: templateId, name: "", blueprintTitle: "", printProviderTitle: "", colors: selectedColors }]}
+          templates={[]}
           lockedTemplateId={templateId}
           lockedColorId={uploadColorId}
+          draftColor={selectedColors.find((color) => color.id === uploadColorId) ?? null}
           designImageUrl={designImageUrl}
           printAreaMm={printAreaMm}
         />

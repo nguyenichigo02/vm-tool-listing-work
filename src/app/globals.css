@@ -1385,3 +1385,118 @@ a:focus-visible {
   outline: 2px solid var(--color-wise-green);
   outline-offset: 2px;
 }
+
+/* ============================================================
+   WIZARD COLOR PICKER — compact catalog disclosure and rows
+   ============================================================ */
+
+.wizard-color-picker__catalog-trigger,
+.wizard-color-picker__row,
+.wizard-color-picker__catalog-item,
+.wizard-color-picker__search {
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.wizard-color-picker__row {
+  background-color: transparent;
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+}
+
+.wizard-color-picker__row[aria-pressed="true"] {
+  background-color: rgba(159, 232, 112, 0.12);
+  border-color: var(--color-wise-dark-green);
+  box-shadow: 0 0 0 1px var(--color-wise-dark-green);
+}
+
+.wizard-color-picker__selected-icon {
+  color: var(--color-wise-dark-green);
+}
+
+.wizard-color-picker__catalog-item,
+.wizard-color-picker__search {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+}
+
+.wizard-color-picker__catalog-trigger:hover,
+.wizard-color-picker__catalog-trigger[aria-expanded="true"] {
+  background-color: rgba(22, 51, 0, 0.12);
+  transform: none;
+}
+
+.wizard-color-picker__catalog-trigger:active,
+.wizard-color-picker__add-button:active,
+.wizard-color-picker__add-button:hover {
+  transform: none;
+}
+
+.wizard-color-picker__catalog-trigger:focus-visible,
+.wizard-color-picker__row:focus-visible,
+.wizard-color-picker__add-button:focus-visible {
+  outline: 2px solid var(--color-wise-dark-green);
+  outline-offset: 2px;
+}
+
+.wizard-color-picker__row:hover {
+  background-color: rgba(159, 232, 112, 0.08);
+  border-color: var(--border-hover);
+}
+
+.wizard-color-picker__row[aria-pressed="true"]:hover {
+  background-color: rgba(159, 232, 112, 0.16);
+  border-color: var(--color-wise-dark-green);
+}
+
+.wizard-color-picker__search:focus-within {
+  border-color: var(--color-wise-dark-green);
+  box-shadow: 0 0 0 2px rgba(22, 51, 0, 0.14);
+}
+
+.dark .wizard-color-picker__catalog-trigger:hover,
+.dark .wizard-color-picker__catalog-trigger[aria-expanded="true"] {
+  background-color: rgba(159, 232, 112, 0.16);
+}
+
+.dark .wizard-color-picker__row[aria-pressed="true"] {
+  border-color: var(--color-wise-green);
+  box-shadow: 0 0 0 1px var(--color-wise-green);
+}
+
+.dark .wizard-color-picker__selected-icon {
+  color: var(--color-wise-green);
+}
+
+.dark .wizard-color-picker__search:focus-within {
+  border-color: var(--color-wise-green);
+  box-shadow: 0 0 0 2px rgba(159, 232, 112, 0.2);
+}
+
+.dark .wizard-color-picker__catalog-trigger:focus-visible,
+.dark .wizard-color-picker__row:focus-visible,
+.dark .wizard-color-picker__add-button:focus-visible {
+  outline-color: var(--color-wise-green);
+}
+
+.wizard-color-picker__catalog-error {
+  align-items: center;
+  color: var(--color-danger);
+  display: flex;
+}
+
+.wizard-color-picker__catalog-item:hover {
+  background-color: var(--bg-secondary);
+  border-color: var(--border-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wizard-color-picker__catalog-trigger,
+  .wizard-color-picker__row,
+  .wizard-color-picker__catalog-item,
+  .wizard-color-picker__search {
+    transition: none;
+  }
+}

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { Upload, SlidersHorizontal, Check, AlertTriangle, RefreshCw, CheckSquare, Square, Eye, EyeOff } from "lucide-react";
+import { AlertTriangle, Check, CheckSquare, Eye, RefreshCw, SlidersHorizontal, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CanvasPlacementEditor, type CanvasRegionPx } from "@/components/placement/CanvasPlacementEditor";
 import { computeCustomPrintAreaPx, isSentinelRegion } from "@/lib/mockup/placement-region";
@@ -156,7 +156,6 @@ interface ColorMockupCardProps {
   mappedDesignName?: string;
   mappedMockupName?: string;
   isHighlightedByActiveDesign?: boolean;
-  activeInspectDesignName?: string;
 }
 
 export function ColorMockupCard({
@@ -173,14 +172,12 @@ export function ColorMockupCard({
   mappedDesignName,
   mappedMockupName,
   isHighlightedByActiveDesign = true,
-  activeInspectDesignName,
 }: ColorMockupCardProps) {
   const state = getCardState(source, generatedOutputUrl);
   const [placementOpen, setPlacementOpen] = useState(false);
   const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
   const [savingPlacement, setSavingPlacement] = useState(false);
   const [placementDirty, setPlacementDirty] = useState(false);
-  const [previewExpanded, setPreviewExpanded] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const bgUrl = normalizeImageUrl(source?.imageUrl ?? source?.outputUrl ?? null);
@@ -243,13 +240,12 @@ export function ColorMockupCard({
           });
           if (!res.ok) throw new Error((await res.json()).error || "Lỗi lưu vị trí");
         }
+      } else if (onSaveTemplatePlacement) {
+        // Draft-only mockups use the same draft pick endpoint as template
+        // picks, but are stored in wizard_draft_mockup_items.
+        await onSaveTemplatePlacement(source.id, roundedRegion);
       } else {
-        const res = await fetch(`/api/wizard/drafts/${draftId}/mockup-sources/${source.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ compositeRegionPx: roundedRegion }),
-        });
-        if (!res.ok) throw new Error((await res.json()).error || "Lỗi lưu vị trí");
+        throw new Error("Không tìm thấy endpoint lưu mockup cho listing");
       }
       toast.success("Đã lưu vị trí design");
       setPlacementOpen(false);
@@ -421,38 +417,6 @@ export function ColorMockupCard({
           </div>
         )}
 
-        {/* Expanded preview — larger composite view */}
-        {previewExpanded && state !== "NO_SOURCE" && (bgUrl || genThumbUrl) && (
-          <div
-            style={{
-              marginTop: 12,
-              borderRadius: "var(--radius-md)",
-              overflow: "hidden",
-              background: "var(--bg-tertiary)",
-              border: "1px solid var(--border-default)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: 8,
-            }}
-          >
-            {state === "GENERATED" && genThumbUrl && !placementDirty ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={genThumbUrl}
-                alt={`${color.name} preview`}
-                style={{ maxWidth: "100%", maxHeight: 280, objectFit: "contain", borderRadius: "var(--radius-sm)" }}
-              />
-            ) : bgUrl ? (
-              <CompositePreviewThumb
-                sourceUrl={bgUrl}
-                designUrl={designImageUrl}
-                region={source?.compositeRegionPx ?? null}
-                size={280}
-              />
-            ) : null}
-          </div>
-        )}
       </div>
 
       {/* Placement modal */}
@@ -468,7 +432,7 @@ export function ColorMockupCard({
                 <h3 style={{ margin: 0, fontWeight: 800 }}>Chỉnh vị trí design — {color.name}</h3>
                 <p style={{ margin: "3px 0 0", opacity: 0.55, fontSize: "0.85rem" }}>Chỉ áp dụng cho listing hiện tại.</p>
               </div>
-              <button className="btn btn-secondary" onClick={() => setPlacementOpen(false)}>Đóng</button>
+              <button type="button" className="btn btn-secondary" onClick={() => setPlacementOpen(false)}>Đóng</button>
             </div>
             <CanvasPlacementEditor
               backgroundImageUrl={bgUrl}
@@ -593,6 +557,7 @@ export function MockupPreviewModal({
             </h3>
           </div>
           <button
+            type="button"
             className="btn btn-secondary"
             onClick={onClose}
             style={{ minHeight: 32, padding: "0 14px", fontSize: "0.85rem" }}

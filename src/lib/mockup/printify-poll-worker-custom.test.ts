@@ -104,6 +104,44 @@ test("buildCustomMockupImageRows creates DRAFT rows with scope-aware source URLs
   assert.equal(rows[0].sortOrder, 0);
 });
 
+test("buildCustomMockupImageRows prefers a listing-only source over a template source", () => {
+  const rows = buildCustomMockupImageRows({
+    sources: [
+      {
+        id: "template-pick",
+        colorId: "color_black",
+        label: "Template mockup",
+        view: "front",
+        sceneType: "flat_lay",
+        renderMode: "COMPOSITE",
+        outputPath: null,
+        isPrimary: true,
+        sortOrder: 0,
+        templateMockupItemId: "template-item",
+        isDraftOnly: false,
+      },
+      {
+        id: "draft-item",
+        colorId: "color_black",
+        label: "Listing override",
+        view: "front",
+        sceneType: "flat_lay",
+        renderMode: "COMPOSITE",
+        outputPath: null,
+        isPrimary: true,
+        sortOrder: 8,
+        isDraftOnly: true,
+      },
+    ],
+    colorsById: new Map([["color_black", { name: "Black" }]]),
+    variantColorLookup: new Map([[101, { colorName: "Black" }]]),
+    scope: "DRAFT",
+  });
+
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].sourceUrl, "mockup://custom/draft/composite/draft-item");
+});
+
 // --- markPrintifyRowsExcludedForCustomColors ---
 
 test("markPrintifyRowsExcludedForCustomColors leaves only colors without custom sources selected", () => {

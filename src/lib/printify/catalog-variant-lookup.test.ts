@@ -73,3 +73,45 @@ test("missing draft returns an empty lookup without a Catalog read", async () =>
   assert.equal(lookup.size, 0);
   assert.equal(catalogReads, 0);
 });
+
+test("lookup includes catalog variants for a color added outside the template", async () => {
+  const dependencies: CatalogVariantLookupDependencies = {
+    readDraft: async () => ({
+      tenantId: "tenant-1",
+      enabledVariantIdsOverride: [1],
+      enabledColorIds: ["black-color", "sage-color"],
+      template: {
+        printifyBlueprintId: 706,
+        printifyPrintProviderId: 99,
+        enabledVariantIds: [1],
+        templateColorIds: ["black-color"],
+      },
+      colors: [
+        { id: "black-color", name: "Black", printifyColorId: "black" },
+        { id: "sage-color", name: "Sage", printifyColorId: "sage" },
+      ],
+    }),
+    readCatalog: async () => ({
+      freshness: "fresh",
+      fetchedAt: new Date(),
+      snapshotHash: "hash",
+      variants: [
+        { id: 1, title: "Black / S", options: { color: "Black", size: "S" }, placeholders: [] },
+        { id: 2, title: "Sage / S", options: { color: "Sage", size: "S" }, placeholders: [] },
+      ],
+    }),
+  };
+
+  const lookup = await buildVariantColorLookup(
+    { draftId: "draft-1", preferredAccountId: null },
+    dependencies,
+  );
+
+  assert.deepEqual(
+    [...lookup],
+    [
+      [1, { colorName: "Black" }],
+      [2, { colorName: "Sage" }],
+    ],
+  );
+});

@@ -169,6 +169,7 @@ function buildGenerationConfiguration(
     })),
     pairs: draft.designPairs,
     picks: draft.mockupLibraryPicks,
+    draftMockups: draft.draftMockupItems,
     colors: prepared.effectiveStoreColors.map((color) => ({
       id: color.id,
       name: color.name,

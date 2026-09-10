@@ -6,6 +6,8 @@ export interface CatalogLookupTemplate {
   printifyBlueprintId: number;
   printifyPrintProviderId: number;
   enabledVariantIds: number[];
+  /** StoreColor ids that belong to the template's default color set. */
+  templateColorIds?: string[];
 }
 
 export interface CatalogLookupColor {
@@ -46,6 +48,7 @@ const defaultDependencies: CatalogVariantLookupDependencies = {
             printifyBlueprintId: true,
             printifyPrintProviderId: true,
             enabledVariantIds: true,
+            colors: { select: { colorId: true } },
           },
         },
         store: {
@@ -67,6 +70,7 @@ const defaultDependencies: CatalogVariantLookupDependencies = {
           printifyBlueprintId: true,
           printifyPrintProviderId: true,
           enabledVariantIds: true,
+          colors: { select: { colorId: true } },
         },
       });
     }
@@ -75,7 +79,14 @@ const defaultDependencies: CatalogVariantLookupDependencies = {
       tenantId: draft.tenantId,
       enabledVariantIdsOverride: draft.enabledVariantIdsOverride,
       enabledColorIds: draft.enabledColorIds,
-      template,
+      template: template
+        ? {
+            printifyBlueprintId: template.printifyBlueprintId,
+            printifyPrintProviderId: template.printifyPrintProviderId,
+            enabledVariantIds: template.enabledVariantIds,
+            templateColorIds: template.colors.map((color) => color.colorId),
+          }
+        : null,
       colors: draft.store?.colors ?? [],
     };
   },
@@ -100,6 +111,11 @@ export async function buildVariantColorLookup(
   const enabledVariantSet = new Set(enabledVariantIds);
   const selectedColorSet = new Set(draft.enabledColorIds);
   const selectedColors = draft.colors.filter((color) => selectedColorSet.has(color.id));
+  const templateColorSet = new Set(draft.template.templateColorIds ?? []);
+  const unconfiguredSelectedColors =
+    draft.template.templateColorIds === undefined
+      ? []
+      : selectedColors.filter((color) => !templateColorSet.has(color.id));
 
   const catalog = await dependencies.readCatalog({
     tenantId: draft.tenantId,
@@ -109,14 +125,25 @@ export async function buildVariantColorLookup(
   });
 
   for (const variant of catalog.variants) {
-    if (!enabledVariantSet.has(variant.id)) continue;
     const color = selectedColors.find((candidate) =>
       variantMatchesColor(variant, {
         name: candidate.name,
         printifyColorId: candidate.printifyColorId,
       }),
     );
-    if (color) lookup.set(variant.id, { colorName: color.name });
+    if (!color) continue;
+    // A color added in Step 3 is intentionally outside TemplateColor and
+    // therefore has no variant id in the template preset. Include every
+    // catalog variant for that StoreColor so the poll worker can map the
+    // generated Printify images back to the selected color. Existing template
+    // colors keep the old enabled-variant override semantics.
+    if (
+      !enabledVariantSet.has(variant.id) &&
+      !unconfiguredSelectedColors.some((candidate) => candidate.id === color.id)
+    ) {
+      continue;
+    }
+    lookup.set(variant.id, { colorName: color.name });
   }
 
   return lookup;

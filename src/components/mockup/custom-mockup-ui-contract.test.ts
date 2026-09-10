@@ -42,6 +42,25 @@ test("custom mockup upload modal keeps metadata simple and uses canvas only for 
   assert.match(source, /borderRadius: 24/);
 });
 
+test("listing-only upload assigns the asset to the draft and never attaches it to a template", () => {
+  const gridSource = read("src/components/mockup/ColorMockupCardGrid.tsx");
+  const panelSource = read("src/components/mockup/WizardMockupSourcePanel.tsx");
+  const modalSource = read("src/components/mockup/UploadMockupModal.tsx");
+
+  assert.match(gridSource, /draftMockupAssignments/);
+  assert.match(panelSource, /draftMockupAssignments/);
+  assert.doesNotMatch(
+    gridSource,
+    /fetch\(`\/api\/stores\/\$\{storeId\}\/mockup-templates\/\$\{templateId\}\/mockups`,\s*\{\s*method:\s*"POST"/,
+  );
+  assert.doesNotMatch(
+    panelSource,
+    /fetch\(`\/api\/stores\/\$\{storeId\}\/mockup-templates\/\$\{templateId\}\/mockups`,\s*\{\s*method:\s*"POST"/,
+  );
+  assert.match(modalSource, /!isDraftScope/);
+  assert.match(modalSource, /Upload mockup riêng cho listing/);
+});
+
 test("store template editor does not edit mockup composite regions directly", () => {
   const configSource = read("src/app/(authed)/stores/[id]/config/page.tsx");
 
@@ -51,7 +70,7 @@ test("store template editor does not edit mockup composite regions directly", ()
   assert.match(configSource, /TemplateMockupPicker/);
 });
 
-test("wizard custom default blocks missing custom colors without printify fallback copy", () => {
+test("wizard custom default blocks missing colors and keeps recovery listing-scoped", () => {
   const stepSource = read("src/app/(authed)/wizard/[draftId]/step-3/page.tsx");
   const panelSource = read("src/components/mockup/WizardMockupSourcePanel.tsx");
   const generationSource = read("src/lib/mockup/generation.ts");
@@ -59,14 +78,16 @@ test("wizard custom default blocks missing custom colors without printify fallba
 
   assert.match(stepSource, /customAvailabilityByColorId/);
   assert.match(stepSource, /selectedMissingCustomColors/);
-  assert.match(stepSource, /Màu này chưa có mockup custom/);
+  assert.match(stepSource, /Chưa có mockup cho màu/);
   assert.match(stepSource, /Bỏ màu/);
-  assert.match(panelSource, /Màu này sẽ chưa thể tạo mockup/);
-  assert.match(panelSource, /Mở cấu hình template/);
-  assert.match(panelSource, /Đổi nguồn ảnh mặc định sang Printify/);
+  assert.match(panelSource, /Listing còn .*màu chưa có mockup/);
+  assert.match(panelSource, /Upload mockup cho listing/);
+  assert.doesNotMatch(panelSource, /Mở cấu hình template/);
+  assert.doesNotMatch(panelSource, /Đổi nguồn ảnh mặc định sang Printify/);
   assert.doesNotMatch(panelSource, /fallback sang Printify/);
   assert.match(generationSource, /CUSTOM_MOCKUP_MISSING_COLOR/);
-  assert.match(generationSource, /chưa có mockup custom/);
+  assert.match(generationSource, /Listing đang dùng Custom/);
+  assert.match(generationSource, /chưa có mockup riêng/);
   assert.match(workerSource, /bucket === "none"/);
 });
 
@@ -284,7 +305,7 @@ test("mockup generation blocks composite sources without placement", () => {
 
   assert.match(generationSource, /CUSTOM_MOCKUP_MISSING_REGION/);
   assert.match(generationSource, /Chỉnh vị trí design/);
-  assert.match(generationSource, /p\.templateMockupItem\.mockup\.renderMode === "COMPOSITE"/);
+  assert.match(generationSource, /p\.mockup\.renderMode === "COMPOSITE"/);
 });
 
 test("custom template live preview and result section use template-specific copy", () => {
@@ -296,7 +317,7 @@ test("custom template live preview and result section use template-specific copy
   assert.match(stepSource, /Vị trí design trên template/);
   assert.match(stepSource, /Mockup tham khảo từ Printify\. Bạn có thể chỉnh vị trí design trước khi tạo mockup\./);
   assert.match(stepSource, /Vị trí design trên template — dùng để kiểm tra vị trí in\. Ảnh listing cuối sẽ dùng mockup custom bên dưới\./);
-  assert.match(stepSource, /Preview lớn và nút <strong>Chỉnh vị trí<\/strong> nằm ở khối mockup bên dưới, bám theo mockup đang chọn\./);
+  assert.match(stepSource, /Preview lớn và nút <strong>Chỉnh vị trí<\/strong>[\s\S]*?mockup đang chọn\./);
   assert.match(stepSource, /Kết quả mockup/);
   assert.match(stepSource, /Khi sẵn sàng, nhấn "Tạo Mockups" để render ảnh listing/);
   assert.match(stepSource, /allMockupImages\.length > 0/);
@@ -321,7 +342,7 @@ test("step-3 uses ColorMockupCardGrid for custom templates", () => {
   // grid receives the expected props
   assert.match(stepSource, /selectedColors=\{storeColors\.filter/);
   assert.match(stepSource, /designImageUrl=\{activeDesignPreviewUrl\}/);
-  assert.match(stepSource, /onGenerate=\{handleGenerate\}/);
+  assert.match(stepSource, /onGenerate=\{\(\) => void handleGenerate/);
   assert.match(stepSource, /isGenerating=\{isGenerating\}/);
   assert.match(stepSource, /generateButtonLabel=\{generateButtonLabel\}/);
   // "Vị trí in" sidebar card hidden for custom templates

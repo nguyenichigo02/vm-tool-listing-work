@@ -10,6 +10,7 @@ import {
 } from "@/lib/designs/color-classifier";
 import { useWizardStore } from "@/lib/wizard/use-wizard-store";
 import { useAuthedUser } from "@/lib/auth/user-context";
+import type { WizardAvailableColor } from "@/lib/wizard/available-colors";
 
 import { isTerminalMockupJobStatus } from "@/lib/mockup/job-sync";
 import { MOCKUP_JOB_SOFT_WAIT_MS } from "@/lib/mockup/job-timeout";
@@ -25,7 +26,6 @@ import {
   hasActiveOrCompletedJobsForAllDesigns,
 } from "@/lib/mockup/multi-design";
 import { MockupGallery } from "@/components/mockup/MockupGallery";
-import { WizardMockupSourcePanel } from "@/components/mockup/WizardMockupSourcePanel";
 import { ColorMockupCardGrid } from "@/components/mockup/ColorMockupCardGrid";
 import { LivePreview } from "@/components/mockup/LivePreview";
 import {
@@ -38,9 +38,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import {
-  CanvasPlacementEditor,
-} from "@/components/placement/CanvasPlacementEditor";
+import { CanvasPlacementEditor } from "@/components/placement/CanvasPlacementEditor";
 import type { Placement, PlacementData, ViewKey } from "@/lib/placement/types";
 import { DEFAULT_PRINT_AREA } from "@/lib/placement/types";
 import {
@@ -60,11 +58,8 @@ import {
   SVG_VIEWBOX_W,
 } from "@/lib/mockup/svg-utils";
 
-// Extracted step-3 sub-components
-import { TemplateSelector } from "@/components/wizard/step3/TemplateSelector";
 import { ColorPicker } from "@/components/wizard/step3/ColorPicker";
 import { SizePicker } from "@/components/wizard/step3/SizePicker";
-import { PlacementPanel } from "@/components/wizard/step3/PlacementPanel";
 import { DesignProgressCard } from "@/components/wizard/step3/DesignProgressCard";
 import { PlacementEditorModal } from "@/components/wizard/step3/PlacementEditorModal";
 import type { CanvasRegionPx } from "@/components/placement/CanvasPlacementEditor";
@@ -177,16 +172,26 @@ export default function Step3PreviewPage() {
 
   const [loading, setLoading] = useState(true);
   const [storeColors, setStoreColors] = useState<any[]>([]);
+  const [availableColors, setAvailableColors] = useState<WizardAvailableColor[]>([]);
+  const [availableColorsError, setAvailableColorsError] = useState<string | null>(null);
+  const [addingColorKey, setAddingColorKey] = useState<string | null>(null);
+  const [draftMockupCoverageIds, setDraftMockupCoverageIds] = useState<Set<string>>(new Set());
   const [templates, setTemplates] = useState<WizardTemplateOption[]>([]);
   const [template, setTemplate] = useState<WizardTemplateOption | null>(null);
   const [templateWarning, setTemplateWarning] = useState("");
   const [presetStatus, setPresetStatus] = useState<any>(null);
-  const [designPreviewUrlsById, setDesignPreviewUrlsById] = useState<Record<string, string | null>>({});
+  const [designPreviewUrlsById, setDesignPreviewUrlsById] = useState<Record<string, string | null>>(
+    {},
+  );
   const [previewColorIdx, setPreviewColorIdx] = useState(0);
   const [livePreviewView, setLivePreviewView] = useState<ViewKey>("front");
 
   // Dynamic print area from Printify (fetched per blueprint)
-  const [dynamicPrintArea, setDynamicPrintArea] = useState<{ widthMm: number; heightMm: number; safeMarginMm: number } | null>(null);
+  const [dynamicPrintArea, setDynamicPrintArea] = useState<{
+    widthMm: number;
+    heightMm: number;
+    safeMarginMm: number;
+  } | null>(null);
   const WIZARD_PRINT_AREA = dynamicPrintArea ?? FALLBACK_PRINT_AREA;
 
   // Local state for UI
@@ -194,7 +199,9 @@ export default function Step3PreviewPage() {
   const [placementOverride, setPlacementOverride] = useState<PlacementData | null>(null);
   const [isPlacementEditorOpen, setIsPlacementEditorOpen] = useState(false);
   const [activeDraftDesignId, setActiveDraftDesignId] = useState<string | null>(null);
-  const [mockupJobsByDesign, setMockupJobsByDesign] = useState<Map<string, DesignJobState>>(new Map());
+  const [mockupJobsByDesign, setMockupJobsByDesign] = useState<Map<string, DesignJobState>>(
+    new Map(),
+  );
 
   // Generating state
   const [generating, setGenerating] = useState(false);
@@ -203,9 +210,13 @@ export default function Step3PreviewPage() {
   const [hasTriggeredBatchRender, setHasTriggeredBatchRender] = useState(false);
 
   // Per-color size selection: colorId → Set<size>
-  const [storeSizes, setStoreSizes] = useState<Array<{ size: string; costDeltaCents: number; isAvailable: boolean }>>([]);
+  const [storeSizes, setStoreSizes] = useState<
+    Array<{ size: string; costDeltaCents: number; isAvailable: boolean }>
+  >([]);
   const [sizesByColorId, setSizesByColorId] = useState<Map<string, Set<string>>>(new Map());
-  const [availableSizesByColorName, setAvailableSizesByColorName] = useState<Record<string, string[]>>({});
+  const [availableSizesByColorName, setAvailableSizesByColorName] = useState<
+    Record<string, string[]>
+  >({});
   const [error, setError] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
   const authedUser = useAuthedUser();
@@ -226,11 +237,23 @@ export default function Step3PreviewPage() {
     'Khi sẵn sàng, nhấn "Tạo Mockups" để render ảnh listing cho từng design.';
   const customAvailabilityByColorId = useMemo(() => {
     const map = new Map<string, boolean>();
-    for (const color of selectedTemplate?.colors ?? []) {
-      map.set(color.id, Boolean(color.hasCustomMockup || (color.customMockupCount ?? 0) > 0));
+    for (const color of storeColors) {
+      const templateColor = selectedTemplate?.colors.find((candidate) => candidate.id === color.id);
+      const catalogColor = availableColors.find(
+        (candidate) =>
+          candidate.storeColorId === color.id ||
+          normalizeColorNameKey(candidate.name) === normalizeColorNameKey(color.name),
+      );
+      map.set(
+        color.id,
+        draftMockupCoverageIds.has(color.id) ||
+          (catalogColor
+            ? catalogColor.customMockupCoverage === "available"
+            : Boolean(templateColor?.hasCustomMockup || (templateColor?.customMockupCount ?? 0) > 0)),
+      );
     }
     return map;
-  }, [selectedTemplate]);
+  }, [availableColors, draftMockupCoverageIds, selectedTemplate, storeColors]);
   const effectiveColorGroups = useMemo(
     () =>
       resolveColorGroups(
@@ -320,6 +343,12 @@ export default function Step3PreviewPage() {
     });
   }, [draft?.id, draftEnabledColorKey]);
 
+  // Coverage is an optimistic UI hint for the currently open listing. Do not
+  // carry it into another draft if Next reuses this page component instance.
+  useEffect(() => {
+    setDraftMockupCoverageIds(new Set());
+  }, [draftId]);
+
   useEffect(() => {
     if (!draft) return;
     setPlacementOverride((draft.placementOverride as PlacementData | null) ?? null);
@@ -342,7 +371,9 @@ export default function Step3PreviewPage() {
     setLoading(true);
     const controller = new AbortController();
 
-    // Fire wizard-config + sizes in parallel (not sequential)
+    // Fire wizard-config + sizes + full catalog colors in parallel. The
+    // catalog endpoint supplies addable colors while wizard-config keeps the
+    // template/store metadata used by the rest of Step 3.
     Promise.all([
       fetch(`/api/stores/${storeId}/wizard-config`, { signal: controller.signal }).then((r) => {
         if (!r.ok) throw new Error("Failed to fetch wizard config");
@@ -351,16 +382,34 @@ export default function Step3PreviewPage() {
       fetch(
         `/api/stores/${storeId}/sizes${draft.templateId ? `?templateId=${encodeURIComponent(draft.templateId)}` : ""}`,
         { signal: controller.signal },
-      ).then((r) => {
-        if (!r.ok) return null;
-        return r.json();
-      }).catch((err) => {
-        if (err?.name === "AbortError") throw err;
-        return null;
-      }),
+      )
+        .then((r) => {
+          if (!r.ok) return null;
+          return r.json();
+        })
+        .catch((err) => {
+          if (err?.name === "AbortError") throw err;
+          return null;
+        }),
+      fetch(`/api/wizard/drafts/${draftId}/available-colors`, { signal: controller.signal })
+        .then(async (r) => {
+          if (!r.ok) {
+            const payload = await r.json().catch(() => null);
+            return {
+              data: null,
+              error: payload?.error || "Không tải được màu từ catalog. Vui lòng thử lại.",
+            };
+          }
+          return { data: await r.json(), error: null };
+        })
+        .catch((err) => {
+          if (err?.name === "AbortError") throw err;
+          return { data: null, error: "Không tải được màu từ catalog. Vui lòng thử lại." };
+        }),
     ])
-      .then(([config, sizeData]) => {
+      .then(([config, sizeData, availableColorResult]) => {
         if (controller.signal.aborted) return;
+        const availableColorData = availableColorResult.data;
 
         const nextTemplates: WizardTemplateOption[] = Array.isArray(config.templates)
           ? config.templates
@@ -381,39 +430,77 @@ export default function Step3PreviewPage() {
           void saveDraftImmediately();
         }
 
-        const enabledColors = (activeTemplate?.colors ?? []).filter((color) => color.enabled !== false);
-        setStoreColors(enabledColors);
+        const templateColors = (activeTemplate?.colors ?? []).filter(
+          (color) => color.enabled !== false,
+        );
+        const templateColorIds = new Set(templateColors.map((color) => color.id));
+        const configuredStoreColors = (config.colors ?? []).filter(
+          (color: any) => color.enabled !== false,
+        );
+        const selectedIds = new Set(draft.enabledColorIds ?? []);
+        const extraSelectedColors = configuredStoreColors.filter(
+          (color: any) => selectedIds.has(color.id) && !templateColorIds.has(color.id),
+        );
+        const catalogSelectedColors = ((availableColorData?.colors ?? []) as WizardAvailableColor[])
+          .filter((color): color is WizardAvailableColor & { storeColorId: string } =>
+            Boolean(
+              color.storeColorId &&
+                selectedIds.has(color.storeColorId) &&
+                !templateColorIds.has(color.storeColorId),
+            ),
+          )
+          .map((color) => ({
+            id: color.storeColorId,
+            name: color.name,
+            hex: color.hex,
+            enabled: true,
+            colorGroup: "auto",
+            sortOrder: configuredStoreColors.length + 1,
+          }));
+        const extraColorsById = new Map(
+          [...extraSelectedColors, ...catalogSelectedColors].map((color: any) => [color.id, color]),
+        );
+        const displayColors = [
+          ...templateColors,
+          ...[...extraColorsById.values()].filter((color: any) => !templateColorIds.has(color.id)),
+        ];
+        setStoreColors(displayColors);
+        setAvailableColors((availableColorData?.colors ?? []) as WizardAvailableColor[]);
+        setAvailableColorsError(availableColorResult.error);
         setPresetStatus(activeTemplate?.readiness ?? { ready: false, missing: ["template"] });
 
         // Apply template size filter to fetched size data
         const templateEnabledSizes: string[] = activeTemplate?.enabledSizes ?? [];
         const sizesByColor: Record<string, string[]> | null =
           (activeTemplate?.enabledSizesByColor ?? null) as Record<string, string[]> | null;
-        const availableSizes = ((sizeData?.sizes ?? [])).filter((s: any) =>
-          templateEnabledSizes.length === 0 || templateEnabledSizes.includes(s.size),
+        const availableSizes = (sizeData?.sizes ?? []).filter(
+          (s: any) => templateEnabledSizes.length === 0 || templateEnabledSizes.includes(s.size),
         );
         setStoreSizes(availableSizes);
         setAvailableSizesByColorName(sizeData?.availableSizesByColor ?? {});
 
         // Init per-color sizes from draft or template
-        const draftSizesByColor = (draft as any)?.enabledSizesByColor as Record<string, string[]> | null;
+        const draftSizesByColor = (draft as any)?.enabledSizesByColor as Record<
+          string,
+          string[]
+        > | null;
         const draftFlatSizes: string[] = (draft as any)?.enabledSizes ?? [];
 
         const initSizesByColorId = new Map<string, Set<string>>();
-        for (const color of enabledColors) {
+        for (const color of displayColors) {
           let sizesForColor: string[];
           if (draftSizesByColor?.[color.name]) {
             // Per-color from draft
-            sizesForColor = draftSizesByColor[color.name].filter((s) =>
-              templateEnabledSizes.length === 0 || templateEnabledSizes.includes(s),
+            sizesForColor = draftSizesByColor[color.name].filter(
+              (s) => templateEnabledSizes.length === 0 || templateEnabledSizes.includes(s),
             );
           } else if (sizesByColor?.[color.name]) {
             // Per-color from template
             sizesForColor = sizesByColor[color.name];
           } else if (draftFlatSizes.length > 0) {
             // Legacy flat fallback from draft
-            sizesForColor = draftFlatSizes.filter((s) =>
-              templateEnabledSizes.length === 0 || templateEnabledSizes.includes(s),
+            sizesForColor = draftFlatSizes.filter(
+              (s) => templateEnabledSizes.length === 0 || templateEnabledSizes.includes(s),
             );
           } else {
             // Template global fallback
@@ -438,16 +525,19 @@ export default function Step3PreviewPage() {
     // retryNonce to force a refetch after template switch. Including templateId causes
     // a double-run that races with saveDraftImmediately and can revert the selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft?.id, draft?.storeId, draftId, retryNonce]);
+  }, [draft?.id, draft?.storeId, draftId, retryNonce, saveDraftImmediately]);
 
   // Fetch dynamic print area when template changes
   useEffect(() => {
     const bpId = template?.printifyBlueprintId;
-    if (!bpId) { setDynamicPrintArea(null); return; }
+    if (!bpId) {
+      setDynamicPrintArea(null);
+      return;
+    }
     let cancelled = false;
     fetch(`/api/blueprint/${bpId}/print-area?position=${livePreviewView.toUpperCase()}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(data => {
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
         if (cancelled || !data?.printArea) return;
         setDynamicPrintArea({
           widthMm: data.printArea.widthMm,
@@ -455,8 +545,12 @@ export default function Step3PreviewPage() {
           safeMarginMm: data.printArea.safeMarginMm ?? 12.7,
         });
       })
-      .catch(() => { /* fallback to FALLBACK_PRINT_AREA */ });
-    return () => { cancelled = true; };
+      .catch(() => {
+        /* fallback to FALLBACK_PRINT_AREA */
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [template?.printifyBlueprintId, livePreviewView]);
 
   const selectedDraftDesigns = useMemo<DraftDesignEntry[]>(() => {
@@ -475,10 +569,10 @@ export default function Step3PreviewPage() {
         sortOrder: 0,
         design: legacyDesign
           ? {
-            id: legacyDesign.id ?? draft.designId,
-            name: legacyDesign.name ?? "Design",
-            previewPath: legacyDesign.previewPath ?? null,
-          }
+              id: legacyDesign.id ?? draft.designId,
+              name: legacyDesign.name ?? "Design",
+              previewPath: legacyDesign.previewPath ?? null,
+            }
           : { id: draft.designId, name: "Design", previewPath: null },
         jobs: (draft.mockupJobs ?? []) as DraftDesignEntry["jobs"],
       },
@@ -562,10 +656,12 @@ export default function Step3PreviewPage() {
         designName: entry.design?.name ?? `Design ${index + 1}`,
         status: latestJob.status ?? "pending",
         completed:
-          latestJob.completedImages ?? images.filter((img: any) => img.compositeStatus === "completed").length,
+          latestJob.completedImages ??
+          images.filter((img: any) => img.compositeStatus === "completed").length,
         total: latestJob.totalImages ?? images.length,
         failed:
-          latestJob.failedImages ?? images.filter((img: any) => img.compositeStatus === "failed").length,
+          latestJob.failedImages ??
+          images.filter((img: any) => img.compositeStatus === "failed").length,
         images,
         errorMessage: latestJob.errorMessage ?? null,
       });
@@ -597,7 +693,7 @@ export default function Step3PreviewPage() {
 
   // Gộp mockup images từ tất cả design jobs, đính kèm draftDesignId để so khớp chính xác
   const allMockupImages = useMemo(() => {
-    const images: Array<typeof activeMockupImages[number] & { draftDesignId: string }> = [];
+    const images: Array<(typeof activeMockupImages)[number] & { draftDesignId: string }> = [];
     for (const job of mockupJobsByDesign.values()) {
       for (const img of job.images ?? []) {
         images.push({ ...img, draftDesignId: job.draftDesignId });
@@ -621,7 +717,9 @@ export default function Step3PreviewPage() {
   const hasActiveMockupJobs = useMemo(
     () =>
       Array.from(mockupJobsByDesign.values()).some(
-        (job) => !isTerminalMockupJobStatus(job.status) || (job.total > 0 && job.completed + job.failed < job.total),
+        (job) =>
+          !isTerminalMockupJobStatus(job.status) ||
+          (job.total > 0 && job.completed + job.failed < job.total),
       ),
     [mockupJobsByDesign],
   );
@@ -635,135 +733,142 @@ export default function Step3PreviewPage() {
       : `Đang tạo... (${selectedDraftDesignIds.length} designs)`
     : "Tạo Mockups";
 
-  const handleGenerate = useCallback(async (
-    options: { mode: MockupGenerationMode } = { mode: "auto" },
-  ) => generationSingleFlightRef.current.run(async () => {
-    if (selectedColorIds.size === 0) {
-      setError("Vui lòng chọn ít nhất 1 màu");
-      return;
-    }
-    if (!selectedTemplate?.readiness.ready) {
-      setError("Template đang chọn chưa sẵn sàng. Vui lòng chọn template READY hoặc hoàn tất preset.");
-      return;
-    }
-    if (selectedMissingCustomColors.length > 0) {
-      const missingColorNames = selectedMissingCustomColors.map((color) => color.name).join(", ");
-      setError(
-        `Template đang dùng Custom nhưng ${missingColorNames} chưa có mockup custom. Màu này sẽ chưa thể tạo mockup cho tới khi bạn upload mockup custom hoặc bỏ màu này khỏi listing.`,
-      );
-      return;
-    }
-
-    setGenerating(true);
-    setGenerationStartedAt(Date.now());
-    setShowSlowMockupWarning(false);
-    setHasTriggeredBatchRender(true);
-    setError("");
-    setMockupJobsByDesign(new Map());
-
-    const enabledColorIds = Array.from(selectedColorIds);
-
-    // Build enabledSizesByColor (colorName → string[]) from sizesByColorId (colorId → Set<size>)
-    const enabledSizesByColor: Record<string, string[]> = {};
-    for (const color of storeColors) {
-      if (selectedColorIds.has(color.id)) {
-        enabledSizesByColor[color.name] = Array.from(sizesByColorId.get(color.id) ?? []);
-      }
-    }
-    // Union of all sizes for legacy enabledSizes field
-    const allEnabledSizes = Array.from(
-      new Set(Object.values(enabledSizesByColor).flat()),
-    );
-
-    await updateDraft({
-      templateId: selectedTemplate.id,
-      enabledColorIds,
-      enabledSizes: allEnabledSizes,
-      enabledSizesByColor,
-      placementOverride: placementOverride || undefined,
-    });
-    await saveDraftImmediately();
-
-    try {
-      const res = await fetch(`/api/mockup-jobs/batch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildMockupGenerationRequest(draftId, options.mode)),
-      });
-      const data = await res.json();
-
-      if (!res.ok) {
-        if (data.error === "No enabled variants") {
-          setError("Store chưa chọn variants. Vui lòng cập nhật Blueprint trong Store Settings.");
-        } else {
-          setError(data.error || "Không thể tạo mockup");
+  const handleGenerate = useCallback(
+    async (options: { mode: MockupGenerationMode } = { mode: "auto" }) =>
+      generationSingleFlightRef.current.run(async () => {
+        if (selectedColorIds.size === 0) {
+          setError("Vui lòng chọn ít nhất 1 màu");
+          return;
         }
-        setGenerating(false);
-        setGenerationStartedAt(null);
+        if (!selectedTemplate?.readiness.ready) {
+          setError(
+            "Template đang chọn chưa sẵn sàng. Vui lòng chọn template READY hoặc hoàn tất preset.",
+          );
+          return;
+        }
+        if (selectedMissingCustomColors.length > 0) {
+          const missingColorNames = selectedMissingCustomColors
+            .map((color) => color.name)
+            .join(", ");
+          setError(
+            `Listing này chưa có mockup cho màu ${missingColorNames}. Hãy upload mockup riêng cho listing hoặc bỏ màu khỏi listing.`,
+          );
+          return;
+        }
+
+        setGenerating(true);
+        setGenerationStartedAt(Date.now());
         setShowSlowMockupWarning(false);
-        return;
-      }
+        setHasTriggeredBatchRender(true);
+        setError("");
+        setMockupJobsByDesign(new Map());
 
-      const next = new Map<string, DesignJobState>();
-      for (const job of data.jobs ?? []) {
-        next.set(job.draftDesignId, {
-          jobId: job.jobId,
-          draftDesignId: job.draftDesignId,
-          designId: job.designId,
-          designName: job.designName,
-          status: job.status ?? "pending",
-          completed: job.completedImages ?? 0,
-          total: job.totalImages ?? 0,
-          failed: job.failedImages ?? 0,
-          images: job.images ?? [],
-          errorMessage: null,
+        const enabledColorIds = Array.from(selectedColorIds);
+
+        // Build enabledSizesByColor (colorName → string[]) from sizesByColorId (colorId → Set<size>)
+        const enabledSizesByColor: Record<string, string[]> = {};
+        for (const color of storeColors) {
+          if (selectedColorIds.has(color.id)) {
+            enabledSizesByColor[color.name] = Array.from(sizesByColorId.get(color.id) ?? []);
+          }
+        }
+        // Union of all sizes for legacy enabledSizes field
+        const allEnabledSizes = Array.from(new Set(Object.values(enabledSizesByColor).flat()));
+
+        await updateDraft({
+          templateId: selectedTemplate.id,
+          enabledColorIds,
+          enabledSizes: allEnabledSizes,
+          enabledSizesByColor,
+          placementOverride: placementOverride || undefined,
         });
-      }
+        await saveDraftImmediately();
 
-      for (const failure of data.failures ?? []) {
-        next.set(failure.draftDesignId, {
-          jobId: failure.draftDesignId,
-          draftDesignId: failure.draftDesignId,
-          designId: failure.designId,
-          designName: failure.designName,
-          status: "failed",
-          completed: 0,
-          total: 0,
-          failed: 1,
-          images: [],
-          errorMessage: failure.error,
-        });
-      }
+        try {
+          const res = await fetch(`/api/mockup-jobs/batch`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildMockupGenerationRequest(draftId, options.mode)),
+          });
+          const data = await res.json();
 
-      setMockupJobsByDesign(next);
-      const hasQueuedJobs = (data.jobs ?? []).length > 0;
-      setGenerating(hasQueuedJobs);
-      if (!hasQueuedJobs) {
-        setGenerationStartedAt(null);
-        setShowSlowMockupWarning(false);
-      }
-    } catch {
-      setError("Lỗi kết nối");
-      setGenerating(false);
-      setGenerationStartedAt(null);
-      setShowSlowMockupWarning(false);
-    }
-  }), [
-    draftId,
-    placementOverride,
-    saveDraftImmediately,
-    selectedColorIds,
-    selectedMissingCustomColors,
-    sizesByColorId,
-    storeColors,
-    selectedTemplate,
-    updateDraft,
-  ]);
+          if (!res.ok) {
+            if (data.error === "No enabled variants") {
+              setError(
+                "Store chưa chọn variants. Vui lòng cập nhật Blueprint trong Store Settings.",
+              );
+            } else {
+              setError(data.error || "Không thể tạo mockup");
+            }
+            setGenerating(false);
+            setGenerationStartedAt(null);
+            setShowSlowMockupWarning(false);
+            return;
+          }
+
+          const next = new Map<string, DesignJobState>();
+          for (const job of data.jobs ?? []) {
+            next.set(job.draftDesignId, {
+              jobId: job.jobId,
+              draftDesignId: job.draftDesignId,
+              designId: job.designId,
+              designName: job.designName,
+              status: job.status ?? "pending",
+              completed: job.completedImages ?? 0,
+              total: job.totalImages ?? 0,
+              failed: job.failedImages ?? 0,
+              images: job.images ?? [],
+              errorMessage: null,
+            });
+          }
+
+          for (const failure of data.failures ?? []) {
+            next.set(failure.draftDesignId, {
+              jobId: failure.draftDesignId,
+              draftDesignId: failure.draftDesignId,
+              designId: failure.designId,
+              designName: failure.designName,
+              status: "failed",
+              completed: 0,
+              total: 0,
+              failed: 1,
+              images: [],
+              errorMessage: failure.error,
+            });
+          }
+
+          setMockupJobsByDesign(next);
+          const hasQueuedJobs = (data.jobs ?? []).length > 0;
+          setGenerating(hasQueuedJobs);
+          if (!hasQueuedJobs) {
+            setGenerationStartedAt(null);
+            setShowSlowMockupWarning(false);
+          }
+        } catch {
+          setError("Lỗi kết nối");
+          setGenerating(false);
+          setGenerationStartedAt(null);
+          setShowSlowMockupWarning(false);
+        }
+      }),
+    [
+      draftId,
+      placementOverride,
+      saveDraftImmediately,
+      selectedColorIds,
+      selectedMissingCustomColors,
+      sizesByColorId,
+      storeColors,
+      selectedTemplate,
+      updateDraft,
+    ],
+  );
 
   useEffect(() => {
     if (!draft || loading) return;
     if (selectedDraftDesigns.length === 0) return;
-    if (selectedColorIds.size === 0 || !selectedTemplateReady || hasSelectedMissingCustomColors) return;
+    if (selectedColorIds.size === 0 || !selectedTemplateReady || hasSelectedMissingCustomColors)
+      return;
 
     // When mockups are stale (placement/color/design changed), regenerate regardless
     // of hasTriggeredBatchRender guard. Only check isGenerating to prevent double-fire.
@@ -774,7 +879,10 @@ export default function Step3PreviewPage() {
 
     if (hasTriggeredBatchRender) return;
 
-    if (!draft.mockupsStale && hasActiveOrCompletedJobsForAllDesigns(selectedDraftDesignIds, selectedDesignJobs)) {
+    if (
+      !draft.mockupsStale &&
+      hasActiveOrCompletedJobsForAllDesigns(selectedDraftDesignIds, selectedDesignJobs)
+    ) {
       return;
     }
 
@@ -836,16 +944,22 @@ export default function Step3PreviewPage() {
             next.set(key, {
               ...prev,
               status: job.status ?? prev.status,
-              completed: job.completedImages ?? images.filter((img: any) => img.compositeStatus === "completed").length,
+              completed:
+                job.completedImages ??
+                images.filter((img: any) => img.compositeStatus === "completed").length,
               total: job.totalImages ?? images.length,
-              failed: job.failedImages ?? images.filter((img: any) => img.compositeStatus === "failed").length,
+              failed:
+                job.failedImages ??
+                images.filter((img: any) => img.compositeStatus === "failed").length,
               images,
               errorMessage: job.errorMessage ?? null,
             });
           }
           return next;
         });
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     };
 
     // Uses functional updater to read current state — avoids stale closure.
@@ -855,7 +969,8 @@ export default function Step3PreviewPage() {
       setMockupJobsByDesign((current) => {
         const jobs = Array.from(current.values());
         const stillRunning = jobs.some(
-          (job) => !isTerminalMockupJobStatus(job.status) ||
+          (job) =>
+            !isTerminalMockupJobStatus(job.status) ||
             !(job.total > 0 && job.completed + job.failed >= job.total),
         );
 
@@ -869,14 +984,18 @@ export default function Step3PreviewPage() {
             setGenerationStartedAt(null);
             setShowSlowMockupWarning(false);
             const doneCount = jobs.filter(
-              (job) => isTerminalMockupJobStatus(job.status) || (job.total > 0 && job.completed + job.failed >= job.total),
+              (job) =>
+                isTerminalMockupJobStatus(job.status) ||
+                (job.total > 0 && job.completed + job.failed >= job.total),
             ).length;
             if (doneCount > 0) {
               toast.success(`Đã tạo mockups cho ${doneCount} designs`);
               // Manually sync local draft state since the backend worker already cleared the stale flag,
               // and we avoid loadDraft() to prevent race conditions with user actions.
               useWizardStore.setState((s) => ({
-                draft: s.draft ? { ...s.draft, mockupsStale: false, mockupsStaleReason: null } : null,
+                draft: s.draft
+                  ? { ...s.draft, mockupsStale: false, mockupsStaleReason: null }
+                  : null,
               }));
             }
           }
@@ -939,12 +1058,15 @@ export default function Step3PreviewPage() {
             setMockupJobsByDesign((current) => {
               const next = new Map(current);
               const prev = current.get(key);
-              if (prev) next.set(key, { ...prev, status: "failed", errorMessage: d.errorMessage ?? null });
+              if (prev)
+                next.set(key, { ...prev, status: "failed", errorMessage: d.errorMessage ?? null });
               return next;
             });
             checkAllDone();
           }
-        } catch { /* ignore parse errors */ }
+        } catch {
+          /* ignore parse errors */
+        }
       };
 
       es.onerror = () => {
@@ -955,8 +1077,9 @@ export default function Step3PreviewPage() {
               const activeJobs = Array.from(current.values()).filter(
                 (job) => job.jobId && !isTerminalMockupJobStatus(job.status),
               );
-              void Promise.all(activeJobs.map((j) => refreshJobFromApi(j.jobId, j.draftDesignId ?? null)))
-                .then(checkAllDone);
+              void Promise.all(
+                activeJobs.map((j) => refreshJobFromApi(j.jobId, j.draftDesignId ?? null)),
+              ).then(checkAllDone);
               return current;
             });
           }, 1000);
@@ -977,15 +1100,100 @@ export default function Step3PreviewPage() {
     };
   }, [draftId, isGenerating]);
 
-  const toggleColor = (id: string) => {
-    if (isCustomTemplateDefault && !customAvailabilityByColorId.get(id)) {
-      toast.info("Màu này chưa có mockup custom.");
-      return;
+  const addCatalogColor = async (catalogColor: WizardAvailableColor) => {
+    if (!draft?.storeId || addingColorKey) return;
+    setAddingColorKey(catalogColor.catalogColorKey);
+    try {
+      const res = await fetch(`/api/wizard/drafts/${draftId}/available-colors`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ catalogColorKey: catalogColor.catalogColorKey }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.color?.id) {
+        throw new Error(data.error || "Không thể thêm màu");
+      }
+
+      const addedColor = {
+        ...data.color,
+        enabled: true,
+        colorGroup: data.color.colorGroup ?? "auto",
+      };
+      setStoreColors((current) =>
+        current.some((color) => color.id === addedColor.id)
+          ? current.map((color) =>
+              color.id === addedColor.id ? { ...color, ...addedColor } : color,
+            )
+          : [...current, addedColor],
+      );
+      setSelectedColorIds((current) => new Set([...current, addedColor.id]));
+      const returnedSizeMap = (data.enabledSizesByColor ?? {}) as Record<string, string[]>;
+      setSizesByColorId((current) => {
+        const next = new Map(current);
+        next.set(
+          addedColor.id,
+          new Set(
+            returnedSizeMap[addedColor.name] ??
+              data.enabledSizes ??
+              catalogColor.defaultSizes ??
+              catalogColor.availableSizes,
+          ),
+        );
+        return next;
+      });
+      setAvailableColors((current) =>
+        current.map((color) =>
+          color.catalogColorKey === catalogColor.catalogColorKey
+            ? {
+                ...color,
+                storeColorId: addedColor.id,
+                isSelected: true,
+                customMockupCoverage: data.customMockupCoverage ?? color.customMockupCoverage,
+              }
+            : color,
+        ),
+      );
+      setAvailableColorsError(null);
+      useWizardStore.setState((state) =>
+        state.draft?.id === draftId
+          ? {
+              draft: {
+                ...state.draft,
+                enabledColorIds: data.enabledColorIds,
+                enabledSizes: data.enabledSizes,
+                enabledSizesByColor: data.enabledSizesByColor,
+                templateId: state.draft.templateId ?? template?.id ?? null,
+                mockupsStale: true,
+                mockupsStaleReason: "colors_changed",
+              },
+            }
+          : {},
+      );
+      toast.success(`Đã thêm màu ${addedColor.name}`);
+      if (data.requiresUpload) {
+        toast.info("Màu mới chưa có mockup custom. Upload mockup ở khối Mockup & Vị trí design bên dưới.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể thêm màu");
+    } finally {
+      setAddingColorKey(null);
     }
+  };
+
+  const toggleColor = (id: string) => {
     const next = new Set(selectedColorIds);
-    if (next.has(id)) next.delete(id);
+    const removing = next.has(id);
+    if (removing) next.delete(id);
     else next.add(id);
     setSelectedColorIds(next);
+    if (removing) {
+      setDraftMockupCoverageIds((current) => {
+        if (!current.has(id)) return current;
+        const nextCoverage = new Set(current);
+        nextCoverage.delete(id);
+        return nextCoverage;
+      });
+    }
     updateDraft({ enabledColorIds: Array.from(next) });
   };
 
@@ -1029,9 +1237,7 @@ export default function Step3PreviewPage() {
   const selectAllColors = () => {
     const next = new Set<string>();
     storeColors.forEach((color) => {
-      if (!isCustomTemplateDefault || customAvailabilityByColorId.get(color.id)) {
-        next.add(color.id);
-      }
+      next.add(color.id);
     });
     setSelectedColorIds(next);
     updateDraft({ enabledColorIds: Array.from(next) });
@@ -1039,6 +1245,7 @@ export default function Step3PreviewPage() {
 
   const deselectAllColors = () => {
     setSelectedColorIds(new Set());
+    setDraftMockupCoverageIds(new Set());
     updateDraft({ enabledColorIds: [] });
   };
 
@@ -1056,7 +1263,22 @@ export default function Step3PreviewPage() {
   const selectAllSizes = (colorId: string) => {
     setSizesByColorId((prev) => {
       const next = new Map(prev);
-      next.set(colorId, new Set(storeSizes.filter((s) => s.isAvailable).map((s) => s.size)));
+      const color = storeColors.find((entry) => entry.id === colorId);
+      const availableForColor = color
+        ? new Set(availableSizesByColorName[color.name] ?? [])
+        : new Set<string>();
+      next.set(
+        colorId,
+        new Set(
+          storeSizes
+            .filter(
+              (size) =>
+                size.isAvailable &&
+                (availableForColor.size === 0 || availableForColor.has(size.size)),
+            )
+            .map((size) => size.size),
+        ),
+      );
       return next;
     });
   };
@@ -1077,12 +1299,11 @@ export default function Step3PreviewPage() {
       return;
     }
 
+    // Keep every enabled template color selectable. For Custom templates a
+    // color without a source is shown as missing and can be fixed with the
+    // color-specific upload action in the mockup panel.
     const nextColorIds = nextTemplate.colors
-      .filter((color) => {
-        if (color.enabled === false) return false;
-        if (nextTemplate.defaultMockupSource !== "CUSTOM") return true;
-        return Boolean(color.hasCustomMockup || (color.customMockupCount ?? 0) > 0);
-      })
+      .filter((color) => color.enabled !== false)
       .map((color) => color.id);
     const globalFallbackSizes = nextTemplate.enabledSizes ?? [];
 
@@ -1092,8 +1313,8 @@ export default function Step3PreviewPage() {
       const colorObj = nextTemplate.colors.find((c) => c.id === colorId);
       if (colorObj) {
         const colorSizes =
-          (nextTemplate.enabledSizesByColor as Record<string, string[]> | null)?.[colorObj.name]
-          ?? globalFallbackSizes;
+          (nextTemplate.enabledSizesByColor as Record<string, string[]> | null)?.[colorObj.name] ??
+          globalFallbackSizes;
         nextSizesByColorId.set(colorId, new Set(colorSizes));
         nextSizes[colorObj.name] = colorSizes;
       }
@@ -1132,34 +1353,13 @@ export default function Step3PreviewPage() {
     const next = new Set(selectedColorIds);
     next.delete(colorId);
     setSelectedColorIds(next);
+    setDraftMockupCoverageIds((current) => {
+      if (!current.has(colorId)) return current;
+      const nextCoverage = new Set(current);
+      nextCoverage.delete(colorId);
+      return nextCoverage;
+    });
     await updateDraft({ enabledColorIds: Array.from(next) });
-  };
-
-  const switchSelectedTemplateToPrintify = async () => {
-    if (!draft?.storeId || !selectedTemplate) return;
-    try {
-      const res = await fetch(`/api/stores/${draft.storeId}/mockup-templates/${selectedTemplate.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ defaultMockupSource: "PRINTIFY" }),
-      });
-      if (!res.ok) throw new Error("Failed to switch template source");
-      setTemplate((current) =>
-        current?.id === selectedTemplate.id
-          ? { ...current, defaultMockupSource: "PRINTIFY" }
-          : current,
-      );
-      setTemplates((current) =>
-        current.map((candidate) =>
-          candidate.id === selectedTemplate.id
-            ? { ...candidate, defaultMockupSource: "PRINTIFY" }
-            : candidate,
-        ),
-      );
-      toast.success("Đã đổi nguồn ảnh mặc định sang Printify");
-    } catch {
-      toast.error("Không thể đổi nguồn ảnh mặc định sang Printify");
-    }
   };
 
   const retryPageData = async () => {
@@ -1182,8 +1382,12 @@ export default function Step3PreviewPage() {
   // Dynamic: compute SVG dimensions from mm using reference scale (280px ↔ 406.4mm baseline)
   const printAreaPxForEditor = useMemo(() => {
     const REF_MM_TO_SVG = PRINT_AREA_SVG_HEIGHT / DEFAULT_PRINT_AREA.heightMm; // ≈ 0.689
-    const paH = Math.round(Math.min(WIZARD_PRINT_AREA.heightMm * REF_MM_TO_SVG, SVG_VIEWBOX_H * 0.65));
-    const paW = Math.round(Math.min(WIZARD_PRINT_AREA.widthMm * REF_MM_TO_SVG, SVG_VIEWBOX_W * 0.65));
+    const paH = Math.round(
+      Math.min(WIZARD_PRINT_AREA.heightMm * REF_MM_TO_SVG, SVG_VIEWBOX_H * 0.65),
+    );
+    const paW = Math.round(
+      Math.min(WIZARD_PRINT_AREA.widthMm * REF_MM_TO_SVG, SVG_VIEWBOX_W * 0.65),
+    );
     return {
       x: Math.round(PRINT_AREA_CENTER_X - paW / 2),
       y: Math.round(PRINT_AREA_CENTER_Y - paH / 2),
@@ -1195,8 +1399,26 @@ export default function Step3PreviewPage() {
   if (loading) {
     return (
       <div>
-        <div style={{ height: 20, width: 180, borderRadius: 6, backgroundColor: "var(--bg-tertiary)", marginBottom: 8 }} className="animate-pulse" />
-        <div style={{ height: 14, width: 320, borderRadius: 4, backgroundColor: "var(--bg-tertiary)", marginBottom: 20 }} className="animate-pulse" />
+        <div
+          style={{
+            height: 20,
+            width: 180,
+            borderRadius: 6,
+            backgroundColor: "var(--bg-tertiary)",
+            marginBottom: 8,
+          }}
+          className="animate-pulse"
+        />
+        <div
+          style={{
+            height: 14,
+            width: 320,
+            borderRadius: 4,
+            backgroundColor: "var(--bg-tertiary)",
+            marginBottom: 20,
+          }}
+          className="animate-pulse"
+        />
         <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start">
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <div className="card animate-pulse" style={{ height: 280, padding: 16 }} />
@@ -1212,40 +1434,46 @@ export default function Step3PreviewPage() {
   }
 
   // Determine active placement (override or default)
-  const activePlacement = normalizePlacementData(placementOverride || template?.defaultPlacement, true);
-  const savedPlacementViews = getEnabledViews(normalizePlacementData(placementOverride || template?.defaultPlacement, false));
+  const activePlacement = normalizePlacementData(
+    placementOverride || template?.defaultPlacement,
+    true,
+  );
+  const savedPlacementViews = getEnabledViews(
+    normalizePlacementData(placementOverride || template?.defaultPlacement, false),
+  );
   const placementCountLabel = formatPlacementViewCount(activePlacement);
   const placementDetailLabel = formatPlacementViewDetails(activePlacement);
   const enabledPlacementViews = getEnabledViews(activePlacement);
   const previewPlacementView = enabledPlacementViews.includes(livePreviewView)
     ? livePreviewView
-    : enabledPlacementViews[0] ?? "front";
+    : (enabledPlacementViews[0] ?? "front");
   const placementSourceLabel = placementOverride
     ? "Đang áp dụng cho toàn bộ designs"
     : "Dùng preset của store cho toàn bộ designs";
   const bgColor = storeColors.find((color) => color.enabled !== false)?.hex ?? "#EEEEEE";
   const selectedPreviewColors = storeColors.filter((color) => selectedColorIds.has(color.id));
   const previewColors = selectedPreviewColors;
-  const previewColor = previewColors[Math.min(previewColorIdx, Math.max(0, previewColors.length - 1))];
+  const previewColor =
+    previewColors[Math.min(previewColorIdx, Math.max(0, previewColors.length - 1))];
   const livePreviewViews = enabledPlacementViews.filter(
     (view): view is Exclude<ViewKey, "hem"> => view !== "hem",
   );
-  const selectedLivePreviewView = livePreviewViews.includes(previewPlacementView as Exclude<ViewKey, "hem">)
+  const selectedLivePreviewView = livePreviewViews.includes(
+    previewPlacementView as Exclude<ViewKey, "hem">,
+  )
     ? (previewPlacementView as Exclude<ViewKey, "hem">)
-    : livePreviewViews[0] ?? "front";
+    : (livePreviewViews[0] ?? "front");
   const placementsByView = Object.fromEntries(
     livePreviewViews.map((view) => [view, getPlacementForView(activePlacement, view)]),
   ) as Partial<Record<Exclude<ViewKey, "hem">, ReturnType<typeof getPlacementForView>>>;
-  const currentPreviewPlacement = getPlacementForView(activePlacement, selectedLivePreviewView)
-    ?? getPlacementForView(activePlacement, "front");
+  const currentPreviewPlacement =
+    getPlacementForView(activePlacement, selectedLivePreviewView) ??
+    getPlacementForView(activePlacement, "front");
   const canvasEditorMode =
-    selectedTemplate?.defaultMockupSource === "CUSTOM"
-      ? "CUSTOM_COMPOSITE"
-      : "PRINTIFY_PLACEMENT";
+    selectedTemplate?.defaultMockupSource === "CUSTOM" ? "CUSTOM_COMPOSITE" : "PRINTIFY_PLACEMENT";
   const canvasBackgroundImageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
     generateShirtSvg(selectedLivePreviewView, previewColor?.hex ?? bgColor),
   )}`;
-
 
   const updatePlacementOverride = (next: PlacementData | null) => {
     const normalized = next ? normalizePlacementData(next, false) : null;
@@ -1254,21 +1482,23 @@ export default function Step3PreviewPage() {
   };
 
   const primaryDesignPreviewUrl = primarySelectedDesignId
-    ? designPreviewUrlsById[primarySelectedDesignId] ?? null
+    ? (designPreviewUrlsById[primarySelectedDesignId] ?? null)
     : null;
   const activeDesignTab =
     (activeDraftDesignId
-      ? selectedDraftDesigns.find((entry) => entry.id === activeDraftDesignId) ?? null
-      : null) ?? selectedDraftDesigns[0] ?? null;
+      ? (selectedDraftDesigns.find((entry) => entry.id === activeDraftDesignId) ?? null)
+      : null) ??
+    selectedDraftDesigns[0] ??
+    null;
   // Lấy preview URL theo design tab đang active (sửa bug: trước đây luôn dùng design đầu tiên)
   const activeDesignPreviewUrl = activeDesignTab?.designId
-    ? designPreviewUrlsById[activeDesignTab.designId] ?? null
+    ? (designPreviewUrlsById[activeDesignTab.designId] ?? null)
     : primaryDesignPreviewUrl;
   const activeDesignTabIndex = activeDesignTab
     ? selectedDraftDesigns.findIndex((entry) => entry.id === activeDesignTab.id)
     : -1;
   const activeDesignTabLabel = activeDesignTab
-    ? activeDesignTab.design?.name ?? `Design ${activeDesignTabIndex + 1}`
+    ? (activeDesignTab.design?.name ?? `Design ${activeDesignTabIndex + 1}`)
     : "Design";
   const canGenerateMockups =
     selectedDraftDesigns.length > 0 &&
@@ -1279,15 +1509,20 @@ export default function Step3PreviewPage() {
 
   return (
     <div>
-      <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 4px" }}>
-        Preview & Colors
-      </h2>
+      <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 4px" }}>Preview & Colors</h2>
       <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 20px" }}>
         Chọn màu sắc và tùy chỉnh vị trí in (nếu cần) trước khi tạo mockup.
       </p>
 
       {presetStatus && !presetStatus.ready && (
-        <div className="alert" style={{ marginBottom: 16, backgroundColor: "var(--bg-tertiary)", border: "1px solid var(--border-default)" }}>
+        <div
+          className="alert"
+          style={{
+            marginBottom: 16,
+            backgroundColor: "var(--bg-tertiary)",
+            border: "1px solid var(--border-default)",
+          }}
+        >
           <AlertTriangle size={16} style={{ color: "var(--color-warning)" }} />
           <div className="flex-1">
             <p style={{ margin: 0, fontWeight: 500 }}>⚠️ Preset chưa hoàn thiện</p>
@@ -1335,6 +1570,7 @@ export default function Step3PreviewPage() {
       {isCustomTemplateDefault && selectedMissingCustomColors.length > 0 && (
         <div
           className="alert"
+          role="alert"
           style={{
             marginBottom: 16,
             backgroundColor: "rgba(245,158,11,0.08)",
@@ -1345,18 +1581,21 @@ export default function Step3PreviewPage() {
           <AlertTriangle size={16} style={{ color: "#b45309", marginTop: 2 }} />
           <div className="flex-1">
             <p style={{ margin: 0, fontWeight: 800 }}>
-              Template đang dùng Custom nhưng {selectedMissingCustomColors.map((color) => color.name).join(", ")} chưa có mockup custom.
+              Chưa có mockup cho màu {selectedMissingCustomColors.map((color) => color.name).join(", ")}.
             </p>
-            <p style={{ margin: "4px 0 10px", fontSize: "0.82rem", opacity: 0.72, lineHeight: 1.45 }}>
-              Màu này sẽ chưa thể tạo mockup cho tới khi bạn upload mockup custom hoặc bỏ màu này khỏi listing.
+            <p
+              style={{ margin: "4px 0 10px", fontSize: "0.82rem", opacity: 0.72, lineHeight: 1.45 }}
+            >
+              Upload mockup riêng ở khối mockup bên dưới, hoặc bỏ màu này khỏi listing. Mockup
+              upload ở đây chỉ dùng cho listing hiện tại và không thay đổi template.
             </p>
             <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => router.push(`/stores/${draft?.storeId}/config`)}
+                onClick={() => document.querySelector("[data-listing-mockup-cards]")?.scrollIntoView({ behavior: "smooth", block: "start" })}
               >
-                Mở Store Settings
+                Đi tới upload mockup
               </button>
               <button
                 type="button"
@@ -1365,25 +1604,31 @@ export default function Step3PreviewPage() {
               >
                 Bỏ màu {selectedMissingCustomColors[0].name}
               </button>
-              <button type="button" className="btn btn-secondary" onClick={switchSelectedTemplateToPrintify}>
-                Đổi nguồn ảnh mặc định sang Printify
-              </button>
             </div>
           </div>
         </div>
       )}
 
       {selectedDraftDesigns.length === 0 && (
-        <div className="alert" style={{ marginBottom: 16, backgroundColor: "var(--bg-tertiary)", border: "1px solid var(--border-default)" }}>
+        <div
+          className="alert"
+          style={{
+            marginBottom: 16,
+            backgroundColor: "var(--bg-tertiary)",
+            border: "1px solid var(--border-default)",
+          }}
+        >
           <AlertTriangle size={16} style={{ color: "var(--color-warning)" }} />
           <div className="flex-1">
             <p style={{ margin: 0, fontWeight: 500 }}>Chưa có Design</p>
-            <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.6 }}>Bạn cần chọn ít nhất 1 design ở bước trước để tạo mockup.</p>
+            <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.6 }}>
+              Bạn cần chọn ít nhất 1 design ở bước trước để tạo mockup.
+            </p>
           </div>
           <button
             className="btn btn-secondary"
             style={{ fontSize: "0.8rem", padding: "6px 12px" }}
-            onClick={() => document.getElementById('step-nav-2')?.click() || window.history.back()}
+            onClick={() => document.getElementById("step-nav-2")?.click() || window.history.back()}
           >
             ← Quay lại Design
           </button>
@@ -1391,14 +1636,20 @@ export default function Step3PreviewPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start">
-
         {/* LEFT PANEL: COLORS & PLACEMENT */}
         <div className="space-y-6">
           <div id="mockup-template-selector">
             <div className="flex items-center justify-between gap-3" style={{ marginBottom: 12 }}>
               <div style={{ minWidth: 0 }}>
                 <h3 style={{ fontWeight: 600, fontSize: "0.95rem", margin: 0 }}>Mockup template</h3>
-                <p style={{ margin: "2px 0 0", fontSize: "0.72rem", opacity: 0.55, lineHeight: 1.35 }}>
+                <p
+                  style={{
+                    margin: "2px 0 0",
+                    fontSize: "0.72rem",
+                    opacity: 0.55,
+                    lineHeight: 1.35,
+                  }}
+                >
                   Chọn template cho wizard này
                 </p>
               </div>
@@ -1428,22 +1679,41 @@ export default function Step3PreviewPage() {
                         textAlign: "left",
                         padding: "10px 12px",
                         borderRadius: 10,
-                        border: active ? "1px solid var(--color-wise-green)" : "1px solid var(--border-default)",
+                        border: active
+                          ? "1px solid var(--color-wise-green)"
+                          : "1px solid var(--border-default)",
                         backgroundColor: active ? "rgba(146, 198, 72, 0.06)" : "transparent",
                         opacity: disabled ? 0.5 : 1,
                         cursor: disabled ? "not-allowed" : "pointer",
                       }}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span style={{ fontWeight: 800, fontSize: "0.82rem", overflowWrap: "anywhere" }}>
+                        <span
+                          style={{ fontWeight: 800, fontSize: "0.82rem", overflowWrap: "anywhere" }}
+                        >
                           {candidate.name}
                         </span>
-                        <span style={{ fontSize: "0.65rem", fontWeight: 800, opacity: 0.65, flexShrink: 0 }}>
+                        <span
+                          style={{
+                            fontSize: "0.65rem",
+                            fontWeight: 800,
+                            opacity: 0.65,
+                            flexShrink: 0,
+                          }}
+                        >
                           {candidate.readiness.label}
                         </span>
                       </div>
-                      <p style={{ margin: "4px 0 0", fontSize: "0.72rem", opacity: 0.6, lineHeight: 1.3 }}>
-                        {candidate.blueprintTitle || "Chưa có blueprint"} · {candidate.colors.length} màu · {candidate.enabledSizes.length} sizes
+                      <p
+                        style={{
+                          margin: "4px 0 0",
+                          fontSize: "0.72rem",
+                          opacity: 0.6,
+                          lineHeight: 1.3,
+                        }}
+                      >
+                        {candidate.blueprintTitle || "Chưa có blueprint"} ·{" "}
+                        {candidate.colors.length} màu · {candidate.enabledSizes.length} sizes
                       </p>
                     </button>
                   );
@@ -1453,17 +1723,24 @@ export default function Step3PreviewPage() {
               <div style={{ fontSize: "0.8rem", lineHeight: 1.4 }}>
                 <strong>{selectedTemplate.name}</strong>
                 <p style={{ margin: "4px 0 0", opacity: 0.6 }}>
-                  {selectedTemplate.blueprintTitle || "Chưa có blueprint"} · {selectedTemplate.colors.length} màu · {selectedTemplate.enabledSizes.length} sizes
+                  {selectedTemplate.blueprintTitle || "Chưa có blueprint"} ·{" "}
+                  {selectedTemplate.colors.length} màu · {selectedTemplate.enabledSizes.length}{" "}
+                  sizes
                 </p>
               </div>
             ) : (
-              <p style={{ margin: 0, opacity: 0.6, fontSize: "0.8rem" }}>
-                Store chưa có template.
-              </p>
+              <p style={{ margin: 0, opacity: 0.6, fontSize: "0.8rem" }}>Store chưa có template.</p>
             )}
 
             {templateWarning && (
-              <p style={{ margin: "10px 0 0", color: "var(--color-warning)", fontSize: "0.75rem", lineHeight: 1.35 }}>
+              <p
+                style={{
+                  margin: "10px 0 0",
+                  color: "var(--color-warning)",
+                  fontSize: "0.75rem",
+                  lineHeight: 1.35,
+                }}
+              >
                 {templateWarning}
               </p>
             )}
@@ -1477,15 +1754,24 @@ export default function Step3PreviewPage() {
             onDeselectAll={deselectAllColors}
             customAvailabilityByColorId={customAvailabilityByColorId}
             isCustomTemplate={isCustomTemplateDefault}
+            availableColors={availableColors}
+            onAddColor={addCatalogColor}
+            addingColorKey={addingColorKey}
+            catalogError={availableColorsError}
+            onRetryCatalog={() => setRetryNonce((value) => value + 1)}
           />
 
           <div className="card" style={{ padding: 16 }}>
             <div style={{ marginBottom: 12 }}>
               <h3 style={{ fontWeight: 600, margin: 0, fontSize: "0.95rem" }}>Nhóm màu sáng/tối</h3>
-              <p style={{ margin: "3px 0 0", fontSize: "0.72rem", opacity: 0.55, lineHeight: 1.35 }}>
+              <p
+                style={{ margin: "3px 0 0", fontSize: "0.72rem", opacity: 0.55, lineHeight: 1.35 }}
+              >
                 Sáng: {groupedColorNames.light.join(", ") || "—"}
               </p>
-              <p style={{ margin: "3px 0 0", fontSize: "0.72rem", opacity: 0.55, lineHeight: 1.35 }}>
+              <p
+                style={{ margin: "3px 0 0", fontSize: "0.72rem", opacity: 0.55, lineHeight: 1.35 }}
+              >
                 Tối: {groupedColorNames.dark.join(", ") || "—"}
               </p>
             </div>
@@ -1554,7 +1840,6 @@ export default function Step3PreviewPage() {
             </div>
           </div>
 
-
           <SizePicker
             sizes={storeSizes}
             selectedColors={storeColors
@@ -1576,7 +1861,14 @@ export default function Step3PreviewPage() {
               <div className="flex justify-between items-start gap-3" style={{ marginBottom: 12 }}>
                 <div style={{ minWidth: 0 }}>
                   <h3 style={{ fontWeight: 600, margin: 0, fontSize: "0.95rem" }}>Vị trí in</h3>
-                  <p style={{ margin: "2px 0 0", fontSize: "0.72rem", opacity: 0.55, lineHeight: 1.35 }}>
+                  <p
+                    style={{
+                      margin: "2px 0 0",
+                      fontSize: "0.72rem",
+                      opacity: 0.55,
+                      lineHeight: 1.35,
+                    }}
+                  >
                     {placementSourceLabel}
                   </p>
                 </div>
@@ -1706,6 +1998,7 @@ export default function Step3PreviewPage() {
             draft?.storeId && selectedTemplate ? (
               <>
                 <ColorMockupCardGrid
+                  key={Array.from(selectedColorIds).sort().join("|")}
                   draftId={draftId as string}
                   templateId={selectedTemplate.id}
                   storeId={draft!.storeId!}
@@ -1715,7 +2008,12 @@ export default function Step3PreviewPage() {
                   onGenerate={() => void handleGenerate({ mode: "manual" })}
                   isGenerating={isGenerating}
                   generateButtonLabel={generateButtonLabel}
-                  hasRenderedMockups={selectedDraftDesigns.length > 0 && selectedDraftDesigns.every((entry) => (mockupJobsByDesign.get(entry.id)?.images ?? []).length > 0)}
+                  hasRenderedMockups={
+                    selectedDraftDesigns.length > 0 &&
+                    selectedDraftDesigns.every(
+                      (entry) => (mockupJobsByDesign.get(entry.id)?.images ?? []).length > 0,
+                    )
+                  }
                   onNextStep={async () => {
                     if (draft) {
                       const store = useWizardStore.getState();
@@ -1730,7 +2028,25 @@ export default function Step3PreviewPage() {
                   onMockupsStale={() => {
                     void loadDraft(draftId);
                   }}
-                  printAreaMm={isCustomTemplateDefault ? { widthMm: WIZARD_PRINT_AREA.widthMm, heightMm: WIZARD_PRINT_AREA.heightMm } : null}
+                  onMockupCoverageChanged={(colorId) => {
+                    setDraftMockupCoverageIds((current) => {
+                      const next = new Set(current);
+                      next.add(colorId);
+                      return next;
+                    });
+                    setAvailableColors((current) =>
+                      current.map((color) =>
+                        color.storeColorId === colorId
+                          ? { ...color, customMockupCoverage: "available" }
+                          : color,
+                      ),
+                    );
+                  }}
+                  printAreaMm={
+                    isCustomTemplateDefault
+                      ? { widthMm: WIZARD_PRINT_AREA.widthMm, heightMm: WIZARD_PRINT_AREA.heightMm }
+                      : null
+                  }
                   activeDraftDesignId={activeDraftDesignId}
                   designPairs={(draft as any)?.designPairs ?? []}
                   effectiveColorGroups={effectiveColorGroups}
@@ -1773,7 +2089,9 @@ export default function Step3PreviewPage() {
                 <div className="card" style={{ padding: 20 }}>
                   <div className="flex justify-between items-center" style={{ marginBottom: 12 }}>
                     <div>
-                      <h3 style={{ fontWeight: 600, margin: 0, fontSize: "0.95rem" }}>{livePreviewTitle}</h3>
+                      <h3 style={{ fontWeight: 600, margin: 0, fontSize: "0.95rem" }}>
+                        {livePreviewTitle}
+                      </h3>
                       <p style={{ margin: "2px 0 0", fontSize: "0.72rem", opacity: 0.55 }}>
                         {livePreviewDescription}
                       </p>
@@ -1837,12 +2155,18 @@ export default function Step3PreviewPage() {
                       {selectedDraftDesigns.length === 0 ? (
                         <>
                           <ArrowUpCircle size={32} style={{ marginBottom: 8 }} />
-                          <p style={{ fontSize: "0.85rem", margin: 0 }}>Chọn design ở bước trước.</p>
+                          <p style={{ fontSize: "0.85rem", margin: 0 }}>
+                            Chọn design ở bước trước.
+                          </p>
                         </>
                       ) : selectedColorIds.size === 0 && storeColors.length === 0 ? (
-                        <p style={{ fontSize: "0.85rem", margin: 0 }}>Cấu hình màu ở Store Settings trước.</p>
+                        <p style={{ fontSize: "0.85rem", margin: 0 }}>
+                          Cấu hình màu ở Store Settings trước.
+                        </p>
                       ) : (
-                        <p style={{ fontSize: "0.85rem", margin: 0 }}>Chọn màu và bật ít nhất 1 vị trí in để xem preview.</p>
+                        <p style={{ fontSize: "0.85rem", margin: 0 }}>
+                          Chọn màu và bật ít nhất 1 vị trí in để xem preview.
+                        </p>
                       )}
                     </div>
                   )}
@@ -1860,13 +2184,25 @@ export default function Step3PreviewPage() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div style={{ minWidth: 0 }}>
-                      <h3 style={{ fontWeight: 600, margin: 0, fontSize: "0.95rem" }}>{livePreviewTitle}</h3>
-                      <p style={{ margin: "2px 0 0", fontSize: "0.72rem", opacity: 0.55, lineHeight: 1.35 }}>
+                      <h3 style={{ fontWeight: 600, margin: 0, fontSize: "0.95rem" }}>
+                        {livePreviewTitle}
+                      </h3>
+                      <p
+                        style={{
+                          margin: "2px 0 0",
+                          fontSize: "0.72rem",
+                          opacity: 0.55,
+                          lineHeight: 1.35,
+                        }}
+                      >
                         {livePreviewDescription}
                       </p>
                     </div>
                     {previewColors.length > 1 && (
-                      <div className="flex items-center gap-1" style={{ flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                      <div
+                        className="flex items-center gap-1"
+                        style={{ flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end" }}
+                      >
                         {previewColors.map((c, idx) => (
                           <button
                             key={c.id}
@@ -1901,30 +2237,10 @@ export default function Step3PreviewPage() {
                       color: "var(--text-muted)",
                     }}
                   >
-                    Preview lớn và nút <strong>Chỉnh vị trí</strong> nằm ở khối mockup bên dưới, bám theo mockup đang chọn.
+                    Preview lớn và nút <strong>Chỉnh vị trí</strong> nằm ở khối mockup bên dưới, bám
+                    theo mockup đang chọn.
                   </div>
                 </div>
-              )}
-
-              {isCustomTemplateDefault && draft?.storeId && selectedTemplate && (
-                <WizardMockupSourcePanel
-                  draftId={draftId as string}
-                  storeId={draft.storeId}
-                  templateId={selectedTemplate.id}
-                  enabledColorIds={Array.from(selectedColorIds)}
-                  storeColors={storeColors}
-                  designImageUrl={activeDesignPreviewUrl}
-                  onRegenerate={() => void handleGenerate({ mode: "manual" })}
-                  onRemoveColor={removeColorFromListing}
-                  onMockupsStale={() => {
-                    void loadDraft(draftId);
-                  }}
-                  printAreaMm={
-                    isCustomTemplateDefault
-                      ? { widthMm: WIZARD_PRINT_AREA.widthMm, heightMm: WIZARD_PRINT_AREA.heightMm }
-                      : null
-                  }
-                />
               )}
 
               <div className="card" style={{ padding: 20, minHeight: 200 }}>
@@ -1939,9 +2255,22 @@ export default function Step3PreviewPage() {
                       className={`btn flex items-center gap-2 px-4 py-2 rounded font-medium ${allMockupImages.length > 0 ? "btn-secondary" : canGenerateMockups ? "btn-primary" : ""}`}
                       onClick={() => void handleGenerate({ mode: "manual" })}
                       disabled={!canGenerateMockups}
-                      style={!canGenerateMockups ? { backgroundColor: "var(--bg-tertiary)", color: "var(--color-text)", opacity: 0.5, cursor: "not-allowed" } : {}}
+                      style={
+                        !canGenerateMockups
+                          ? {
+                              backgroundColor: "var(--bg-tertiary)",
+                              color: "var(--color-text)",
+                              opacity: 0.5,
+                              cursor: "not-allowed",
+                            }
+                          : {}
+                      }
                     >
-                      {isGenerating ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+                      {isGenerating ? (
+                        <Loader2 size={16} className="animate-spin" />
+                      ) : (
+                        <RefreshCw size={16} />
+                      )}
                       {generateButtonLabel}
                     </button>
                     {allMockupImages.length > 0 && !isGenerating && (
@@ -1962,7 +2291,6 @@ export default function Step3PreviewPage() {
                     )}
                   </div>
                 </div>
-
 
                 {showSlowMockupWarning && isGenerating && overallJobProgress.total === 0 && (
                   <div
@@ -1994,7 +2322,10 @@ export default function Step3PreviewPage() {
                       gap: 10,
                     }}
                   >
-                    <AlertTriangle size={16} style={{ color: "var(--color-warning)", flexShrink: 0 }} />
+                    <AlertTriangle
+                      size={16}
+                      style={{ color: "var(--color-warning)", flexShrink: 0 }}
+                    />
                     <span style={{ flex: 1, fontSize: "0.82rem" }}>
                       Mockup cũ không khớp placement/màu hiện tại.
                     </span>
@@ -2010,7 +2341,16 @@ export default function Step3PreviewPage() {
                 )}
 
                 {!(hasTriggeredBatchRender || isGenerating || activeMockupImages.length > 0) ? (
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", opacity: 0.5, padding: 24 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      opacity: 0.5,
+                      padding: 24,
+                    }}
+                  >
                     <ImageIcon size={32} style={{ marginBottom: 8 }} />
                     <p style={{ fontSize: "0.85rem", margin: 0, textAlign: "center" }}>
                       {resultsEmptyState}
@@ -2021,13 +2361,16 @@ export default function Step3PreviewPage() {
                     draftId={draftId as string}
                     images={activeMockupImages.filter((img) => {
                       const normalizedColorName = img.colorName.trim().toLowerCase();
-                      return shouldShowInOfficialGallery(
-                        img,
-                        selectedTemplate?.defaultMockupSource ?? "PRINTIFY",
-                      ) && storeColors.some(
-                        (c) =>
-                          selectedColorIds.has(c.id) &&
-                          c.name.trim().toLowerCase() === normalizedColorName,
+                      return (
+                        shouldShowInOfficialGallery(
+                          img,
+                          selectedTemplate?.defaultMockupSource ?? "PRINTIFY",
+                        ) &&
+                        storeColors.some(
+                          (c) =>
+                            selectedColorIds.has(c.id) &&
+                            c.name.trim().toLowerCase() === normalizedColorName,
+                        )
                       );
                     })}
                     isPolling={isGenerating}
@@ -2045,10 +2388,14 @@ export default function Step3PreviewPage() {
                               ...activeDesignJob,
                               status: job.status ?? activeDesignJob.status,
                               completed:
-                                job.completedImages ?? images.filter((img: any) => img.compositeStatus === "completed").length,
+                                job.completedImages ??
+                                images.filter((img: any) => img.compositeStatus === "completed")
+                                  .length,
                               total: job.totalImages ?? images.length,
                               failed:
-                                job.failedImages ?? images.filter((img: any) => img.compositeStatus === "failed").length,
+                                job.failedImages ??
+                                images.filter((img: any) => img.compositeStatus === "failed")
+                                  .length,
                               images,
                               errorMessage: job.errorMessage ?? null,
                             });
@@ -2111,7 +2458,9 @@ export default function Step3PreviewPage() {
                 <button
                   key={view}
                   type="button"
-                  className={selectedLivePreviewView === view ? "btn btn-primary" : "btn btn-secondary"}
+                  className={
+                    selectedLivePreviewView === view ? "btn btn-primary" : "btn btn-secondary"
+                  }
                   onClick={() => setLivePreviewView(view)}
                   style={{ minHeight: 36 }}
                 >
@@ -2202,7 +2551,11 @@ function canvasRegionPxToPlacement(
   };
 }
 
-function getPrintAreaSvgMetrics(printArea: { widthMm: number; heightMm: number; safeMarginMm: number }) {
+function getPrintAreaSvgMetrics(printArea: {
+  widthMm: number;
+  heightMm: number;
+  safeMarginMm: number;
+}) {
   // Dynamic: compute SVG dimensions from mm using reference scale
   const REF_MM_TO_SVG = PRINT_AREA_SVG_HEIGHT / DEFAULT_PRINT_AREA.heightMm;
   const paSvgH = Math.min(printArea.heightMm * REF_MM_TO_SVG, SVG_VIEWBOX_H * 0.65);

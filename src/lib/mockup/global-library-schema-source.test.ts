@@ -35,6 +35,15 @@ test("schema rewires wizard picks to template mockup items", () => {
   assert.doesNotMatch(schema, /sourceId\s+String\s+@map\("source_id"\)/);
 });
 
+test("schema has an explicit listing-only mockup assignment", () => {
+  assert.match(schema, /model WizardDraftMockupItem \{/);
+  assert.match(schema, /draftId\s+String\s+@map\("wizard_draft_id"\)/);
+  assert.match(schema, /mockupId\s+String\s+@map\("mockup_id"\)/);
+  assert.match(schema, /mockup\s+MockupLibraryItem\s+@relation\("WizardDraftMockupItemMockup"/);
+  assert.match(schema, /@@unique\(\[draftId, mockupId, colorId\]\)/);
+  assert.match(schema, /@@map\("wizard_draft_mockup_items"\)/);
+});
+
 test("schema removes legacy custom mockup source model and template default frame", () => {
   assert.doesNotMatch(schema, /model CustomMockupSource \{/);
   assert.doesNotMatch(schema, /customMockupSources/);
