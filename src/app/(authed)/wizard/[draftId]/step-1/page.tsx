@@ -69,11 +69,11 @@ export default function Step1StorePage() {
   }
 
   return (
-    <div>
-      <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 4px" }}>
+    <div className="wizard-content">
+      <h2 className="wizard-shell__page-title">
         Chọn Store
       </h2>
-      <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 20px" }}>
+      <p className="wizard-shell__page-subtitle">
         Chọn store Shopify để tạo listing
       </p>
 
@@ -128,11 +128,21 @@ export default function Step1StorePage() {
             return (
               <div
                 key={s.id}
+                role="button"
+                tabIndex={hasPrintify ? 0 : -1}
+                aria-disabled={!hasPrintify}
+                aria-pressed={isSelected}
                 onClick={() => {
                   if (!hasPrintify) return; // Can't select stores without Printify
                   handleSelect(s.id);
                 }}
-                className="card"
+                onKeyDown={(event) => {
+                  if ((event.key === "Enter" || event.key === " ") && hasPrintify) {
+                    event.preventDefault();
+                    handleSelect(s.id);
+                  }
+                }}
+                className="card wizard-content__interactive"
                 style={{
                   padding: "16px 20px",
                   cursor: hasPrintify ? "pointer" : "not-allowed",
@@ -199,45 +209,23 @@ export default function Step1StorePage() {
                 {/* Status badges */}
                 <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
                   <span
-                    style={{
-                      fontSize: "0.65rem",
-                      fontWeight: 600,
-                      padding: "2px 8px",
-                      borderRadius: 99,
-                      backgroundColor: isActive
-                        ? "rgba(34, 197, 94, 0.1)"
-                        : "rgba(239, 68, 68, 0.1)",
-                      color: isActive ? "#22c55e" : "#ef4444",
-                    }}
+                    className={`badge ${isActive ? "badge-success" : "badge-danger"}`}
+                    style={{ fontSize: "0.65rem", padding: "2px 8px" }}
                   >
                     {isActive ? "Active" : s.status}
                   </span>
 
                   {hasPrintify ? (
                     <span
-                      style={{
-                        fontSize: "0.65rem",
-                        fontWeight: 600,
-                        padding: "2px 8px",
-                        borderRadius: 99,
-                        backgroundColor: "rgba(59, 130, 246, 0.1)",
-                        color: "#3b82f6",
-                      }}
-                      className="flex items-center gap-1"
+                      className="badge badge-info flex items-center gap-1"
+                      style={{ fontSize: "0.65rem", padding: "2px 8px" }}
                     >
                       <Link2 size={10} /> Printify
                     </span>
                   ) : (
                     <span
-                      className="flex items-center gap-1"
-                      style={{
-                        fontSize: "0.65rem",
-                        fontWeight: 500,
-                        padding: "2px 8px",
-                        borderRadius: 99,
-                        backgroundColor: "rgba(245, 158, 11, 0.1)",
-                        color: "#f59e0b",
-                      }}
+                      className="badge badge-warning flex items-center gap-1"
+                      style={{ fontSize: "0.65rem", padding: "2px 8px", fontWeight: 500 }}
                     >
                       <AlertCircle size={10} /> Chưa kết nối Printify
                     </span>

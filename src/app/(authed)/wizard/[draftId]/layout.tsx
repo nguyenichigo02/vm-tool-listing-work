@@ -67,7 +67,7 @@ export default function WizardLayout({
   }
 
   return (
-    <div>
+    <div className="wizard-shell">
       {/* Header */}
       <div className="flex items-center justify-between" style={{ marginBottom: 24 }}>
         <div className="flex items-center gap-3">
@@ -96,18 +96,7 @@ export default function WizardLayout({
       </div>
 
       {access.onlyStep5 && (
-        <div
-          aria-live="polite"
-          style={{
-            marginBottom: 20,
-            padding: "12px 16px",
-            borderRadius: "var(--radius-md)",
-            border: "1px solid rgba(59,130,246,0.25)",
-            background: "rgba(59,130,246,0.08)",
-            color: "var(--text-secondary)",
-            fontSize: "0.85rem",
-          }}
-        >
+        <div aria-live="polite" className="wizard-shell__notice">
           {access.readOnly
             ? "Listing đã publish thành công. Wizard được khóa để giữ nguyên tracking; chỉ xem ở Step 5."
             : "Listing đang publish hoặc publish một phần. Chỉ thao tác theo dõi và retry ở Step 5; các bước cũ đang khóa."}
@@ -115,16 +104,7 @@ export default function WizardLayout({
       )}
 
       {/* Stepper */}
-      <div
-        style={{
-          display: "flex",
-          gap: 0,
-          marginBottom: 32,
-          borderRadius: "var(--radius-md)",
-          overflow: "hidden",
-          border: "1px solid var(--border-default)",
-        }}
-      >
+      <div className="wizard-shell__stepper">
         {STEPS.map((step) => {
           const isActive = currentStep === step.num;
           const isCompleted = draft ? draft.currentStep > step.num : false;
@@ -140,6 +120,7 @@ export default function WizardLayout({
             <button
               key={step.num}
               type="button"
+              className="wizard-shell__step"
               onClick={async () => {
                 if (isAccessible) {
                   const store = useWizardStore.getState();
@@ -154,15 +135,15 @@ export default function WizardLayout({
                 }
               }}
               disabled={!isAccessible}
+              aria-current={isActive ? "step" : undefined}
               style={{
-                flex: 1,
                 padding: "12px 16px",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 gap: 8,
                 border: "none",
-                cursor: isAccessible ? "pointer" : "default",
+                cursor: isAccessible ? "pointer" : "not-allowed",
                 fontSize: "0.7rem",
                 fontWeight: isActive ? 700 : 500,
                 color: isActive
@@ -170,9 +151,7 @@ export default function WizardLayout({
                   : isCompleted
                     ? "var(--text-primary)"
                     : "var(--text-tertiary)",
-                backgroundColor: isActive
-                  ? "rgba(146, 198, 72, 0.12)"
-                  : "transparent",
+                backgroundColor: isActive ? "var(--nav-hover)" : "transparent",
                 borderRight: step.num < STEPS.length ? "1px solid var(--border-default)" : "none",
                 transition: "all 0.15s",
                 opacity: isAccessible ? 1 : 0.4,
@@ -197,7 +176,7 @@ export default function WizardLayout({
 
       {/* Navigation */}
       <div
-        className="flex items-center justify-between"
+        className="wizard-shell__navigation flex items-center justify-between"
         style={{ marginTop: 32, paddingTop: 20, borderTop: "1px solid var(--border-default)" }}
       >
         <button

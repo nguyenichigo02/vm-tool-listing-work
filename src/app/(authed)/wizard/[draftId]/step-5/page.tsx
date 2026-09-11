@@ -14,8 +14,8 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { getActiveDraftDesignId, getLatestJobByDraftDesignId } from "@/lib/mockup/multi-design";
 import { isRealPrintifyMockupMedia } from "@/lib/mockup/real-printify-media";
@@ -174,7 +174,7 @@ function formatPriceDisplay(raw: string): string {
   }).format(n);
 }
 
-function InlineLink({ href, children }: { href: string; children: React.ReactNode }) {
+function InlineLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a
       href={href}
@@ -192,6 +192,38 @@ function InlineLink({ href, children }: { href: string; children: React.ReactNod
       {children} <ExternalLink size={10} />
     </a>
   );
+}
+
+function renderDescriptionPreview(description: string): ReactNode {
+  const normalized = description
+    .replace(/\r\n?/g, "\n")
+    .replace(/^\s*---+\s*$/gm, "")
+    .trim();
+
+  return normalized.split(/\n{2,}/).map((block, blockIndex) => (
+    <p
+      key={`description-block-${blockIndex}`}
+      style={{ margin: blockIndex === 0 ? 0 : "0.75em 0 0" }}
+    >
+      {block.split("\n").map((line, lineIndex, lines) => (
+        <span key={`description-line-${blockIndex}-${lineIndex}`}>
+          {line
+            .replace(/^\s*\*\s+/, "• ")
+            .split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g)
+            .map((part) => {
+              if (part.startsWith("**") && part.endsWith("**")) {
+                return <strong key={`description-bold-${part}`}>{part.slice(2, -2)}</strong>;
+              }
+              if (part.startsWith("*") && part.endsWith("*")) {
+                return <em key={`description-italic-${part}`}>{part.slice(1, -1)}</em>;
+              }
+              return part;
+            })}
+          {lineIndex < lines.length - 1 ? <br /> : null}
+        </span>
+      ))}
+    </p>
+  ));
 }
 
 function toPublicUrl(storagePathOrUrl: string | null | undefined): string | null {
@@ -480,11 +512,13 @@ function initialLogsFromPublishResponse(listing: PublishResponseEntry): PublishL
 
 export default function Step5ReviewPage() {
   const { draftId } = useParams<{ draftId: string }>();
+  const router = useRouter();
   const { draft, checklist: storeChecklist } = useWizardStore();
 
   // Derive loading from zustand — layout already loads the draft
   const loading = !draft || draft.id !== draftId;
   const [price, setPrice] = useState("24.99");
+  const basePriceInputId = useId();
   const [sizes, setSizes] = useState<SizeOption[]>([]);
   // Use checklist from zustand store (loaded by layout's loadDraft)
   const localChecklist = (storeChecklist as Checklist | null) ?? null;
@@ -1136,12 +1170,12 @@ export default function Step5ReviewPage() {
 
   if (isLoadingPage) {
     return (
-      <div>
+      <div className="wizard-content">
         <div
           style={{
             height: 20,
             width: 180,
-            borderRadius: 6,
+            borderRadius: "var(--radius-sm)",
             backgroundColor: "var(--bg-tertiary)",
             marginBottom: 8,
           }}
@@ -1151,18 +1185,24 @@ export default function Step5ReviewPage() {
           style={{
             height: 14,
             width: 320,
-            borderRadius: 4,
+            borderRadius: "var(--radius-sm)",
             backgroundColor: "var(--bg-tertiary)",
             marginBottom: 20,
           }}
           className="animate-pulse"
         />
-        <div className="grid grid-cols-1 lg:grid-cols-[1.1fr_0.9fr] gap-6 items-start">
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div className="wizard-content__layout grid grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)] gap-6 items-start">
+          <div
+            className="wizard-content__column"
+            style={{ display: "flex", flexDirection: "column", gap: 16 }}
+          >
             <div className="card animate-pulse" style={{ height: 360, padding: 16 }} />
             <div className="card animate-pulse" style={{ height: 220, padding: 16 }} />
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div
+            className="wizard-content__column"
+            style={{ display: "flex", flexDirection: "column", gap: 16 }}
+          >
             <div className="card animate-pulse" style={{ height: 260, padding: 16 }} />
             <div className="card animate-pulse" style={{ height: 280, padding: 16 }} />
           </div>
@@ -1188,19 +1228,17 @@ export default function Step5ReviewPage() {
   const contentChecklistLabel = formatContentChecklistLabel(designPairs.length, independentCount);
 
   return (
-    <div>
-      <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 4px" }}>Review</h2>
-      <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 24px" }}>
+    <div className="wizard-content">
+      <h2 className="wizard-shell__page-title">Review</h2>
+      <p className="wizard-shell__page-subtitle">
         {overallSummaryLabel}. Các listing dùng chung template và placement, nhưng có bộ màu riêng.
       </p>
 
       {selectedDraftDesigns.length === 0 && (
         <div
-          className="alert"
+          className="wizard-shell__alert wizard-shell__notice"
           style={{
             marginBottom: 16,
-            backgroundColor: "var(--bg-tertiary)",
-            border: "1px solid var(--border-default)",
           }}
         >
           <AlertTriangle size={16} style={{ color: "var(--color-warning)" }} />
@@ -1211,9 +1249,10 @@ export default function Step5ReviewPage() {
             </p>
           </div>
           <button
+            type="button"
             className="btn btn-secondary"
             style={{ fontSize: "0.8rem", padding: "6px 12px" }}
-            onClick={() => document.getElementById("step-nav-2")?.click() || window.history.back()}
+            onClick={() => router.push(`/wizard/${draftId}/step-2`)}
           >
             ← Quay lại Design
           </button>
@@ -1280,8 +1319,11 @@ export default function Step5ReviewPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1.1fr_0.9fr] gap-6 items-start">
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="wizard-content__layout grid grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)] gap-6 items-start">
+        <div
+          className="wizard-content__column"
+          style={{ display: "flex", flexDirection: "column", gap: 16 }}
+        >
           <div className="card" style={{ padding: 16 }}>
             <div className="flex items-center justify-between gap-3" style={{ marginBottom: 12 }}>
               <div style={{ minWidth: 0 }}>
@@ -1303,6 +1345,7 @@ export default function Step5ReviewPage() {
             </div>
 
             <div
+              className="wizard-content__scroll-rail"
               style={{
                 display: "flex",
                 gap: 8,
@@ -1323,14 +1366,15 @@ export default function Step5ReviewPage() {
                       setActiveDesignId(design.id);
                       setCarouselIdx(0);
                     }}
+                    aria-pressed={active}
                     style={{
                       minWidth: 160,
                       padding: "10px 12px",
-                      borderRadius: 10,
+                      borderRadius: "var(--radius-sm)",
                       border: active
                         ? "1px solid var(--color-wise-green)"
                         : "1px solid var(--border-default)",
-                      backgroundColor: active ? "rgba(146, 198, 72, 0.06)" : "transparent",
+                      backgroundColor: active ? "var(--nav-hover)" : "transparent",
                       textAlign: "left",
                       cursor: "pointer",
                     }}
@@ -1417,7 +1461,7 @@ export default function Step5ReviewPage() {
                     color: "white",
                     fontSize: "0.72rem",
                     padding: "4px 10px",
-                    borderRadius: 999,
+                    borderRadius: "var(--radius-pill)",
                   }}
                 >
                   {activeDesignName} · {previewPlacementLabel}
@@ -1427,6 +1471,8 @@ export default function Step5ReviewPage() {
               {activeMockups.length > 1 && (
                 <>
                   <button
+                    type="button"
+                    aria-label="Mockup trước"
                     onClick={() =>
                       setCarouselIdx((i) => (i === 0 ? activeMockups.length - 1 : i - 1))
                     }
@@ -1450,6 +1496,8 @@ export default function Step5ReviewPage() {
                     <ChevronLeft size={16} />
                   </button>
                   <button
+                    type="button"
+                    aria-label="Mockup tiếp theo"
                     onClick={() =>
                       setCarouselIdx((i) => (i === activeMockups.length - 1 ? 0 : i + 1))
                     }
@@ -1481,7 +1529,7 @@ export default function Step5ReviewPage() {
                       color: "white",
                       fontSize: "0.7rem",
                       padding: "3px 10px",
-                      borderRadius: 12,
+                      borderRadius: "var(--radius-sm)",
                     }}
                   >
                     {carouselIdx + 1} / {activeMockups.length}
@@ -1491,16 +1539,23 @@ export default function Step5ReviewPage() {
             </div>
 
             {activeMockups.length > 1 && (
-              <div className="flex gap-2" style={{ marginTop: 8, overflowX: "auto" }}>
+              <div
+                className="wizard-content__scroll-rail flex gap-2"
+                style={{ marginTop: 8, overflowX: "auto" }}
+              >
                 {activeMockups.map((mockup, idx) => {
                   const thumbnailUrl = toPublicUrl(mockup.compositeUrl);
                   const thumbnailColorHex =
                     colorHexLookup.get(normalizeColorName(mockup.colorName)) ??
                     "var(--bg-tertiary)";
                   return (
-                    <div
+                    <button
                       key={mockup.id}
+                      type="button"
                       onClick={() => setCarouselIdx(idx)}
+                      aria-label={`${mockup.colorName} · ${viewLabel(mockup.viewPosition)}`}
+                      aria-current={idx === carouselIdx ? "true" : undefined}
+                      className="wizard-content__thumbnail"
                       title={`${mockup.colorName} · ${viewLabel(mockup.viewPosition)}`}
                       style={{
                         width: 48,
@@ -1519,12 +1574,12 @@ export default function Step5ReviewPage() {
                       {thumbnailUrl && (
                         <img
                           src={thumbnailUrl}
-                          alt={`${mockup.colorName} ${viewLabel(mockup.viewPosition)}`}
+                          alt=""
                           style={{ width: "100%", height: "100%", objectFit: "cover" }}
                           loading="lazy"
                         />
                       )}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -1538,7 +1593,7 @@ export default function Step5ReviewPage() {
                 {selectedDraftDesigns.length} tabs
               </span>
             </div>
-            <div style={{ display: "grid", gap: 8 }}>
+            <div className="wizard-content__groups">
               {selectedDraftDesigns.map((design) => {
                 const job = latestMockupJobByDesign.get(design.id) ?? null;
                 const progressText = job
@@ -1556,7 +1611,7 @@ export default function Step5ReviewPage() {
                     className="flex items-center justify-between gap-3"
                     style={{
                       padding: "10px 12px",
-                      borderRadius: 10,
+                      borderRadius: "var(--radius-sm)",
                       border: "1px solid var(--border-default)",
                       backgroundColor: "var(--bg-tertiary)",
                     }}
@@ -1584,7 +1639,10 @@ export default function Step5ReviewPage() {
           </div>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div
+          className="wizard-content__column"
+          style={{ display: "flex", flexDirection: "column", gap: 16 }}
+        >
           <div className="card" style={{ padding: 16 }}>
             <div className="flex items-center justify-between gap-3" style={{ marginBottom: 12 }}>
               <div style={{ minWidth: 0 }}>
@@ -1609,7 +1667,7 @@ export default function Step5ReviewPage() {
 
             <div style={{ display: "grid", gap: 14 }}>
               <div>
-                <label
+                <span
                   style={{
                     fontWeight: 600,
                     fontSize: "0.8rem",
@@ -1619,7 +1677,7 @@ export default function Step5ReviewPage() {
                   }}
                 >
                   Tiêu đề
-                </label>
+                </span>
                 {aiContent?.title ? (
                   <p style={{ fontWeight: 700, fontSize: "1rem", margin: 0 }}>{aiContent.title}</p>
                 ) : (
@@ -1631,7 +1689,7 @@ export default function Step5ReviewPage() {
               </div>
 
               <div>
-                <label
+                <span
                   style={{
                     fontWeight: 600,
                     fontSize: "0.8rem",
@@ -1641,9 +1699,10 @@ export default function Step5ReviewPage() {
                   }}
                 >
                   Mô tả
-                </label>
+                </span>
                 {aiContent?.description ? (
                   <div
+                    className="wizard-content__description-preview"
                     style={{
                       fontSize: "0.85rem",
                       lineHeight: 1.5,
@@ -1653,8 +1712,9 @@ export default function Step5ReviewPage() {
                       backgroundColor: "var(--bg-tertiary)",
                       borderRadius: "var(--radius-sm)",
                     }}
-                    dangerouslySetInnerHTML={{ __html: aiContent.description }}
-                  />
+                  >
+                    {renderDescriptionPreview(aiContent.description)}
+                  </div>
                 ) : (
                   <p style={{ opacity: 0.35, fontSize: "0.85rem", margin: 0 }}>
                     Chưa có description
@@ -1664,7 +1724,7 @@ export default function Step5ReviewPage() {
               </div>
 
               <div>
-                <label
+                <span
                   style={{
                     fontWeight: 600,
                     fontSize: "0.8rem",
@@ -1674,7 +1734,7 @@ export default function Step5ReviewPage() {
                   }}
                 >
                   Tags
-                </label>
+                </span>
                 {aiContent?.tags && aiContent.tags.length > 0 ? (
                   <div className="flex flex-wrap gap-1">
                     {aiContent.tags.map((tag) => (
@@ -1703,6 +1763,7 @@ export default function Step5ReviewPage() {
                 <div className="flex items-center gap-4 mb-3">
                   <div>
                     <label
+                      htmlFor={basePriceInputId}
                       style={{
                         fontWeight: 600,
                         fontSize: "0.8rem",
@@ -1716,6 +1777,7 @@ export default function Step5ReviewPage() {
                     <div className="flex items-center gap-2">
                       <span style={{ fontSize: "0.85rem", opacity: 0.6 }}>$</span>
                       <input
+                        id={basePriceInputId}
                         type="text"
                         className="input"
                         value={price}
@@ -1804,7 +1866,7 @@ export default function Step5ReviewPage() {
                         >
                           <thead
                             style={{
-                              backgroundColor: "rgba(0,0,0,0.02)",
+                              backgroundColor: "var(--bg-secondary)",
                               borderBottom: "1px solid var(--border-default)",
                             }}
                           >
@@ -1905,6 +1967,7 @@ export default function Step5ReviewPage() {
                         >
                           {hasOverrides && (
                             <button
+                              type="button"
                               className="btn btn-ghost btn-sm"
                               onClick={handleResetPriceOverride}
                               disabled={savingPriceOverride}
@@ -1914,6 +1977,7 @@ export default function Step5ReviewPage() {
                             </button>
                           )}
                           <button
+                            type="button"
                             className="btn btn-primary btn-sm"
                             onClick={handleSavePriceOverride}
                             disabled={!priceOverrideDirty || savingPriceOverride}
@@ -2006,7 +2070,7 @@ export default function Step5ReviewPage() {
                     key={entry.id}
                     style={{
                       border: "1px solid var(--border-default)",
-                      borderRadius: 10,
+                      borderRadius: "var(--radius-sm)",
                       padding: 12,
                       backgroundColor: "var(--bg-tertiary)",
                     }}
@@ -2049,7 +2113,12 @@ export default function Step5ReviewPage() {
                           ) : (
                             <CheckCircle2 size={14} style={{ color: "var(--color-wise-green)" }} />
                           )}
-                          <span style={{ opacity: log.status === "pending" ? 0.8 : 1 }}>
+                          <span
+                            style={{
+                              opacity: log.status === "pending" ? 0.8 : 1,
+                              overflowWrap: "anywhere",
+                            }}
+                          >
                             {log.message}
                           </span>
                         </div>
@@ -2077,6 +2146,7 @@ export default function Step5ReviewPage() {
             </div>
 
             <button
+              type="button"
               className="btn btn-primary"
               onClick={handlePublish}
               disabled={!canPublish}

@@ -13,20 +13,23 @@ export default function Error({
   reset: () => void;
 }) {
   return (
-    <div style={{ padding: 48, textAlign: "center", maxWidth: 420, margin: "0 auto" }}>
+    <div
+      className="wizard-shell__error"
+      style={{ padding: 48, textAlign: "center", maxWidth: 420, margin: "0 auto" }}
+    >
       <div
         style={{
           width: 56,
           height: 56,
           borderRadius: "50%",
-          backgroundColor: "rgba(239,68,68,0.1)",
+          backgroundColor: "var(--wizard-danger-surface)",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
           margin: "0 auto 12px",
         }}
       >
-        <AlertTriangle size={24} style={{ color: "#ef4444" }} />
+        <AlertTriangle size={24} style={{ color: "var(--color-error)" }} />
       </div>
 
       <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 8px" }}>
@@ -36,7 +39,7 @@ export default function Error({
         {error.message || "Đã có lỗi khi tải bước này."}
       </p>
 
-      <button className="btn-primary" onClick={reset} style={{ fontSize: "0.85rem" }}>
+      <button type="button" className="btn-primary" onClick={reset} style={{ fontSize: "0.85rem" }}>
         Thử lại
       </button>
     </div>

@@ -1502,12 +1502,12 @@ export default function Step3PreviewPage() {
 
   if (loading) {
     return (
-      <div>
+      <div className="wizard-content">
         <div
           style={{
             height: 20,
             width: 180,
-            borderRadius: 6,
+            borderRadius: "var(--radius-sm)",
             backgroundColor: "var(--bg-tertiary)",
             marginBottom: 8,
           }}
@@ -1517,13 +1517,13 @@ export default function Step3PreviewPage() {
           style={{
             height: 14,
             width: 320,
-            borderRadius: 4,
+            borderRadius: "var(--radius-sm)",
             backgroundColor: "var(--bg-tertiary)",
             marginBottom: 20,
           }}
           className="animate-pulse"
         />
-        <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start">
+        <div className="wizard-content__layout grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] gap-6 items-start">
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <div className="card animate-pulse" style={{ height: 280, padding: 16 }} />
             <div className="card animate-pulse" style={{ height: 180, padding: 16 }} />
@@ -1626,24 +1626,22 @@ export default function Step3PreviewPage() {
     !isGenerating;
 
   return (
-    <div>
-      <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 4px" }}>Preview & Colors</h2>
-      <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 20px" }}>
+    <div className="wizard-content">
+      <h2 className="wizard-shell__page-title">Preview & Colors</h2>
+      <p className="wizard-shell__page-subtitle">
         Chọn màu sắc và tùy chỉnh vị trí in (nếu cần) trước khi tạo mockup.
       </p>
 
       {presetStatus && !presetStatus.ready && (
         <div
-          className="alert"
+          className="wizard-shell__alert wizard-shell__warning"
           style={{
             marginBottom: 16,
-            backgroundColor: "var(--bg-tertiary)",
-            border: "1px solid var(--border-default)",
           }}
         >
           <AlertTriangle size={16} style={{ color: "var(--color-warning)" }} />
           <div className="flex-1">
-            <p style={{ margin: 0, fontWeight: 500 }}>⚠️ Preset chưa hoàn thiện</p>
+            <p style={{ margin: 0, fontWeight: 500 }}>Preset chưa hoàn thiện</p>
             <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.6 }}>
               Template đang chọn chưa sẵn sàng. Còn thiếu:{" "}
               {(presetStatus.missing as string[])
@@ -1654,6 +1652,7 @@ export default function Step3PreviewPage() {
           </div>
           {isAdmin ? (
             <button
+              type="button"
               className="btn btn-secondary"
               style={{ fontSize: "0.8rem", padding: "6px 12px" }}
               onClick={() => router.push(`/stores/${draft?.storeId}/config`)}
@@ -1669,8 +1668,8 @@ export default function Step3PreviewPage() {
       )}
 
       {error && (
-        <div className="alert alert-error" style={{ marginBottom: 16 }}>
-          <AlertTriangle size={16} />
+        <div className="wizard-shell__alert wizard-shell__danger" style={{ marginBottom: 16 }}>
+          <AlertTriangle size={16} style={{ color: "var(--color-error)" }} />
           <span className="flex-1">{error}</span>
           {(!draft || !template) && (
             <button
@@ -1687,16 +1686,14 @@ export default function Step3PreviewPage() {
 
       {isCustomTemplateDefault && selectedMissingCustomColors.length > 0 && (
         <div
-          className="alert"
+          className="wizard-shell__alert wizard-shell__warning"
           role="alert"
           style={{
             marginBottom: 16,
-            backgroundColor: "rgba(245,158,11,0.08)",
-            border: "1px solid rgba(245,158,11,0.28)",
             alignItems: "flex-start",
           }}
         >
-          <AlertTriangle size={16} style={{ color: "#b45309", marginTop: 2 }} />
+          <AlertTriangle size={16} style={{ color: "var(--color-warning)", marginTop: 2 }} />
           <div className="flex-1">
             <p style={{ margin: 0, fontWeight: 800 }}>
               Chưa có mockup cho màu{" "}
@@ -1734,11 +1731,9 @@ export default function Step3PreviewPage() {
 
       {selectedDraftDesigns.length === 0 && (
         <div
-          className="alert"
+          className="wizard-shell__alert wizard-shell__warning"
           style={{
             marginBottom: 16,
-            backgroundColor: "var(--bg-tertiary)",
-            border: "1px solid var(--border-default)",
           }}
         >
           <AlertTriangle size={16} style={{ color: "var(--color-warning)" }} />
@@ -1749,16 +1744,17 @@ export default function Step3PreviewPage() {
             </p>
           </div>
           <button
+            type="button"
             className="btn btn-secondary"
             style={{ fontSize: "0.8rem", padding: "6px 12px" }}
-            onClick={() => document.getElementById("step-nav-2")?.click() || window.history.back()}
+            onClick={() => router.push(`/wizard/${draftId}/step-2`)}
           >
             ← Quay lại Design
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start">
+      <div className="wizard-content__layout grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] gap-6 items-start">
         {/* LEFT PANEL: COLORS & PLACEMENT */}
         <div className="space-y-6">
           <div id="mockup-template-selector">
@@ -1801,11 +1797,11 @@ export default function Step3PreviewPage() {
                         width: "100%",
                         textAlign: "left",
                         padding: "10px 12px",
-                        borderRadius: 10,
+                        borderRadius: "var(--radius-sm)",
                         border: active
                           ? "1px solid var(--color-wise-green)"
                           : "1px solid var(--border-default)",
-                        backgroundColor: active ? "rgba(146, 198, 72, 0.06)" : "transparent",
+                        backgroundColor: active ? "var(--nav-hover)" : "transparent",
                         opacity: disabled ? 0.5 : 1,
                         cursor: disabled ? "not-allowed" : "pointer",
                       }}
@@ -1872,7 +1868,7 @@ export default function Step3PreviewPage() {
           {publishUnits.length > 1 && (
             <div
               className="card"
-              style={{ padding: 14, borderRadius: "var(--radius-lg)" }}
+              style={{ padding: 14 }}
               role="group"
               aria-label="Cấu hình màu theo listing"
             >
@@ -1889,7 +1885,7 @@ export default function Step3PreviewPage() {
                       height: 28,
                       flexShrink: 0,
                       borderRadius: "var(--radius-sm)",
-                      backgroundColor: "rgba(159, 232, 112, 0.14)",
+                      backgroundColor: "var(--color-wise-light-mint)",
                     }}
                   >
                     <SlidersHorizontal size={15} strokeWidth={2.25} />
@@ -2028,7 +2024,7 @@ export default function Step3PreviewPage() {
                           padding: "4px 7px",
                           borderRadius: "var(--radius-sm)",
                           backgroundColor: active
-                            ? "rgba(159, 232, 112, 0.2)"
+                            ? "var(--nav-hover)"
                             : "var(--bg-surface)",
                           fontSize: "0.67rem",
                           fontWeight: 800,
@@ -2227,6 +2223,7 @@ export default function Step3PreviewPage() {
                 </div>
 
                 <button
+                  type="button"
                   className="btn btn-secondary"
                   onClick={() => setIsPlacementEditorOpen(true)}
                   style={{
@@ -2243,6 +2240,7 @@ export default function Step3PreviewPage() {
 
                 {isAdmin ? (
                   <button
+                    type="button"
                     className="btn btn-secondary"
                     onClick={() => router.push(`/stores/${draft?.storeId}/config?step=placement`)}
                     style={{
@@ -2260,7 +2258,7 @@ export default function Step3PreviewPage() {
                   <div
                     style={{
                       padding: "10px 12px",
-                      borderRadius: 10,
+                      borderRadius: "var(--radius-sm)",
                       backgroundColor: "var(--bg-tertiary)",
                       border: "1px solid var(--border-default)",
                       fontSize: "0.75rem",
@@ -2276,6 +2274,7 @@ export default function Step3PreviewPage() {
 
                 {placementOverride && (
                   <button
+                    type="button"
                     onClick={() => updatePlacementOverride(null)}
                     style={{
                       width: "100%",
@@ -2416,6 +2415,7 @@ export default function Step3PreviewPage() {
                       <div className="flex items-center gap-1" style={{ flexWrap: "wrap" }}>
                         {previewColors.map((c, idx) => (
                           <button
+                            type="button"
                             key={c.id}
                             onClick={() => setPreviewColorIdx(idx)}
                             aria-label={`Xem màu ${c.name}`}
@@ -2427,7 +2427,7 @@ export default function Step3PreviewPage() {
                               backgroundColor: c.hex,
                               border:
                                 idx === Math.min(previewColorIdx, previewColors.length - 1)
-                                  ? "2px solid var(--text-primary, #2a2a2a)"
+                                  ? "2px solid var(--text-primary)"
                                   : "1px solid var(--border-default)",
                               cursor: "pointer",
                               padding: 0,
@@ -2521,6 +2521,7 @@ export default function Step3PreviewPage() {
                       >
                         {previewColors.map((c, idx) => (
                           <button
+                            type="button"
                             key={c.id}
                             onClick={() => setPreviewColorIdx(idx)}
                             aria-label={`Xem màu ${c.name}`}
@@ -2532,7 +2533,7 @@ export default function Step3PreviewPage() {
                               backgroundColor: c.hex,
                               border:
                                 idx === Math.min(previewColorIdx, previewColors.length - 1)
-                                  ? "2px solid var(--text-primary, #2a2a2a)"
+                                  ? "2px solid var(--text-primary)"
                                   : "1px solid var(--border-default)",
                               cursor: "pointer",
                               padding: 0,
@@ -2545,8 +2546,8 @@ export default function Step3PreviewPage() {
                   <div
                     style={{
                       padding: "10px 12px",
-                      borderRadius: 8,
-                      background: "var(--bg-inset, #f7f7f4)",
+                      borderRadius: "var(--radius-sm)",
+                      background: "var(--bg-tertiary)",
                       border: "1px solid var(--border-default)",
                       fontSize: "0.78rem",
                       lineHeight: 1.45,
@@ -2567,6 +2568,7 @@ export default function Step3PreviewPage() {
                   </h3>
                   <div className="flex items-center gap-2">
                     <button
+                      type="button"
                       data-generate-mockups
                       className={`btn flex items-center gap-2 px-4 py-2 rounded font-medium ${allMockupImages.length > 0 ? "btn-secondary" : canGenerateMockups ? "btn-primary" : ""}`}
                       onClick={() => void handleGenerate({ mode: "manual" })}
@@ -2575,7 +2577,7 @@ export default function Step3PreviewPage() {
                         !canGenerateMockups
                           ? {
                               backgroundColor: "var(--bg-tertiary)",
-                              color: "var(--color-text)",
+                              color: "var(--text-primary)",
                               opacity: 0.5,
                               cursor: "not-allowed",
                             }
@@ -2591,6 +2593,7 @@ export default function Step3PreviewPage() {
                     </button>
                     {allMockupImages.length > 0 && !isGenerating && (
                       <button
+                        type="button"
                         className="btn btn-primary flex items-center gap-2"
                         onClick={async () => {
                           if (draft) {
@@ -2610,11 +2613,9 @@ export default function Step3PreviewPage() {
 
                 {showSlowMockupWarning && isGenerating && overallJobProgress.total === 0 && (
                   <div
-                    className="alert"
+                    className="wizard-shell__alert wizard-shell__warning"
                     style={{
                       marginBottom: 12,
-                      backgroundColor: "rgba(234, 179, 8, 0.06)",
-                      border: "1px solid rgba(234, 179, 8, 0.25)",
                     }}
                   >
                     <AlertTriangle size={16} style={{ color: "var(--color-warning)" }} />
@@ -2628,11 +2629,9 @@ export default function Step3PreviewPage() {
 
                 {draft?.mockupsStale && activeMockupImages.length > 0 && !isGenerating && (
                   <div
-                    className="alert"
+                    className="wizard-shell__alert wizard-shell__warning"
                     style={{
                       marginBottom: 12,
-                      backgroundColor: "rgba(234, 179, 8, 0.06)",
-                      border: "1px solid rgba(234, 179, 8, 0.25)",
                       display: "flex",
                       alignItems: "center",
                       gap: 10,
@@ -2646,6 +2645,7 @@ export default function Step3PreviewPage() {
                       Mockup cũ không khớp placement/màu hiện tại.
                     </span>
                     <button
+                      type="button"
                       className="btn btn-secondary"
                       style={{ fontSize: "0.75rem", padding: "4px 10px", flexShrink: 0 }}
                       onClick={() => void handleGenerate({ mode: "manual" })}
@@ -2762,6 +2762,7 @@ export default function Step3PreviewPage() {
                 </p>
               </div>
               <button
+                type="button"
                 className="btn btn-secondary"
                 onClick={() => setIsPlacementEditorOpen(false)}
                 aria-label="Đóng editor vị trí"
@@ -2814,13 +2815,14 @@ export default function Step3PreviewPage() {
                 }}
               />
             ) : (
-              <div className="alert" style={{ marginBottom: 12 }}>
-                <AlertTriangle size={16} />
+              <div className="wizard-shell__alert wizard-shell__warning" style={{ marginBottom: 12 }}>
+                <AlertTriangle size={16} style={{ color: "var(--color-warning)" }} />
                 <span>Chưa có vị trí in để chỉnh. Hãy bật ít nhất một placement cho template.</span>
               </div>
             )}
             {placementOverride && (
               <button
+                type="button"
                 className="btn btn-secondary"
                 onClick={() => updatePlacementOverride(null)}
                 style={{ marginTop: 14 }}

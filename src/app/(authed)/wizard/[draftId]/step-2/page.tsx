@@ -113,11 +113,11 @@ export default function Step2DesignPage() {
   }
 
   return (
-    <div>
-      <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: "0 0 4px" }}>
+    <div className="wizard-content">
+      <h2 className="wizard-shell__page-title">
         Chọn Design ({selectedDesignIds.length}/{MAX_WIZARD_DESIGNS} đã chọn)
       </h2>
-      <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 20px" }}>
+      <p className="wizard-shell__page-subtitle">
         Design sáng/tối chỉ ghép cặp khi chọn đủ hai bản. Design còn lại sẽ publish riêng.
       </p>
 
@@ -297,9 +297,20 @@ export default function Step2DesignPage() {
             return (
               <div
                 key={design.id}
+                role="button"
+                tabIndex={isDisabled ? -1 : 0}
+                aria-disabled={isDisabled}
+                aria-pressed={isSelected}
                 onClick={() => {
                   if (!isDisabled) handleToggleDesign(design.id);
                 }}
+                onKeyDown={(event) => {
+                  if ((event.key === "Enter" || event.key === " ") && !isDisabled) {
+                    event.preventDefault();
+                    handleToggleDesign(design.id);
+                  }
+                }}
+                className="wizard-content__interactive"
                 style={{
                   padding: 0,
                   overflow: "hidden",
@@ -308,6 +319,7 @@ export default function Step2DesignPage() {
                   border: isSelected
                     ? "2px solid var(--color-wise-green)"
                     : "1px solid var(--border-default)",
+                  borderRadius: "var(--radius-md)",
                   transition: "all 0.15s",
                   position: "relative",
                 }}

@@ -529,7 +529,7 @@ export default function Step5ContentPage() {
           value={content.description}
           onChange={(e) => setContent({ ...content, description: e.target.value })}
           rows={8}
-          style={{ resize: "vertical", fontFamily: "monospace", fontSize: "0.82rem" }}
+          style={{ resize: "vertical", fontSize: "0.82rem" }}
           placeholder="<p>Mô tả sản phẩm...</p>"
         />
       </div>
@@ -542,7 +542,7 @@ export default function Step5ContentPage() {
             {content.tags.length >= MAX_TAGS && (
               <span
                 style={{
-                  color: "var(--color-warning, #f59e0b)",
+                  color: "var(--color-warning)",
                   fontWeight: 400,
                   marginLeft: 8,
                   fontSize: "0.78rem",
@@ -554,13 +554,14 @@ export default function Step5ContentPage() {
           </label>
           {state === "manual-edit" && aiConfigAvailable && (
             <button
+              type="button"
               className="btn btn-secondary"
               onClick={handleOptimizeOrganization}
               disabled={optimizing}
               style={{ fontSize: "0.78rem", whiteSpace: "nowrap" }}
             >
-              {optimizing ? <Loader2 size={14} className="animate-spin" /> : null}
-              {optimizing ? "Đang tối ưu..." : "✨ Tối ưu tags & collections"}
+              {optimizing ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
+              {optimizing ? "Đang tối ưu..." : "Tối ưu tags & collections"}
             </button>
           )}
         </div>
@@ -579,6 +580,7 @@ export default function Step5ContentPage() {
             >
               {tag}
               <button
+                type="button"
                 onClick={() => removeTag(tag)}
                 style={{
                   background: "none",
@@ -611,6 +613,7 @@ export default function Step5ContentPage() {
             disabled={content.tags.length >= MAX_TAGS}
           />
           <button
+            type="button"
             className="btn btn-secondary"
             onClick={addTag}
             disabled={content.tags.length >= MAX_TAGS}
@@ -640,6 +643,7 @@ export default function Step5ContentPage() {
             >
               {collection}
               <button
+                type="button"
                 onClick={() => removeCollection(collection)}
                 style={{
                   background: "none",
@@ -672,6 +676,7 @@ export default function Step5ContentPage() {
             disabled={content.collections.length >= MAX_ORGANIZATION_COLLECTIONS}
           />
           <button
+            type="button"
             className="btn btn-secondary"
             onClick={addCollection}
             disabled={content.collections.length >= MAX_ORGANIZATION_COLLECTIONS}
@@ -704,10 +709,10 @@ export default function Step5ContentPage() {
 
   // ── Render by state ──────────────────────────────────────────────────────
   return (
-    <div>
+    <div className="wizard-content">
       {/* Header */}
-      <div className="flex items-center justify-between" style={{ marginBottom: 4 }}>
-        <h2 style={{ fontWeight: 700, fontSize: "1.1rem", margin: 0 }}>AI Content</h2>
+      <div className="wizard-shell__page-header flex items-center justify-between" style={{ marginBottom: 4 }}>
+        <h2 className="wizard-shell__page-title wizard-shell__page-title--header">AI Content</h2>
         {state === "ready" && (
           <div className="flex items-center gap-2">
             {cached && (
@@ -719,6 +724,7 @@ export default function Step5ContentPage() {
               </span>
             )}
             <button
+              type="button"
               className="btn btn-secondary"
               onClick={handleGenerateAI}
               style={{ fontSize: "0.8rem" }}
@@ -726,6 +732,7 @@ export default function Step5ContentPage() {
               <RefreshCw size={14} /> Regenerate AI
             </button>
             <button
+              type="button"
               className="btn btn-secondary"
               onClick={() => setState("manual-edit")}
               style={{ fontSize: "0.8rem" }}
@@ -733,6 +740,7 @@ export default function Step5ContentPage() {
               <Pencil size={14} /> Sửa tay
             </button>
             <button
+              type="button"
               className="btn btn-primary"
               onClick={handleSaveReady}
               disabled={saving}
@@ -744,7 +752,7 @@ export default function Step5ContentPage() {
           </div>
         )}
       </div>
-      <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 20px" }}>
+      <p className="wizard-shell__page-subtitle">
         {tabs.length > 1
           ? "Tạo nội dung riêng cho từng listing"
           : "Tạo nội dung SEO bằng AI hoặc viết tay"}
@@ -777,7 +785,7 @@ export default function Step5ContentPage() {
                   border: active
                     ? "1px solid var(--color-wise-green)"
                     : "1px solid var(--border-default)",
-                  backgroundColor: active ? "rgba(146, 198, 72, 0.08)" : "transparent",
+                  backgroundColor: active ? "var(--nav-hover)" : "transparent",
                   cursor: "pointer",
                 }}
               >
@@ -810,14 +818,14 @@ export default function Step5ContentPage() {
               width: 64,
               height: 64,
               borderRadius: "50%",
-              background: "linear-gradient(135deg, var(--color-wise-green), #6ba832)",
+              backgroundColor: "var(--color-wise-green)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               margin: "0 auto 16px",
             }}
           >
-            <PenTool size={28} color="white" />
+            <PenTool size={28} color="var(--color-wise-dark-green)" />
           </div>
           <h3 style={{ fontWeight: 700, margin: "0 0 8px" }}>Tạo nội dung</h3>
           <p style={{ opacity: 0.5, fontSize: "0.85rem", margin: "0 0 24px" }}>
@@ -825,6 +833,7 @@ export default function Step5ContentPage() {
           </p>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "center" }}>
             <button
+              type="button"
               className="btn btn-primary"
               onClick={handleGenerateAI}
               style={{ fontSize: "0.9rem", padding: "12px 32px" }}
@@ -833,6 +842,7 @@ export default function Step5ContentPage() {
             </button>
             <span style={{ opacity: 0.4, fontSize: "0.8rem" }}>hoặc</span>
             <button
+              type="button"
               className="btn btn-secondary"
               onClick={() => setState("manual-edit")}
               style={{ fontSize: "0.85rem" }}
@@ -862,12 +872,8 @@ export default function Step5ContentPage() {
       {state === "ai-failed" && aiError && (
         <div className="card" style={{ padding: 24 }}>
           <div
-            className="flex items-start gap-3"
+            className="wizard-shell__alert wizard-shell__danger flex items-start gap-3"
             style={{
-              padding: "12px 16px",
-              borderRadius: "var(--radius-sm)",
-              backgroundColor: "rgba(239,68,68,0.08)",
-              border: "1px solid rgba(239,68,68,0.2)",
               marginBottom: 16,
             }}
           >
@@ -890,6 +896,7 @@ export default function Step5ContentPage() {
           <div className="flex gap-2">
             {aiError.retryable && (
               <button
+                type="button"
                 className="btn btn-primary"
                 onClick={handleGenerateAI}
                 style={{ fontSize: "0.85rem" }}
@@ -898,6 +905,7 @@ export default function Step5ContentPage() {
               </button>
             )}
             <button
+              type="button"
               className="btn btn-secondary"
               onClick={() => setState("manual-edit")}
               style={{ fontSize: "0.85rem" }}
@@ -915,6 +923,7 @@ export default function Step5ContentPage() {
             <h3 style={{ margin: 0, fontWeight: 700, fontSize: "0.95rem" }}>Viết tay</h3>
             <div className="flex gap-2">
               <button
+                type="button"
                 className="btn btn-secondary"
                 onClick={handleGenerateAI}
                 style={{ fontSize: "0.8rem" }}
@@ -922,6 +931,7 @@ export default function Step5ContentPage() {
                 <Wand2 size={14} /> Thử AI
               </button>
               <button
+                type="button"
                 className="btn btn-primary"
                 onClick={handleSaveManual}
                 disabled={saving || !content.title.trim()}
@@ -935,14 +945,8 @@ export default function Step5ContentPage() {
 
           {saveError && (
             <div
-              style={{
-                marginBottom: 16,
-                padding: "10px 14px",
-                borderRadius: "var(--radius-sm)",
-                backgroundColor: "rgba(239,68,68,0.1)",
-                color: "var(--color-error)",
-                fontSize: "0.82rem",
-              }}
+              className="wizard-shell__danger"
+              style={{ marginBottom: 16, padding: "10px 14px", color: "var(--color-error)", fontSize: "0.82rem" }}
             >
               {saveError}
             </div>
