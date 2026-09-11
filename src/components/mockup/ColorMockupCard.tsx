@@ -1,10 +1,10 @@
 "use client";
 
 import { AlertTriangle, Check, CheckSquare, Eye, RefreshCw, SlidersHorizontal, Upload } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CanvasPlacementEditor, type CanvasRegionPx } from "@/components/placement/CanvasPlacementEditor";
-import { computeCustomPrintAreaPx, isSentinelRegion } from "@/lib/mockup/placement-region";
+import { isSentinelRegion } from "@/lib/mockup/placement-region";
 
 // --- Types ---
 
@@ -151,7 +151,6 @@ interface ColorMockupCardProps {
   onPlacementSaved: () => void;
   onDeselectColor?: () => void;
   onSaveTemplatePlacement?: (sourceId: string, region: CanvasRegionPx) => Promise<void>;
-  printAreaMm?: { widthMm: number; heightMm: number } | null;
   // Mapping display props
   mappedDesignName?: string;
   mappedMockupName?: string;
@@ -168,7 +167,6 @@ export function ColorMockupCard({
   onPlacementSaved,
   onDeselectColor,
   onSaveTemplatePlacement,
-  printAreaMm,
   mappedDesignName,
   mappedMockupName,
   isHighlightedByActiveDesign = true,
@@ -182,12 +180,6 @@ export function ColorMockupCard({
 
   const bgUrl = normalizeImageUrl(source?.imageUrl ?? source?.outputUrl ?? null);
   const canEditPlacement = !!source;
-
-  // Compute printAreaPx from mm dimensions + actual image size
-  const printAreaPx = useMemo(() => {
-    if (!printAreaMm || !imageSize) return null;
-    return computeCustomPrintAreaPx(printAreaMm, imageSize.width, imageSize.height);
-  }, [printAreaMm, imageSize]);
 
   // Detect image dimensions when placement modal opens
   useEffect(() => {
@@ -440,7 +432,6 @@ export function ColorMockupCard({
               imageWidth={imageSize.width}
               imageHeight={imageSize.height}
               mode="CUSTOM_COMPOSITE"
-              printAreaPx={printAreaPx ?? undefined}
               initialRegionPx={
                 source?.compositeRegionPx
                   ? { ...source.compositeRegionPx, imageWidth: imageSize.width, imageHeight: imageSize.height }

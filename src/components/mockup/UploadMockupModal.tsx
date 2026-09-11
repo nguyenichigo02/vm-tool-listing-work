@@ -15,10 +15,7 @@ import {
   CanvasPlacementEditor,
   type CanvasRegionPx,
 } from "@/components/placement/CanvasPlacementEditor";
-import {
-  computeCustomPrintAreaPx,
-  isSentinelRegion,
-} from "@/lib/mockup/placement-region";
+import { isSentinelRegion } from "@/lib/mockup/placement-region";
 
 export type UploadMockupScope = "TEMPLATE" | "DRAFT";
 export type UploadRenderMode = "FINAL" | "COMPOSITE";
@@ -75,8 +72,6 @@ interface UploadMockupModalProps {
   lockedColorId?: string | null;
   /** In DRAFT scope the color is the only editable context; no template is shown. */
   draftColor?: UploadMockupColor | null;
-  /** Print area in millimeter dimensions (from template/blueprint) */
-  printAreaMm?: { widthMm: number; heightMm: number } | null;
   onClose: () => void;
   onSave: (value: UploadMockupModalValue) => Promise<void>;
   onDelete?: () => Promise<void>;
@@ -95,7 +90,6 @@ export function UploadMockupModal({
   lockedTemplateId,
   lockedColorId,
   draftColor,
-  printAreaMm,
   onClose,
   onSave,
   onDelete,
@@ -248,11 +242,6 @@ export function UploadMockupModal({
             imageWidth={value.imageWidth}
             imageHeight={value.imageHeight}
             mode="CUSTOM_COMPOSITE"
-            printAreaPx={
-              printAreaMm
-                ? computeCustomPrintAreaPx(printAreaMm, value.imageWidth, value.imageHeight)
-                : undefined
-            }
             initialRegionPx={value.compositeRegionPx ?? defaultCanvasRegion(value.imageWidth, value.imageHeight)}
             onChange={(region) => update({ compositeRegionPx: toUploadCompositeRegion(region) })}
             onSave={(region) => update({ compositeRegionPx: toUploadCompositeRegion(region) })}

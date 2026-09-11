@@ -13,17 +13,7 @@ import { decrypt } from "@/lib/crypto/envelope";
 import { prisma } from "@/lib/db";
 import { loadColorGroupOverrideMap } from "@/lib/designs/color-group-overrides";
 import { applyEffectivePrintifyColorHexes } from "@/lib/designs/effective-color-hex";
-import {
-  normalizeCompositeRegionPx,
-  scaleCompositeRegionToImage,
-} from "@/lib/mockup/custom-library";
 import { getLatestJobByDraftDesignId } from "@/lib/mockup/multi-design";
-import {
-  compositeRegionToPrintifyPlacement,
-  computeCustomPrintAreaPx,
-  computeListingReadyRegion,
-  isBadCompositeRegion,
-} from "@/lib/mockup/placement-region";
 import { resolveEffectivePlacementData, resolvePlacementViews } from "@/lib/mockup/plan";
 import {
   isAllowedRemoteMockupUrl,
@@ -135,7 +125,6 @@ const SHOPIFY_EXTERNAL_MAX_WAIT_MS = readPositiveDuration(
   24 * 60 * 60_000,
 );
 const INTERNAL_TAG_DENYLIST = new Set(["mockupai", "draft-preview"]);
-const CUSTOM_MOCKUP_REFERENCE_PRINT_AREA = { widthMm: 340, heightMm: 420 };
 const CLEAR_PUBLISH_JOB_PHASE = {
   phase: null,
   progressMessage: null,
@@ -500,95 +489,6 @@ function buildFallbackPrintifyPlacementData(input: {
     mirrored: false,
     presetKey: "printify-fallback-full-area",
   });
-}
-
-function toPlacementView(view: string | null | undefined): ViewKey | null {
-  if (view === "front" || view === "back" || view === "sleeve_left" || view === "sleeve_right") {
-    return view;
-  }
-  return null;
-}
-
-async function resolveCustomMockupPlacementData(input: {
-  draftId: string;
-  colorIds: string[];
-  design: { width: number; height: number } | null | undefined;
-  printAreaByView: PrintAreaByView;
-}): Promise<PlacementData | null> {
-  if (!input.design || input.colorIds.length === 0) return null;
-
-  const [templatePicks, draftMockupItems] = await Promise.all([
-    prisma.wizardDraftMockupLibraryPick.findMany({
-      where: {
-        draftId: input.draftId,
-        colorId: { in: input.colorIds },
-      },
-      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-      include: { templateMockupItem: { include: { mockup: true } } },
-    }),
-    prisma.wizardDraftMockupItem.findMany({
-      where: {
-        draftId: input.draftId,
-        colorId: { in: input.colorIds },
-      },
-      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-      include: { mockup: true },
-    }),
-  ]);
-
-  // A listing-only upload is an override for this draft. Keep those rows
-  // ahead of reusable template picks so publishing cannot silently fall back
-  // to the template mockup when the listing has its own source.
-  const picks = [
-    ...draftMockupItems.map((item) => ({
-      id: item.id,
-      colorId: item.colorId,
-      compositeRegionPx: item.compositeRegionPx,
-      mockup: item.mockup,
-    })),
-    ...templatePicks.map((pick) => ({
-      id: pick.id,
-      colorId: pick.colorId,
-      compositeRegionPx: pick.compositeRegionPx,
-      mockup: pick.templateMockupItem.mockup,
-    })),
-  ];
-
-  for (const pick of picks) {
-    const mockup = pick.mockup;
-    const view = toPlacementView(mockup.view);
-    if (!view) continue;
-
-    const printAreaPx = computeCustomPrintAreaPx(
-      CUSTOM_MOCKUP_REFERENCE_PRINT_AREA,
-      mockup.width,
-      mockup.height,
-    );
-    const normalizedRegion = normalizeCompositeRegionPx(
-      pick.compositeRegionPx ?? mockup.compositeRegionPx,
-    );
-    const runtimeRegion = normalizedRegion
-      ? scaleCompositeRegionToImage(normalizedRegion, mockup.width, mockup.height)
-      : null;
-
-    const region =
-      runtimeRegion && !isBadCompositeRegion(runtimeRegion, printAreaPx)
-        ? runtimeRegion
-        : {
-            ...computeListingReadyRegion(printAreaPx, input.design.width, input.design.height),
-            rotationDeg: runtimeRegion?.rotationDeg ?? 0,
-          };
-
-    const placement = compositeRegionToPrintifyPlacement(
-      region,
-      printAreaPx,
-      printAreaForView(input.printAreaByView, view),
-    );
-
-    return setPlacementForView(createEmptyPlacementData(), view, placement);
-  }
-
-  return null;
 }
 
 type PrintifyTagsClient = {
@@ -1425,27 +1325,11 @@ export async function runPrintifyStage(
       blueprintId: blueprintIdForPlacement,
       views: effectivePlacementData ? resolvePlacementViews(effectivePlacementData) : ["front"],
     });
-    const customMockupPlacementData = !effectivePlacementData
-      ? await resolveCustomMockupPlacementData({
-          draftId: draft.id,
-          colorIds: ((draft.store as any)?.colors ?? [])
-            .filter((color: any) =>
-              listing.variants.some(
-                (variant: any) =>
-                  normalizeColorName(variant.colorName) === normalizeColorName(color.name),
-              ),
-            )
-            .map((color: any) => color.id),
-          design: targetDesign ? { width: targetDesign.width, height: targetDesign.height } : null,
-          printAreaByView,
-        })
-      : null;
 
-    // Placement fallback chain (Guard 3): draft override → template default →
-    // custom mockup region → listing-ready ratio default → legacy.
+    // Custom mockup coordinates belong only to Shopify listing media. Printify
+    // placement stays on its own draft/template/profile fallback chain.
     const placementData =
       effectivePlacementData ??
-      customMockupPlacementData ??
       (targetDesign
         ? buildListingReadyPlacementData({
             design: { widthPx: targetDesign.width, heightPx: targetDesign.height },

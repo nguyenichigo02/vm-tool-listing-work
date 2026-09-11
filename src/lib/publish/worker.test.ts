@@ -186,6 +186,7 @@ describe("Printify Shopify-channel publish branch", () => {
     assert.match(stageSource, /const printifyPlacementData =\s*\n?\s*buildPrintifyPlacementData\(/);
     assert.match(stageSource, /placementData:\s*printifyPlacementData/);
     assert.match(stageSource, /placementMm:\s*resolvePlacement\(printifyPlacementData, "front"\)/);
+    assert.doesNotMatch(stageSource, /resolveCustomMockupPlacementData|compositeRegionPx/);
   });
 
   it("routes direct Printify pair image grouping through the shared paired builder", () => {

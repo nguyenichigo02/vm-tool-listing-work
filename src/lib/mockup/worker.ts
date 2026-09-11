@@ -14,11 +14,7 @@ import {
   compositeImageOnCustomMockup,
 } from "./composite";
 import { normalizeCompositeRegionPx, scaleCompositeRegionToImage } from "./custom-library";
-import {
-  computeCustomPrintAreaPx,
-  computeListingReadyRegion,
-  isBadCompositeRegion,
-} from "./placement-region";
+import { isOutOfBounds } from "./placement-region";
 import { isFinalBullMqAttempt, shouldSkipMockupImageProcessing } from "./progress";
 import { MOCKUP_QUEUE_NAME, type MockupJobPayload } from "./queue";
 import { resolveMockupSourceBuffer } from "./source";
@@ -80,8 +76,6 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
           });
 
           let compositeRegionPx: unknown = null;
-          let mockupWidth = 0;
-          let mockupHeight = 0;
 
           if (parsed.kind === "library") {
             const pick = await prisma.wizardDraftMockupLibraryPick.findFirst({
@@ -95,7 +89,7 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
                 templateMockupItem: {
                   select: {
                     mockup: {
-                      select: { compositeRegionPx: true, width: true, height: true },
+                      select: { compositeRegionPx: true },
                     },
                   },
                 },
@@ -103,8 +97,6 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
             });
             if (pick) {
               compositeRegionPx = pick.compositeRegionPx ?? pick.templateMockupItem.mockup.compositeRegionPx;
-              mockupWidth = pick.templateMockupItem.mockup.width;
-              mockupHeight = pick.templateMockupItem.mockup.height;
             }
           } else if (parsed.scope === "draft") {
             const draftMockup = await prisma.wizardDraftMockupItem.findFirst({
@@ -112,14 +104,12 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
               select: {
                 compositeRegionPx: true,
                 mockup: {
-                  select: { compositeRegionPx: true, width: true, height: true },
+                  select: { compositeRegionPx: true },
                 },
               },
             });
             if (draftMockup) {
               compositeRegionPx = draftMockup.compositeRegionPx ?? draftMockup.mockup.compositeRegionPx;
-              mockupWidth = draftMockup.mockup.width;
-              mockupHeight = draftMockup.mockup.height;
             }
           }
 
@@ -131,19 +121,12 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
           const sourceBuffer = await resolveMockupSourceBuffer(sourceUrl);
           const designBuffer = await readFile(storage.resolvePath(designStoragePath));
 
-          // Resolve composite region: merge pick placement for TEMPLATE scope,
-          // then use stored value if valid, else Smart Fit.
-          // Extracts real print-area mm from template, computes pixel bounds from
-          // actual mockup image dimensions (no more hardcoded 1000px).
+          // Custom placement is expressed directly in source-image pixels and is
+          // used only to render listing media. It must not inherit Printify's
+          // physical print-area dimensions or placement profiles.
           const sourceMeta = await sharp(sourceBuffer, SHARP_OPTIONS).metadata();
           const imgW = sourceMeta.width ?? 1000;
           const imgH = sourceMeta.height ?? 1000;
-
-          // Extract print area mm for this view (default 340x420mm)
-          const printAreaMm = { widthMm: 340, heightMm: 420 };
-          const printAreaPx = computeCustomPrintAreaPx(printAreaMm, imgW, imgH);
-
-          // Resolve effective region: draft pick override > library frame > Smart Fit
           const effectiveRegion = compositeRegionPx
             ? normalizeCompositeRegionPx(compositeRegionPx)
             : null;
@@ -151,32 +134,9 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
             ? scaleCompositeRegionToImage(effectiveRegion, imgW, imgH)
             : null;
 
-          let region: CustomCompositeRegion;
-          if (runtimeRegion) {
-            const stored = coerceCustomCompositeRegion(runtimeRegion);
-            if (!isBadCompositeRegion(stored, printAreaPx)) {
-              region = stored;
-            } else {
-              const designMeta = await sharp(designBuffer, SHARP_OPTIONS).metadata();
-              const dw = designMeta.width ?? 1024;
-              const dh = designMeta.height ?? 1024;
-              const smart = computeListingReadyRegion(printAreaPx, dw, dh);
-              region = { ...smart, rotationDeg: 0 };
-              const sourceLabel = parsed.kind === "library" ? parsed.templateMockupItemId : parsed.sourceId;
-              console.log(
-                `[MockupWorker] Bad compositeRegionPx rejected for source ${sourceLabel}, replaced with Smart Fit ${JSON.stringify(region)}`,
-              );
-            }
-          } else {
-            const designMeta = await sharp(designBuffer, SHARP_OPTIONS).metadata();
-            const dw = designMeta.width ?? 1024;
-            const dh = designMeta.height ?? 1024;
-            const smart = computeListingReadyRegion(printAreaPx, dw, dh);
-            region = { ...smart, rotationDeg: 0 };
-            const sourceLabel = parsed.kind === "library" ? parsed.templateMockupItemId : parsed.sourceId;
-            console.log(
-              `[MockupWorker] No compositeRegionPx for source ${sourceLabel}, using Smart Fit ${JSON.stringify(region)}`,
-            );
+          const region = coerceCustomCompositeRegion(runtimeRegion);
+          if (isOutOfBounds(region, { x: 0, y: 0, width: imgW, height: imgH })) {
+            throw new Error("Custom mockup compositeRegionPx is outside the source image");
           }
 
           await compositeImageOnCustomMockup(sourceBuffer, designBuffer, region, outputPath);

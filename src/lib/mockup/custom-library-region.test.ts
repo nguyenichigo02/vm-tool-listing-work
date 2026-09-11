@@ -216,3 +216,12 @@ test("generation and worker use template mockup items instead of legacy custom s
   assert.doesNotMatch(generation, /customMockupSource/);
   assert.doesNotMatch(worker, /customMockupSource/);
 });
+
+test("custom mockup worker preserves saved image-pixel placement without a Printify frame", () => {
+  const worker = readFileSync("src/lib/mockup/worker.ts", "utf8");
+
+  assert.match(worker, /const region = coerceCustomCompositeRegion\(runtimeRegion\)/);
+  assert.match(worker, /isOutOfBounds\(region, \{ x: 0, y: 0, width: imgW, height: imgH \}\)/);
+  assert.doesNotMatch(worker, /computeCustomPrintAreaPx|computeListingReadyRegion/);
+  assert.doesNotMatch(worker, /replaced with Smart Fit|using Smart Fit/);
+});

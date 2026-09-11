@@ -39,7 +39,18 @@ test("custom mockup upload modal keeps metadata simple and uses canvas only for 
   assert.match(source, /backgroundImageUrl=\{value\.previewUrl\}/);
   assert.match(source, /designImageUrl=\{designImageUrl\}/);
   assert.match(source, /showSaveButton=\{false\}/);
+  assert.doesNotMatch(source, /printAreaPx=/);
   assert.match(source, /borderRadius: 24/);
+});
+
+test("custom placement editors use the whole mockup image instead of a derived Printify frame", () => {
+  const cardSource = read("src/components/mockup/ColorMockupCard.tsx");
+  const canvasSource = read("src/components/placement/CanvasPlacementEditor.tsx");
+
+  assert.doesNotMatch(cardSource, /computeCustomPrintAreaPx|printAreaPx=/);
+  assert.match(canvasSource, /mode === "CUSTOM_COMPOSITE"\s*\? \{ x: 0, y: 0, width: imageWidth, height: imageHeight \}/);
+  assert.match(canvasSource, /mode === "CUSTOM_COMPOSITE" \|\| Boolean\(printAreaPx\)/);
+  assert.match(canvasSource, /mode === "PRINTIFY_PLACEMENT" && Boolean\(printAreaPx\)/);
 });
 
 test("listing-only upload assigns the asset to the draft and never attaches it to a template", () => {

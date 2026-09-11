@@ -28,7 +28,6 @@ interface WizardMockupSourcePanelProps {
   onRemoveColor?: (colorId: string) => void | Promise<void>;
   onMockupsStale?: () => void;
   onMockupCoverageChanged?: (colorId: string) => void;
-  printAreaMm?: { widthMm: number; heightMm: number } | null;
 }
 
 interface PickData {
@@ -159,7 +158,6 @@ export function WizardMockupSourcePanel({
   onRemoveColor,
   onMockupsStale,
   onMockupCoverageChanged,
-  printAreaMm,
 }: WizardMockupSourcePanelProps) {
   const [loading, setLoading] = useState(true);
   const [template, setTemplate] = useState<TemplateContext | null>(null);
@@ -794,7 +792,6 @@ export function WizardMockupSourcePanel({
         lockedColorId={editingSource?.colorId ?? lockedUploadColorId}
         draftColor={selectedColors.find((color) => color.id === (editingSource?.colorId ?? lockedUploadColorId)) ?? null}
         designImageUrl={designImageUrl}
-        printAreaMm={printAreaMm}
         initialValue={editingSource ? sourceToModalValue(editingSource, template.id) : null}
         onClose={() => {
           setUploadOpen(false);

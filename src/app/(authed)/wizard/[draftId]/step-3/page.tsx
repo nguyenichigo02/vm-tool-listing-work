@@ -2355,11 +2355,6 @@ export default function Step3PreviewPage() {
                       ),
                     );
                   }}
-                  printAreaMm={
-                    isCustomTemplateDefault
-                      ? { widthMm: WIZARD_PRINT_AREA.widthMm, heightMm: WIZARD_PRINT_AREA.heightMm }
-                      : null
-                  }
                   activeDraftDesignId={activeDraftDesignId}
                   designPairs={(draft as any)?.designPairs ?? []}
                   effectiveColorGroups={effectiveColorGroups}

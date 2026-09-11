@@ -231,7 +231,6 @@ interface ColorMockupCardGridProps {
   onDeselectColor?: (colorId: string) => void;
   onMockupsStale?: () => void;
   onMockupCoverageChanged?: (colorId: string) => void;
-  printAreaMm?: { widthMm: number; heightMm: number } | null;
   // Design pair / mapping props
   activeDraftDesignId?: string | null;
   designPairs?: DesignPair[];
@@ -254,7 +253,6 @@ export function ColorMockupCardGrid({
   onDeselectColor,
   onMockupsStale,
   onMockupCoverageChanged,
-  printAreaMm,
   activeDraftDesignId,
   designPairs,
   effectiveColorGroups,
@@ -571,7 +569,6 @@ export function ColorMockupCardGrid({
             onPlacementSaved={async () => { await loadData(); onMockupsStale?.(); }}
             onDeselectColor={onDeselectColor ? () => onDeselectColor(row.color.id) : undefined}
             onSaveTemplatePlacement={handleSaveTemplatePlacement}
-            printAreaMm={printAreaMm}
             mappedDesignName={row.mappedDesignName}
             mappedMockupName={row.mappedMockupName}
             isHighlightedByActiveDesign={row.isHighlighted}
@@ -591,7 +588,6 @@ export function ColorMockupCardGrid({
           lockedColorId={uploadColorId}
           draftColor={selectedColors.find((color) => color.id === uploadColorId) ?? null}
           designImageUrl={designImageUrl}
-          printAreaMm={printAreaMm}
         />
       )}
     </div>

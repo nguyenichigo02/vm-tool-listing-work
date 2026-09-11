@@ -70,7 +70,7 @@ export function CanvasPlacementEditor({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [region, setRegion] = useState<CanvasRegionPx>(() =>
-    normalizeRegion(initialRegionPx, imageWidth, imageHeight),
+    normalizeRegion(initialRegionPx, imageWidth, imageHeight, mode),
   );
   const [backgroundImage, setBackgroundImage] = useState<HTMLImageElement | null>(null);
   const [designImage, setDesignImage] = useState<HTMLImageElement | null>(null);
@@ -78,8 +78,10 @@ export function CanvasPlacementEditor({
 
   // Effective print area: prop or full image fallback
   const pa: PrintAreaBounds = useMemo(
-    () => printAreaPx ?? { x: 0, y: 0, width: imageWidth, height: imageHeight },
-    [printAreaPx, imageWidth, imageHeight],
+    () => mode === "CUSTOM_COMPOSITE"
+      ? { x: 0, y: 0, width: imageWidth, height: imageHeight }
+      : printAreaPx ?? { x: 0, y: 0, width: imageWidth, height: imageHeight },
+    [mode, printAreaPx, imageWidth, imageHeight],
   );
 
   // Reset autoFit flag when input parameters change
@@ -90,8 +92,8 @@ export function CanvasPlacementEditor({
 
   useEffect(() => {
     autoFitAppliedRef.current = false;
-    setRegion(normalizeRegion(initialRegionPx, imageWidth, imageHeight));
-  }, [imageHeight, imageWidth, initialRegionPx]);
+    setRegion(normalizeRegion(initialRegionPx, imageWidth, imageHeight, mode));
+  }, [imageHeight, imageWidth, initialRegionPx, mode]);
 
   useEffect(() => {
     setBackgroundImage(null);
@@ -108,7 +110,9 @@ export function CanvasPlacementEditor({
     if (!designImageUrl) {
       // No design image — auto-fit sentinel region to print area (Rect mode)
       const sentinel = isSentinelRegion(initialRegionPx, imageWidth, imageHeight);
-      const bad = printAreaPx ? isBadCompositeRegion(initialRegionPx, printAreaPx) : false;
+      const bad = mode === "PRINTIFY_PLACEMENT" && printAreaPx
+        ? isBadCompositeRegion(initialRegionPx, printAreaPx)
+        : false;
       if (!autoFitAppliedRef.current && (sentinel || bad)) {
         autoFitAppliedRef.current = true;
         const next: CanvasRegionPx = {
@@ -132,12 +136,14 @@ export function CanvasPlacementEditor({
       if (autoFitAppliedRef.current) return;
 
       const sentinel = isSentinelRegion(initialRegionPx, imageWidth, imageHeight);
-      const bad = printAreaPx ? isBadCompositeRegion(initialRegionPx, printAreaPx) : false;
+      const bad = mode === "PRINTIFY_PLACEMENT" && printAreaPx
+        ? isBadCompositeRegion(initialRegionPx, printAreaPx)
+        : false;
 
       if (!sentinel && !bad) return;
 
       autoFitAppliedRef.current = true;
-      const target = printAreaPx ?? { x: 0, y: 0, width: imageWidth, height: imageHeight };
+      const target = pa;
       const smart = computeListingReadyRegion(
         target,
         img.naturalWidth,
@@ -185,8 +191,10 @@ export function CanvasPlacementEditor({
   const paStageW = toStage(pa.width);
   const paStageH = toStage(pa.height);
 
-  // Drag bound: clamp design node within print area (like Dreamship)
-  const clampDragToPA = printAreaPx
+  // Custom composites are independent from Printify. Keep the overlay inside
+  // the source image, while Printify placement keeps using its real print area.
+  const shouldClampToBounds = mode === "CUSTOM_COMPOSITE" || Boolean(printAreaPx);
+  const clampDragToBounds = shouldClampToBounds
     ? (pos: { x: number; y: number }) => {
         const node = nodeRef.current;
         const nodeW = node ? node.width() * (node.scaleX?.() ?? 1) : regionStageWidth;
@@ -221,7 +229,7 @@ export function CanvasPlacementEditor({
   }
 
   function applyRegion(next: CanvasRegionPx) {
-    const normalized = normalizeRegion(next, imageWidth, imageHeight);
+    const normalized = normalizeRegion(next, imageWidth, imageHeight, mode);
     setRegion(normalized);
     onChange?.(normalized);
   }
@@ -255,7 +263,7 @@ export function CanvasPlacementEditor({
     applyRegion({ ...region, ...logo });
   }
 
-  const hasPrintAreaFrame = !!printAreaPx;
+  const hasPrintAreaFrame = mode === "PRINTIFY_PLACEMENT" && Boolean(printAreaPx);
 
   return (
     <div style={{ display: "grid", gap: 12 }}>
@@ -293,28 +301,29 @@ export function CanvasPlacementEditor({
             Pan phải
           </button>
 
-          {/* Divider */}
-          <span style={{ width: 1, height: 24, background: "var(--border-default)", display: "inline-block", margin: "0 2px" }} />
-
-          {/* Resize mode buttons */}
-          {(
-            [
-              { label: "Smart Fit", action: handleSmartFit, title: "Kích thước listing-ready, vùng ngực áo" },
-              { label: "Max Fit", action: handleMaxFit, title: "Fit tối đa trong vùng in, giữ tỉ lệ" },
-              { label: "Logo", action: handleLogo, title: "Thu nhỏ dạng logo ngực trái ~18% vùng in" },
-            ] as const
-          ).map(({ label, action, title }) => (
-            <button
-              key={label}
-              className="btn btn-secondary"
-              type="button"
-              title={title}
-              onClick={action}
-              style={{ fontSize: "0.74rem", padding: "4px 10px", fontWeight: 700 }}
-            >
-              {label}
-            </button>
-          ))}
+          {mode === "PRINTIFY_PLACEMENT" && (
+            <>
+              <span style={{ width: 1, height: 24, background: "var(--border-default)", display: "inline-block", margin: "0 2px" }} />
+              {(
+                [
+                  { label: "Smart Fit", action: handleSmartFit, title: "Kích thước listing-ready, vùng ngực áo" },
+                  { label: "Max Fit", action: handleMaxFit, title: "Fit tối đa trong vùng in, giữ tỉ lệ" },
+                  { label: "Logo", action: handleLogo, title: "Thu nhỏ dạng logo ngực trái ~18% vùng in" },
+                ] as const
+              ).map(({ label, action, title }) => (
+                <button
+                  key={label}
+                  className="btn btn-secondary"
+                  type="button"
+                  title={title}
+                  onClick={action}
+                  style={{ fontSize: "0.74rem", padding: "4px 10px", fontWeight: 700 }}
+                >
+                  {label}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       </div>
 
@@ -402,7 +411,7 @@ export function CanvasPlacementEditor({
               height={regionStageHeight}
               rotation={region.rotationDeg}
               draggable
-              dragBoundFunc={clampDragToPA}
+              dragBoundFunc={clampDragToBounds}
               onClick={() => setSelected(true)}
               onTap={() => setSelected(true)}
               onDragEnd={commitNodeTransform}
@@ -422,7 +431,7 @@ export function CanvasPlacementEditor({
                 strokeWidth={2}
                 dash={[8, 5]}
                 draggable
-                dragBoundFunc={clampDragToPA}
+                dragBoundFunc={clampDragToBounds}
                 onClick={() => setSelected(true)}
                 onTap={() => setSelected(true)}
                 onDragEnd={commitNodeTransform}
@@ -463,11 +472,16 @@ export function CanvasPlacementEditor({
               ]}
               boundBoxFunc={(oldBox, newBox) => {
                 if (newBox.width < 12 || newBox.height < 12) return oldBox;
-                // Cap at print area boundary
-                if (printAreaPx) {
+                if (shouldClampToBounds) {
                   const clamped = { ...newBox };
                   if (clamped.width > paStageW) clamped.width = paStageW;
                   if (clamped.height > paStageH) clamped.height = paStageH;
+                  if (
+                    clamped.x < paStageX ||
+                    clamped.y < paStageY ||
+                    clamped.x + clamped.width > paStageX + paStageW ||
+                    clamped.y + clamped.height > paStageY + paStageH
+                  ) return oldBox;
                   return clamped;
                 }
                 return newBox;
@@ -610,11 +624,16 @@ function normalizeRegion(
   region: CanvasRegionPx,
   imageWidth: number,
   imageHeight: number,
+  mode: CanvasPlacementMode,
 ): CanvasRegionPx {
   const width = clamp(roundPx(region.width), 1, imageWidth);
   const height = clamp(roundPx(region.height), 1, imageHeight);
-  const x = clamp(roundPx(region.x), -imageWidth, imageWidth);
-  const y = clamp(roundPx(region.y), -imageHeight, imageHeight);
+  const x = mode === "CUSTOM_COMPOSITE"
+    ? clamp(roundPx(region.x), 0, imageWidth - width)
+    : clamp(roundPx(region.x), -imageWidth, imageWidth);
+  const y = mode === "CUSTOM_COMPOSITE"
+    ? clamp(roundPx(region.y), 0, imageHeight - height)
+    : clamp(roundPx(region.y), -imageHeight, imageHeight);
   return {
     x,
     y,
