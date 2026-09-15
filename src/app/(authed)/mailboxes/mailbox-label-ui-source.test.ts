@@ -70,4 +70,26 @@ describe("mailbox label UI source contract", () => {
     expect(source).toContain("aria-label={`Show ${count} older messages`}");
     expect(source).toContain("isGenericCustomerIdentity");
   });
+
+  it("preserves manual message expansion across detail refreshes", () => {
+    expect(source).toContain(
+      "const expansionInitializedConversationIdRef = useRef<string | null>(null)",
+    );
+    expect(source).toContain("getLatestVisibleThreadId(threads)");
+    expect(source).toContain("preserveExpandedThreadIds(currentIds, threads)");
+    expect(source).toContain("expansionInitializedConversationIdRef.current !== conversation.id");
+  });
+
+  it("preserves the conversation list while a reply detail is open", () => {
+    expect(source).toContain("const conversationListRequestVersionRef = useRef(0)");
+    expect(source).toContain("if (selectedConversationIdRef.current) return;");
+    expect(source).toContain("hidden={readingConversation}");
+    expect(source).toContain("style={hidden ? conversationListHidden : listPanel}");
+
+    const pollStart = source.indexOf("const pollReplyJob = useCallback(");
+    const pollEnd = source.indexOf("  useEffect(() =>", pollStart);
+    const pollSource = source.slice(pollStart, pollEnd);
+    expect(pollSource).not.toContain("void loadConversations()");
+    expect(pollSource).not.toContain("void openConversation(selectedConv)");
+  });
 });

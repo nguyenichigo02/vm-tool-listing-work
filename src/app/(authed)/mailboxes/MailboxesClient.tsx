@@ -52,6 +52,10 @@ import {
   GMAIL_CONFIRMATION_WARNING,
   type MailboxReplyDeliveryStatus,
 } from "@/lib/mailboxes/reply-status";
+import {
+  getLatestVisibleThreadId,
+  preserveExpandedThreadIds,
+} from "@/lib/mailboxes/thread-expansion";
 import { formatThreadParticipants } from "@/lib/mailboxes/thread-participants";
 
 interface StoreOption {
@@ -319,6 +323,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const replyDeliveryNotifiedRef = useRef(new Set<string>());
   const restoredPendingReplyRef = useRef(false);
   const selectedConversationIdRef = useRef<string | null>(null);
+  const conversationListRequestVersionRef = useRef(0);
   const conversationPageCacheRef = useRef(
     new Map<string, { conversations: Conversation[]; page: PageInfo }>(),
   );
@@ -442,6 +447,8 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     async (conv: Conversation) => {
       if (!selectedStoreId || !selectedMailbox) return;
       setDetailLoading(true);
+      setConvLoading(false);
+      conversationListRequestVersionRef.current += 1;
       selectedConversationIdRef.current = conv.id;
       setSelectedConv(conv);
       setThreads([]);
@@ -862,10 +869,14 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   );
 
   const loadConversations = useCallback(async () => {
+    // Keep the list snapshot stable while reading a conversation. A reply changes
+    // updatedAt and can reorder the current page before the user presses Back.
+    if (selectedConversationIdRef.current) return;
     if (!selectedMailbox || !selectedStoreId) return;
     if (!labelsReady) return;
     if (!searchActive && labels.length > 0 && !effectiveSelectedLabelId) return;
     const pageSize = 25;
+    const requestVersion = ++conversationListRequestVersionRef.current;
     const cacheKey = conversationPageCacheKey(currentPage, pageSize);
     const cached = conversationPageCacheRef.current.get(cacheKey);
     if (cached) {
@@ -888,6 +899,12 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
       const data = await apiFetch<{ conversations: Conversation[]; page: PageInfo }>(
         `/api/mailbox-proxy/conversations?${qs}`,
       );
+      if (
+        requestVersion !== conversationListRequestVersionRef.current ||
+        selectedConversationIdRef.current
+      ) {
+        return;
+      }
       conversationPageCacheRef.current.set(cacheKey, data);
       setConversations(data.conversations);
       setPageInfo(data.page);
@@ -913,9 +930,17 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         setReplyContent(EMPTY_REPLY_CONTENT);
       }
     } catch (e) {
+      if (
+        requestVersion !== conversationListRequestVersionRef.current ||
+        selectedConversationIdRef.current
+      ) {
+        return;
+      }
       toast.error(e instanceof Error ? e.message : "Khong the tai conversations");
     } finally {
-      setConvLoading(false);
+      if (requestVersion === conversationListRequestVersionRef.current) {
+        setConvLoading(false);
+      }
     }
   }, [
     selectedMailbox,
@@ -1323,7 +1348,6 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
           if (!replyDeliveryNotifiedRef.current.has(job.jobId)) {
             replyDeliveryNotifiedRef.current.add(job.jobId);
             toast.success("Email sent");
-            void loadConversations();
           }
           if (confirmationStatus === "PENDING") {
             setActiveReplyJobs((current) =>
@@ -1337,10 +1361,6 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
           if (confirmationStatus === "UNKNOWN") {
             toast.warning(confirmationWarning ?? GMAIL_CONFIRMATION_WARNING);
             return;
-          }
-          clearConversationPageCache();
-          if (selectedConv?.id === job.conversationId) {
-            void openConversation(selectedConv);
           }
           return;
         }
@@ -1382,11 +1402,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
       }
     },
     [
-      clearConversationPageCache,
       clearPendingReplySnapshot,
-      loadConversations,
-      openConversation,
-      selectedConv,
       updatePendingReplySnapshot,
       updateReplyCard,
     ],
@@ -1755,43 +1771,42 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
               onDeleteLabel={(label) => void deleteLabel(label)}
             />
 
-            {!selectedConv ? (
-              <ConversationList
-                conversations={conversations}
-                selectedId={null}
-                title={
-                  searchActive
-                    ? `Search results for "${debouncedQuery.trim()}"`
-                    : conversationListTitle
-                }
-                total={searchActive ? totalConversations : isInboxView ? null : totalConversations}
-                loading={convLoading}
-                currentPage={currentPage}
-                pageInfo={pageInfo}
-                labels={labels}
-                labelsSaving={conversationLabelsSaving}
-                pendingActionId={pendingConversationActionId}
-                onOpen={(conversation) => {
-                  void (async () => {
-                    await openConversation(
-                      conversation.unread ? { ...conversation, unread: false } : conversation,
-                    );
-                    if (conversation.unread) await markConversationRead(conversation);
-                  })();
-                }}
-                onSaveLabels={(conversation, labelIds) =>
-                  void saveConversationLabels(conversation, labelIds)
-                }
-                onMarkRead={(conversation) => void markConversationRead(conversation)}
-                onMarkUnread={(conversation) => void markConversationUnread(conversation)}
-                onArchive={(conversation) => void archiveConversation(conversation)}
-                onReportSpam={(conversation) => void reportConversationSpam(conversation)}
-                onDelete={(conversation) => void deleteConversation(conversation)}
-                onSkipSender={(conversation) => void skipConversationSender(conversation)}
-                onRefresh={() => void loadConversations()}
-                onPage={setCurrentPage}
-              />
-            ) : null}
+            <ConversationList
+              conversations={conversations}
+              selectedId={selectedConv?.id ?? null}
+              hidden={readingConversation}
+              title={
+                searchActive
+                  ? `Search results for "${debouncedQuery.trim()}"`
+                  : conversationListTitle
+              }
+              total={searchActive ? totalConversations : isInboxView ? null : totalConversations}
+              loading={convLoading}
+              currentPage={currentPage}
+              pageInfo={pageInfo}
+              labels={labels}
+              labelsSaving={conversationLabelsSaving}
+              pendingActionId={pendingConversationActionId}
+              onOpen={(conversation) => {
+                void (async () => {
+                  await openConversation(
+                    conversation.unread ? { ...conversation, unread: false } : conversation,
+                  );
+                  if (conversation.unread) await markConversationRead(conversation);
+                })();
+              }}
+              onSaveLabels={(conversation, labelIds) =>
+                void saveConversationLabels(conversation, labelIds)
+              }
+              onMarkRead={(conversation) => void markConversationRead(conversation)}
+              onMarkUnread={(conversation) => void markConversationUnread(conversation)}
+              onArchive={(conversation) => void archiveConversation(conversation)}
+              onReportSpam={(conversation) => void reportConversationSpam(conversation)}
+              onDelete={(conversation) => void deleteConversation(conversation)}
+              onSkipSender={(conversation) => void skipConversationSender(conversation)}
+              onRefresh={() => void loadConversations()}
+              onPage={setCurrentPage}
+            />
 
             {selectedConv ? (
               <ConversationDetail
@@ -1856,6 +1871,8 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
                 }}
                 onSaveLabels={() => void saveConversationLabels()}
                 onBack={() => {
+                  conversationListRequestVersionRef.current += 1;
+                  setConvLoading(false);
                   setSelectedConv(null);
                   selectedConversationIdRef.current = null;
                   setThreads([]);
@@ -2498,6 +2515,7 @@ function LabelListRow({
 function ConversationList({
   conversations,
   selectedId,
+  hidden,
   title,
   total,
   loading,
@@ -2519,6 +2537,7 @@ function ConversationList({
 }: {
   conversations: Conversation[];
   selectedId: string | null;
+  hidden: boolean;
   title: string;
   total: number | null;
   loading: boolean;
@@ -2595,7 +2614,7 @@ function ConversationList({
   };
 
   return (
-    <section style={listPanel}>
+    <section style={hidden ? conversationListHidden : listPanel}>
       <div style={listToolbar}>
         <div style={listTitleBlock}>
           <strong>{title}</strong>
@@ -3241,7 +3260,9 @@ function ConversationDetail({
   const [notesOpen, setNotesOpen] = useState(false);
   const [expandedThreadIds, setExpandedThreadIds] = useState<string[]>([]);
   const [middleThreadsExpanded, setMiddleThreadsExpanded] = useState(false);
+  const expansionInitializedConversationIdRef = useRef<string | null>(null);
   useEffect(() => {
+    expansionInitializedConversationIdRef.current = null;
     setLabelMenuOpen(false);
     setLabelQuery("");
     setComposerMode("reply");
@@ -3252,10 +3273,21 @@ function ConversationDetail({
     setMiddleThreadsExpanded(false);
   }, [conversation?.id]);
   useEffect(() => {
-    const latestThread = [...threads]
-      .reverse()
-      .find((thread) => !thread.hidden && thread.displayType !== "internal");
-    if (latestThread) setExpandedThreadIds([String(latestThread.id)]);
+    const latestThreadId = getLatestVisibleThreadId(threads);
+    if (expansionInitializedConversationIdRef.current !== conversation.id) {
+      if (!latestThreadId) return;
+      expansionInitializedConversationIdRef.current = conversation.id;
+      setExpandedThreadIds([latestThreadId]);
+      return;
+    }
+
+    setExpandedThreadIds((currentIds) => {
+      const nextIds = preserveExpandedThreadIds(currentIds, threads);
+      const unchanged =
+        currentIds.length === nextIds.length &&
+        currentIds.every((id, index) => id === nextIds[index]);
+      return unchanged ? currentIds : nextIds;
+    });
   }, [conversation?.id, threads]);
 
   if (loading) {
@@ -4841,6 +4873,11 @@ const listPanel: React.CSSProperties = {
   ...panel,
   display: "flex",
   flexDirection: "column",
+};
+
+const conversationListHidden: React.CSSProperties = {
+  ...listPanel,
+  display: "none",
 };
 
 const railHeader: React.CSSProperties = {
