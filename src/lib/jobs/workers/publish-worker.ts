@@ -12,7 +12,11 @@ import {
   ShopifyExternalPendingError,
 } from "@/lib/publish/errors";
 import { MerchantAccountLockUnavailableError } from "@/lib/publish/merchant-account-lock";
-import { PUBLISH_QUEUE_NAME, type PublishJobPayload } from "@/lib/publish/queue";
+import {
+  enqueuePublishExternalReconcileJob,
+  PUBLISH_QUEUE_NAME,
+  type PublishJobPayload,
+} from "@/lib/publish/queue";
 import { type PublishStrategy, resolvePublishStrategy } from "@/lib/publish/strategy";
 import {
   type PublishInput,
@@ -421,15 +425,6 @@ async function delayPublishAttemptJob(input: {
   throw new DelayedError();
 }
 
-async function delayShopifyExternalReconcile(input: {
-  job: Job<PublishJobPayload>;
-  token: string;
-  retryAt: Date;
-}): Promise<never> {
-  await input.job.moveToDelayed(input.retryAt.getTime(), input.token);
-  throw new DelayedError();
-}
-
 export function startPublishWorker(): Worker<PublishJobPayload> {
   const worker = new Worker<PublishJobPayload>(
     PUBLISH_QUEUE_NAME,
@@ -457,12 +452,20 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
           publishAttemptId: job.data.publishAttemptId,
         });
       } catch (error) {
-        if (token && error instanceof ShopifyExternalPendingError) {
-          await delayShopifyExternalReconcile({
-            job,
-            token,
-            retryAt: error.retryAt,
-          });
+        if (error instanceof ShopifyExternalPendingError) {
+          try {
+            await enqueuePublishExternalReconcileJob(job.data, error.retryAt);
+          } catch (enqueueError) {
+            // The durable WAITING_EXTERNAL row remains available to the outbox
+            // dispatcher, which will rescue this check if the queue write failed.
+            console.error("[PublishWorker] Failed to enqueue Shopify external reconcile", {
+              listingId: job.data.listingId,
+              publishAttemptId: job.data.publishAttemptId,
+              retryAt: error.retryAt.toISOString(),
+              error: enqueueError,
+            });
+          }
+          return;
         }
 
         if (

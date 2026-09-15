@@ -23,6 +23,8 @@ describe("publish outbox contract", () => {
 
   it("uses attempt scoped BullMQ job id and terminal finalizer", () => {
     assert.match(source, /enqueuePublishJob/);
+    assert.match(source, /enqueuePublishExternalReconcileJob/);
+    assert.match(source, /getPublishExternalReconcileJobId/);
     assert.match(source, /publishAttemptId:\s*row\.publish_attempt_id/);
     assert.match(source, /markPublishOutboxDead/);
     assert.match(source, /finalizeFailedPublishAttemptInTransaction/);
@@ -60,6 +62,9 @@ describe("publish outbox contract", () => {
     assert.match(source, /nextRetryAt:\s*\{ lte: new Date\(\) \}/);
     assert.match(source, /existingJob\.getState\(\)/);
     assert.match(source, /\["completed", "failed", "unknown"\]\.includes\(state\)/);
+    assert.match(source, /getPublishJobId\(jobInput\)/);
+    assert.match(source, /getPublishExternalReconcileJobId\(jobInput, dueJob\.nextRetryAt\)/);
+    assert.match(source, /nextRetryAt: true/);
     assert.match(source, /activePublishAttemptId !== publishAttemptId/);
   });
 });

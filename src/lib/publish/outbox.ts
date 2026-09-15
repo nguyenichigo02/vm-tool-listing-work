@@ -3,7 +3,13 @@ import { hostname } from "node:os";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { finalizeFailedPublishAttemptInTransaction } from "@/lib/jobs/workers/publish-worker";
-import { enqueuePublishJob, getPublishQueue } from "@/lib/publish/queue";
+import {
+  enqueuePublishExternalReconcileJob,
+  enqueuePublishJob,
+  getPublishExternalReconcileJobId,
+  getPublishJobId,
+  getPublishQueue,
+} from "@/lib/publish/queue";
 
 const PUBLISH_OUTBOX_BATCH_SIZE = Number(process.env.PUBLISH_OUTBOX_BATCH_SIZE ?? 25);
 const PUBLISH_OUTBOX_INTERVAL_MS = Number(process.env.PUBLISH_OUTBOX_INTERVAL_MS ?? 5_000);
@@ -192,6 +198,7 @@ export async function rescueWaitingExternalPublishJobs(limit = 25): Promise<numb
     take: limit,
     select: {
       publishAttemptId: true,
+      nextRetryAt: true,
       listing: {
         select: {
           id: true,
@@ -216,20 +223,32 @@ export async function rescueWaitingExternalPublishJobs(limit = 25): Promise<numb
       continue;
     }
 
-    const bullJobId = `publish-${dueJob.listing.id}-${publishAttemptId}`;
-    const existingJob = await queue.getJob(bullJobId);
-    if (existingJob) {
-      const state = await existingJob.getState();
-      if (!["completed", "failed", "unknown"].includes(state)) continue;
-      await existingJob.remove();
-    }
+    if (!dueJob.nextRetryAt) continue;
 
-    await enqueuePublishJob({
+    const jobInput = {
       listingId: dueJob.listing.id,
       draftId,
       tenantId: dueJob.listing.tenantId,
       publishAttemptId,
-    });
+    };
+    const jobIds = [
+      getPublishJobId(jobInput),
+      getPublishExternalReconcileJobId(jobInput, dueJob.nextRetryAt),
+    ];
+    let hasLiveJob = false;
+    for (const jobId of jobIds) {
+      const existingJob = await queue.getJob(jobId);
+      if (!existingJob) continue;
+      const state = await existingJob.getState();
+      if (!["completed", "failed", "unknown"].includes(state)) {
+        hasLiveJob = true;
+        break;
+      }
+      await existingJob.remove();
+    }
+    if (hasLiveJob) continue;
+
+    await enqueuePublishExternalReconcileJob(jobInput, dueJob.nextRetryAt);
     rescued += 1;
   }
   return rescued;
