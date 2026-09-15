@@ -92,7 +92,7 @@ jobs:
           sshpass -e scp -P "$VPS_PORT" "$artifact_path" "$VPS_USER@$VPS_HOST:$remote_archive"
 
           if sshpass -e ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
-            "cd '$VPS_APP_DIR' && original_remote=\$(git remote get-url origin) && git remote set-url origin '$GIT_REMOTE_URL' && git pull --ff-only && git remote set-url origin \"\$original_remote\" && APP_DIR='$VPS_APP_DIR' SKIP_GIT_PULL=1 SKIP_NEXT_BUILD=1 SKIP_CODEX_WEB=1 RELEASE_ARCHIVE='$remote_archive' bash ops/deploy-vps.sh"; then
+            "cd '$VPS_APP_DIR' && git pull --ff-only '$GIT_REMOTE_URL' main && APP_DIR='$VPS_APP_DIR' SKIP_GIT_PULL=1 SKIP_NEXT_BUILD=1 SKIP_CODEX_WEB=1 RELEASE_ARCHIVE='$remote_archive' bash ops/deploy-vps.sh"; then
             deploy_status=0
           else
             deploy_status=$?
