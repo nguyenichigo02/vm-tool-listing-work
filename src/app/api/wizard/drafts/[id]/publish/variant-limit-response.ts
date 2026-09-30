@@ -1,3 +1,5 @@
+import { formatQuotaTime, type VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
+
 export function variantLimitExceededBody(input: {
   selectedCount: number;
   limit: number;
@@ -30,5 +32,22 @@ export function draftChangedDuringPublishBody() {
   return {
     code: "DRAFT_CHANGED_DURING_PUBLISH" as const,
     error: "Draft vừa được thay đổi. Vui lòng kiểm tra lại màu/size rồi publish lại.",
+  };
+}
+
+export function variantQuotaRejectedBody(view: VariantQuotaView) {
+  if (view.decision === "TOO_LARGE") {
+    return {
+      code: "SHOPIFY_VARIANT_QUOTA_TOO_LARGE" as const,
+      error: `Draft cần ${view.needed} variant, vượt quota ${view.budget} variant/ngày của Shopify. Hãy bớt màu/size hoặc tách draft.`,
+      variantQuota: view,
+    };
+  }
+
+  const slot = view.scheduledFor ? formatQuotaTime(view.scheduledFor) : "khi quota reset";
+  return {
+    code: "SHOPIFY_VARIANT_QUOTA_EXCEEDED" as const,
+    error: `Store đã gần hết quota tạo variant của Shopify (còn ~${view.remaining}/${view.budget}, draft cần ${view.needed}). Có thể hẹn publish lúc ${slot}.`,
+    variantQuota: view,
   };
 }
