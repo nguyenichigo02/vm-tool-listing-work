@@ -2071,6 +2071,7 @@ async function runPrintifyShopifyChannelPublish(input: {
         log: (message, data) => console.log(message, { listingId, ...data }),
       });
     } catch (err) {
+      rethrowIfPublishRetryControl(err);
       const isSyncTimeout = err instanceof ShopifySyncTimeoutError;
       const completedChecks = reconcileState.completedChecks + 1;
       const totalWaitMs = Date.now() - Date.parse(reconcileState.waitingSince);

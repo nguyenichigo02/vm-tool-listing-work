@@ -14,6 +14,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { getWizardAccessState } from "@/lib/wizard/publish-lock";
+import { hasActivePublishRetry, isRunnablePublishJob } from "@/lib/wizard/publish-retry-state";
 
 interface Draft {
   id: string;
@@ -46,10 +47,11 @@ const STATUS_LABELS: Record<string, { label: string; color: string; bg: string }
   DRAFT: { label: "Bản nháp", color: "#6b7280", bg: "rgba(107,114,128,0.12)" },
   GENERATING: { label: "Đang tạo mockup", color: "#f59e0b", bg: "rgba(245,158,11,0.12)" },
   READY: { label: "Sẵn sàng", color: "#22c55e", bg: "rgba(34,197,94,0.12)" },
-  PUBLISHED: { label: "Đã publish", color: "#3b82f6", bg: "rgba(59,130,246,0.12)" },
-  PUBLISHING: { label: "Đang publish", color: "#f59e0b", bg: "rgba(245,158,11,0.14)" },
-  SYNCING_SHOPIFY: { label: "Đang sync Shopify", color: "#f59e0b", bg: "rgba(245,158,11,0.14)" },
-  PUBLISH_FAILED: { label: "Publish lỗi", color: "#dc2626", bg: "rgba(220,38,38,0.12)" },
+  PUBLISHED: { label: "Hoàn tất", color: "#16a34a", bg: "rgba(34,197,94,0.12)" },
+  PUBLISHING: { label: "Đang publish Printify", color: "#f59e0b", bg: "rgba(245,158,11,0.14)" },
+  SYNCING_SHOPIFY: { label: "Đang đồng bộ", color: "#3b82f6", bg: "rgba(59,130,246,0.12)" },
+  QUEUED_SHOPIFY: { label: "Đã xếp lịch", color: "#3b82f6", bg: "rgba(59,130,246,0.12)" },
+  PUBLISH_FAILED: { label: "Cần xử lý", color: "#dc2626", bg: "rgba(220,38,38,0.12)" },
 };
 
 interface Props {
@@ -104,13 +106,25 @@ function getDraftPublishDisplayStatus(draft: Draft): {
   }
 
   const jobs = listings.flatMap(getCurrentPublishJobs);
-  const hasRunningJob = jobs.some((job) => job.status === "PENDING" || job.status === "RUNNING");
-  const hasFailed = listings.some((listing) => listing.status === "FAILED" || listing.status === "PARTIAL_FAILURE") ||
-    jobs.some((job) => job.status === "FAILED");
-  const printifyDone = jobs.some((job) => job.stage === "PRINTIFY" && job.status === "SUCCEEDED");
-  const shopifyRunning = jobs.some(
-    (job) => job.stage === "SHOPIFY" && (job.status === "PENDING" || job.status === "RUNNING"),
+  const hasRunningJob = jobs.some(isRunnablePublishJob);
+  const hasFailed = listings.some((listing) => {
+    const currentJobs = getCurrentPublishJobs(listing);
+    if (listing.status === "ACTIVE" || hasActivePublishRetry(listing, currentJobs)) return false;
+    return ["FAILED", "PARTIAL_FAILURE"].includes(listing.status) ||
+      currentJobs.some((job) => job.status === "FAILED");
+  });
+  const printifyDone = listings.every(
+    (listing) =>
+      listing.status === "ACTIVE" ||
+      getCurrentPublishJobs(listing).some(
+        (job) => job.stage === "PRINTIFY" && job.status === "SUCCEEDED",
+      ),
   );
+  const shopifyJobs = jobs.filter((job) => job.stage === "SHOPIFY");
+  const shopifyRunning = shopifyJobs.some((job) =>
+    ["PENDING", "RUNNING", "WAITING_EXTERNAL", "RETRY_SCHEDULED"].includes(job.status),
+  );
+  const shopifyActivelyRunning = shopifyJobs.some((job) => job.status === "RUNNING");
 
   if (hasFailed) {
     return {
@@ -124,8 +138,8 @@ function getDraftPublishDisplayStatus(draft: Draft): {
 
   if (printifyDone && shopifyRunning) {
     return {
-      key: "SYNCING_SHOPIFY",
-      subLabel: "Printify đã xong",
+      key: shopifyActivelyRunning ? "SYNCING_SHOPIFY" : "QUEUED_SHOPIFY",
+      subLabel: `Printify ✓ · Shopify ${listings.filter((listing) => listing.status === "ACTIVE").length}/${listings.length}`,
       complete: false,
       running: true,
       failed: false,
@@ -264,11 +278,11 @@ export default function WizardListClient({ initialDrafts }: Props) {
                   cursor: "pointer",
                   transition: "transform 0.15s, box-shadow 0.15s",
                   borderLeft: isPublished
-                    ? `3px solid #3b82f6`
+                    ? `3px solid ${statusInfo.color}`
                     : isFailed
                       ? "3px solid #dc2626"
                       : isRunning
-                        ? "3px solid #f59e0b"
+                        ? `3px solid ${statusInfo.color}`
                         : "3px solid transparent",
                 }}
                 onClick={() => router.push(`/wizard/${d.id}/step-${access.onlyStep5 ? 5 : d.currentStep}`)}
@@ -286,21 +300,21 @@ export default function WizardListClient({ initialDrafts }: Props) {
                     style={{
                       width: 40, height: 40, borderRadius: "var(--radius-sm)",
                       backgroundColor: isPublished
-                        ? "rgba(59,130,246,0.1)"
+                        ? statusInfo.bg
                         : isFailed
                           ? "rgba(220,38,38,0.1)"
                           : isRunning
-                            ? "rgba(245,158,11,0.12)"
+                            ? statusInfo.bg
                             : "var(--bg-tertiary)",
                       display: "flex", alignItems: "center", justifyContent: "center",
                     }}
                   >
                     {isPublished ? (
-                      <CheckCircle2 size={18} style={{ color: "#3b82f6" }} />
+                      <CheckCircle2 size={18} style={{ color: statusInfo.color }} />
                     ) : isFailed ? (
                       <AlertCircle size={18} style={{ color: "#dc2626" }} />
                     ) : isRunning ? (
-                      <Clock3 size={18} style={{ color: "#f59e0b" }} />
+                      <Clock3 size={18} style={{ color: statusInfo.color }} />
                     ) : (
                       <Wand2 size={18} style={{ opacity: 0.4 }} />
                     )}
@@ -309,21 +323,44 @@ export default function WizardListClient({ initialDrafts }: Props) {
                     <p style={{ fontWeight: 600, fontSize: "0.9rem", margin: 0 }}>
                       Draft #{d.id.slice(-6)}
                     </p>
-                    <div className="flex items-center gap-3" style={{ fontSize: "0.75rem", marginTop: 4 }}>
-                      <span style={{ opacity: 0.5 }}>
+                    <div
+                      className="flex items-center gap-2"
+                      style={{
+                        fontSize: "0.75rem",
+                        marginTop: 4,
+                        flexWrap: "wrap",
+                        rowGap: 4,
+                      }}
+                    >
+                      <span style={{ opacity: 0.5, whiteSpace: "nowrap" }}>
                         {displayStatus.subLabel}
                       </span>
-                      <span style={{
-                        color: statusInfo.color,
-                        backgroundColor: statusInfo.bg,
-                        fontWeight: 600,
-                        padding: "1px 8px",
-                        borderRadius: 99,
-                        fontSize: "0.7rem",
-                      }}>
+                      <span
+                        title={displayStatus.key === "QUEUED_SHOPIFY"
+                          ? "Printify đã publish. Hệ thống sẽ tự động đồng bộ Shopify."
+                          : undefined}
+                        style={{
+                          color: statusInfo.color,
+                          backgroundColor: statusInfo.bg,
+                          fontWeight: 600,
+                          padding: "2px 8px",
+                          borderRadius: 99,
+                          fontSize: "0.7rem",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
                         {statusInfo.label}
                       </span>
-                      <span style={{ opacity: 0.4 }}>{new Date(d.updatedAt).toLocaleDateString("vi-VN")}</span>
+                      <span
+                        style={{
+                          opacity: 0.4,
+                          whiteSpace: "nowrap",
+                          paddingLeft: 8,
+                          borderLeft: "1px solid var(--border-default)",
+                        }}
+                      >
+                        {new Date(d.updatedAt).toLocaleDateString("vi-VN")}
+                      </span>
                     </div>
                   </div>
                 </div>

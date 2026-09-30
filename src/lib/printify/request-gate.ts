@@ -5,7 +5,19 @@ const DEFAULT_PRINTIFY_RATE_LIMIT_DELAY_MS = Number(
   process.env.PRINTIFY_RATE_LIMIT_DELAY_MS ?? 60_000,
 );
 
-type RedisLike = Pick<Redis, "pttl" | "set" | "disconnect">;
+type RedisLike = Pick<Redis, "pttl" | "eval" | "disconnect">;
+
+// Preserve the longest remaining cooldown across concurrent responses.
+const EXTEND_COOLDOWN_LUA = `
+local delay = tonumber(ARGV[1])
+for _, key in ipairs(KEYS) do
+  local ttl = redis.call("PTTL", key)
+  if ttl ~= -1 and ttl < delay then
+    redis.call("SET", key, ARGV[2], "PX", delay)
+  end
+end
+return 1
+`;
 
 export interface PrintifyCooldownRedis {
   pttl(key: string): Promise<number>;
@@ -82,24 +94,25 @@ export class PrintifyRequestGate {
     method: string;
     retryAfterMs?: number | null;
   }): Promise<void> {
-    const delayMs =
-      input.retryAfterMs ?? retryDelayWithJitter(DEFAULT_PRINTIFY_RATE_LIMIT_DELAY_MS);
+    const requestedDelay = input.retryAfterMs ??
+      retryDelayWithJitter(DEFAULT_PRINTIFY_RATE_LIMIT_DELAY_MS);
+    const delayMs = Number.isFinite(requestedDelay)
+      ? Math.max(1, Math.ceil(requestedDelay))
+      : 60_000;
     const category = endpointCategory(input.endpoint);
-    await this.redis.set(
+    const keys = [
       printifyCooldownKey(this.merchantAccountId, "general"),
-      String(Date.now() + delayMs),
-      "PX",
-      delayMs,
-    );
-
+    ];
     if (category === "catalog" || category === "product-publish") {
-      await this.redis.set(
-        printifyCooldownKey(this.merchantAccountId, category),
-        String(Date.now() + delayMs),
-        "PX",
-        delayMs,
-      );
+      keys.push(printifyCooldownKey(this.merchantAccountId, category));
     }
+    await this.redis.eval(
+      EXTEND_COOLDOWN_LUA,
+      keys.length,
+      ...keys,
+      String(delayMs),
+      String(Date.now() + delayMs),
+    );
   }
 
   close(): void {

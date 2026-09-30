@@ -19,3 +19,12 @@ test("wizard list filters publish jobs to active or latest attempt", () => {
   assert.match(source, /latestAttemptId/);
   assert.match(source, /publishAttemptId === latestAttemptId/);
 });
+
+test("wizard list keeps Shopify progress compact and distinguishes queued sync", () => {
+  assert.match(source, /SYNCING_SHOPIFY: \{ label: "Đang đồng bộ"/);
+  assert.match(source, /QUEUED_SHOPIFY: \{ label: "Đã xếp lịch"/);
+  assert.match(source, /subLabel: `Printify ✓ · Shopify \$\{/);
+  assert.doesNotMatch(source, /Đã publish lên Printify ✓ · Shopify hoàn tất/);
+  assert.match(source, /flexWrap: "wrap"/);
+  assert.match(source, /borderLeft: "1px solid var\(--border-default\)"/);
+});

@@ -52,7 +52,7 @@ describe("Printify request gate", () => {
         pttl: async () => {
           throw new Error("Stream isn't writeable and enableOfflineQueue options is false");
         },
-        set: async () => "OK",
+        eval: async () => 1,
         disconnect: () => undefined,
       },
     });
@@ -72,7 +72,7 @@ describe("Printify request gate", () => {
       merchantAccountId: "acct-1",
       redis: {
         pttl: async () => 10_000,
-        set: async () => "OK",
+        eval: async () => 1,
         disconnect: () => undefined,
       },
     });

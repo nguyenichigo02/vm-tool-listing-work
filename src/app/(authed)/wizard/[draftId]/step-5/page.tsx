@@ -28,6 +28,7 @@ import {
 } from "@/lib/pricing/template-pricing";
 import { getPublishPhaseLabel } from "@/lib/publish/phases";
 import { publishJobErrorMessage } from "@/lib/wizard/publish-job-error";
+import { hasActivePublishRetry, isRunnablePublishJob } from "@/lib/wizard/publish-retry-state";
 import {
   formatContentChecklistLabel,
   formatListingSummaryLabel,
@@ -123,6 +124,21 @@ interface PublishDesignState {
   alreadyPublished?: boolean;
   retrying?: boolean;
   waitingExternal?: boolean;
+}
+
+function hasPublishedPrintify(state: PublishDesignState): boolean {
+  return state.status === "SUCCESS" || compactPublishLogs(state).some(
+    (log) => log.stage === "PRINTIFY" && log.status === "success",
+  );
+}
+
+function publishDisplayLabel(state: PublishDesignState): string {
+  if (state.status === "SUCCESS") return "Hoàn tất";
+  if (state.status === "ERROR") return "Cần xử lý";
+  if (state.status === "PUBLISHING") {
+    return hasPublishedPrintify(state) ? "Chờ đồng bộ Shopify" : "Đang publish Printify";
+  }
+  return "Chưa publish";
 }
 
 interface PublishResponseEntry {
@@ -290,7 +306,9 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
   if (status === "RETRY_SCHEDULED") {
     return {
       stage,
-      message: `Đang thử lại.${nextRetrySuffix}`,
+      message: stage === "SHOPIFY" && job.phase === "WAITING_EXTERNAL"
+        ? `Chờ đồng bộ Shopify.${nextRetrySuffix}`
+        : `Đang thử lại.${nextRetrySuffix}`,
       status: "pending",
     };
   }
@@ -323,7 +341,7 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
     if (status === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL") {
       return {
         stage: "WAITING_EXTERNAL",
-        message: `${getPublishPhaseLabel("WAITING_EXTERNAL")}.${nextRetrySuffix} Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất.`,
+        message: `Chờ đồng bộ Shopify.${nextRetrySuffix} Bạn có thể rời trang, hệ thống sẽ tiếp tục đồng bộ tự động.`,
         status: "pending",
       };
     }
@@ -404,19 +422,14 @@ function selectPublishJobsForDisplay(listing: PersistedPublishListing): Persiste
 function publishStateFromPersistedListing(listing: PersistedPublishListing): PublishDesignState {
   const jobs = selectPublishJobsForDisplay(listing);
   const isTerminalListing = isTerminalPublishListingStatus(listing.status);
-  const hasRunningJob = jobs.some((job) =>
-    ["PENDING", "RUNNING", "WAITING_EXTERNAL", "RETRY_SCHEDULED"].includes(job.status),
-  );
+  const hasRunningJob = jobs.some(isRunnablePublishJob);
   const isWaitingExternal = jobs.some(
     (job) =>
       job.stage.toUpperCase() === "SHOPIFY" &&
       (job.status.toUpperCase() === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL"),
   );
   const hasFailedJob = jobs.some((job) => job.status === "FAILED");
-  const hasActiveRetry =
-    Boolean(listing.activePublishAttemptId) &&
-    ["FAILED", "PARTIAL_FAILURE"].includes(listing.status) &&
-    (hasRunningJob || hasFailedJob);
+  const hasActiveRetry = hasActivePublishRetry(listing, jobs);
   const logs = jobs.map(jobToPublishLog).filter((log): log is PublishLog => Boolean(log));
 
   if (listing.status === "ACTIVE") {
@@ -875,9 +888,15 @@ export default function Step5ReviewPage() {
   const allListingsPublished = overallPublishStatus === "SUCCESS";
   const hasPublishingListings = publishing || overallPublishStatus === "PUBLISHING";
   const hasRetryingListings = designPublishEntries.some((entry) => entry.publish.retrying);
-  const hasWaitingExternalListings = designPublishEntries.some(
-    (entry) => entry.publish.waitingExternal,
-  );
+  const allPrintifyPublished = designPublishEntries.length > 0 &&
+    designPublishEntries.every((entry) => hasPublishedPrintify(entry.publish));
+  const hasPublishErrors = designPublishEntries.some((entry) => entry.publish.status === "ERROR");
+  const waitingForShopify = allPrintifyPublished && hasPublishingListings && !hasPublishErrors;
+  const completedListingsCount = designPublishEntries.filter((entry) => entry.publish.status === "SUCCESS").length;
+  const overallDisplayLabel = hasPublishErrors ? "Cần xử lý"
+    : allListingsPublished ? "Hoàn tất"
+      : waitingForShopify ? "Chờ đồng bộ Shopify"
+        : hasPublishingListings ? "Đang publish Printify" : "Chưa publish";
   const canPublish = Boolean(
     localChecklist?.readyToPublish &&
       selectedDraftDesigns.length > 0 &&
@@ -885,8 +904,8 @@ export default function Step5ReviewPage() {
       !allListingsPublished,
   );
   const publishButtonLabel = hasPublishingListings
-    ? hasWaitingExternalListings
-      ? "Đang đồng bộ Shopify..."
+    ? waitingForShopify
+      ? "Chờ đồng bộ Shopify"
       : hasRetryingListings
         ? "Đang publish lại..."
         : "Đang publish..."
@@ -1026,7 +1045,7 @@ export default function Step5ReviewPage() {
               ...appendPublishLog(next, {
                 stage: "WAITING_EXTERNAL",
                 message:
-                  "Đã gửi lên Printify. Đang đồng bộ sản phẩm sang Shopify trong nền. Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất.",
+                  "Đã publish lên Printify. Chờ đồng bộ Shopify. Bạn có thể rời trang, hệ thống sẽ tiếp tục đồng bộ tự động.",
                 status: "pending",
               }),
               status: "PUBLISHING",
@@ -2040,16 +2059,16 @@ export default function Step5ReviewPage() {
                     lineHeight: 1.35,
                   }}
                 >
-                  {hasWaitingExternalListings
-                    ? "Printify đã nhận sản phẩm. Shopify đang đồng bộ trong nền; bạn có thể rời trang."
+                  {waitingForShopify
+                    ? `Đã publish toàn bộ lên Printify ✓ · Shopify hoàn tất ${completedListingsCount}/${designPublishEntries.length}. Bạn có thể rời trang. Hệ thống sẽ tiếp tục đồng bộ tự động.`
                     : "Theo dõi từng listing theo design"}
                 </p>
               </div>
               <span
-                className={`badge ${overallPublishStatus === "SUCCESS" ? "badge-success" : overallPublishStatus === "ERROR" ? "badge-danger" : overallPublishStatus === "PUBLISHING" ? "badge-warning" : "badge-info"}`}
+                className={`badge ${hasPublishErrors ? "badge-danger" : allListingsPublished ? "badge-success" : waitingForShopify ? "badge-info" : hasPublishingListings ? "badge-warning" : "badge-info"}`}
                 style={{ flexShrink: 0, fontSize: "0.65rem" }}
               >
-                {overallPublishStatus}
+                {overallDisplayLabel}
               </span>
             </div>
 
@@ -2062,7 +2081,7 @@ export default function Step5ReviewPage() {
                     : entry.publish.status === "ERROR"
                       ? "badge-danger"
                       : entry.publish.status === "PUBLISHING"
-                        ? "badge-warning"
+                        ? hasPublishedPrintify(entry.publish) ? "badge-info" : "badge-warning"
                         : "badge-info";
 
                 return (
@@ -2095,7 +2114,7 @@ export default function Step5ReviewPage() {
                         className={`badge ${statusClass}`}
                         style={{ flexShrink: 0, fontSize: "0.65rem" }}
                       >
-                        {entry.publish.status}
+                        {publishDisplayLabel(entry.publish)}
                       </span>
                     </div>
 
