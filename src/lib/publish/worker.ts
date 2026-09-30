@@ -1680,6 +1680,10 @@ async function runPrintifyShopifyChannelPublish(input: {
     merchantAccountId,
     close: closePrintifyClient,
   } = printifyClientContext;
+  type PrintifyStep = (assertLock: () => void) => Promise<void>;
+  const runPrintifyStep: (fn: PrintifyStep) => Promise<void> = resumeExistingPrintify
+    ? (fn) => fn(() => {})
+    : (fn) => withPrintifyMerchantLock(merchantAccountId, fn);
   try {
     const draftDesign = listing.wizardDraftDesignId
       ? (draft.draftDesigns?.find((entry: any) => entry.id === listing.wizardDraftDesignId) ?? null)
@@ -1692,7 +1696,7 @@ async function runPrintifyShopifyChannelPublish(input: {
     } | null = null;
 
     try {
-      await withPrintifyMerchantLock(merchantAccountId, async (assertLock) => {
+      await runPrintifyStep(async (assertLock) => {
         const publishInput = resumeExistingPrintify
           ? null
           : await retryWithBackoff(
