@@ -108,14 +108,15 @@ type StoreColorForGrouping = {
 
 const MAX_RETRIES = 5;
 const BACKOFF_BASE_MS = 2000;
-const SHOPIFY_EXTERNAL_INITIAL_DELAY_MS = readPositiveDuration(
-  "SHOPIFY_EXTERNAL_INITIAL_DELAY_MS",
-  3 * 60_000,
-);
-const SHOPIFY_EXTERNAL_SECOND_DELAY_MS = readPositiveDuration(
-  "SHOPIFY_EXTERNAL_SECOND_DELAY_MS",
-  5 * 60_000,
-);
+const SHOPIFY_EXTERNAL_EARLY_DELAYS_MS = [
+  60_000,
+  45_000,
+  45_000,
+  60_000,
+  90_000,
+  120_000,
+  300_000,
+];
 const SHOPIFY_EXTERNAL_RETRY_DELAY_MS = readPositiveDuration(
   "SHOPIFY_EXTERNAL_RETRY_DELAY_MS",
   10 * 60_000,
@@ -137,9 +138,8 @@ function readPositiveDuration(name: string, fallback: number): number {
 }
 
 export function getPrintifyShopifyReconcileDelayMs(completedChecks: number): number {
-  if (completedChecks <= 0) return SHOPIFY_EXTERNAL_INITIAL_DELAY_MS;
-  if (completedChecks === 1) return SHOPIFY_EXTERNAL_SECOND_DELAY_MS;
-  return SHOPIFY_EXTERNAL_RETRY_DELAY_MS;
+  const index = Math.max(0, completedChecks);
+  return SHOPIFY_EXTERNAL_EARLY_DELAYS_MS[index] ?? SHOPIFY_EXTERNAL_RETRY_DELAY_MS;
 }
 
 type ShopifyExternalReconcileState = {
