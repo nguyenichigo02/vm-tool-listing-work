@@ -10,6 +10,11 @@ import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { hasActiveMockupJob, regenerateMockupsForDraft } from "@/lib/mockup/regenerate";
 import { groupSizes } from "@/lib/printify/variant-catalog";
+import { countVariantsToPublish, type VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
+import {
+  evaluateStoreVariantQuota,
+  loadStoreVariantQuotaSnapshot,
+} from "@/lib/publish/shopify-variant-quota-source";
 import { loadDraftVariantPreflight } from "@/lib/publish/variant-preflight";
 import {
   loadTemplateDefaultCollections,
@@ -60,6 +65,19 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       : null
     : undefined;
 
+  let variantQuota: VariantQuotaView | undefined;
+  if (expandSet.has("quota") && draft.storeId && variantPreflight) {
+    const now = new Date();
+    const snapshot = await loadStoreVariantQuotaSnapshot(draft.storeId, now);
+    variantQuota = await evaluateStoreVariantQuota({
+      db: prisma,
+      storeId: draft.storeId,
+      needed: countVariantsToPublish(variantPreflight.unitResults, draft.listings),
+      now,
+      snapshot,
+    });
+  }
+
   const defaultTagsByTemplateId = await loadTemplateDefaultTags([
     ...(draft.template ? [draft.template.id] : []),
     ...(draft.store?.templates?.map((template) => template.id) ?? []),
@@ -90,6 +108,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     checklist,
   };
   if (sizesData !== undefined) response.sizes = sizesData;
+  if (variantQuota) response.variantQuota = variantQuota;
 
   return NextResponse.json(response);
 }

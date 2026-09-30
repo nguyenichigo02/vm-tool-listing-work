@@ -1,6 +1,7 @@
 "use client";
 
 import { create } from "zustand";
+import type { VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
 import { getDraftDesignIds } from "./design-selection";
 import type { WizardPublishListingLike } from "./publish-lock";
 
@@ -142,6 +143,7 @@ interface DraftData {
   mockupsStale?: boolean;
   mockupsStaleReason?: string | null;
   priceBySizeOverride?: Record<string, number> | null;
+  variantQuota?: VariantQuotaView;
 }
 
 export function getDraftDesignIdsFromDraft(

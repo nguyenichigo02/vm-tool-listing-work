@@ -40,7 +40,7 @@ export default function WizardLayout({
     if (!draftId) return;
     // When on step-5, bundle size data into the draft response.
     const isStep5 = pathname.includes("step-5");
-    loadDraft(draftId, isStep5 ? "sizes" : undefined);
+    loadDraft(draftId, isStep5 ? "sizes,quota" : undefined);
   }, [draftId, loadDraft, pathname]);
 
   // Determine current step from URL
