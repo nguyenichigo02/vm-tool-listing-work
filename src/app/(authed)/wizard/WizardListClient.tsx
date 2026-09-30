@@ -13,6 +13,10 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import {
+  formatQuotaTime,
+  VARIANT_QUOTA_SCHEDULED_REASON,
+} from "@/lib/publish/shopify-variant-quota";
 import { getWizardAccessState } from "@/lib/wizard/publish-lock";
 import { hasActivePublishRetry, isRunnablePublishJob } from "@/lib/wizard/publish-retry-state";
 
@@ -38,6 +42,8 @@ interface Draft {
       stage: string;
       status: string;
       publishAttemptId?: string | null;
+      reasonCode?: string | null;
+      nextRetryAt?: string | null;
     }>;
   }>;
 }
@@ -51,6 +57,7 @@ const STATUS_LABELS: Record<string, { label: string; color: string; bg: string }
   PUBLISHING: { label: "Đang publish Printify", color: "#f59e0b", bg: "rgba(245,158,11,0.14)" },
   SYNCING_SHOPIFY: { label: "Đang đồng bộ", color: "#3b82f6", bg: "rgba(59,130,246,0.12)" },
   QUEUED_SHOPIFY: { label: "Đã xếp lịch", color: "#3b82f6", bg: "rgba(59,130,246,0.12)" },
+  SCHEDULED_PUBLISH: { label: "Hẹn publish", color: "#2563eb", bg: "rgba(37,99,235,0.12)" },
   PUBLISH_FAILED: { label: "Cần xử lý", color: "#dc2626", bg: "rgba(220,38,38,0.12)" },
 };
 
@@ -125,6 +132,14 @@ function getDraftPublishDisplayStatus(draft: Draft): {
     ["PENDING", "RUNNING", "WAITING_EXTERNAL", "RETRY_SCHEDULED"].includes(job.status),
   );
   const shopifyActivelyRunning = shopifyJobs.some((job) => job.status === "RUNNING");
+  const scheduledJob = listings
+    .flatMap((listing) => getCurrentPublishJobs(listing))
+    .find(
+      (job) =>
+        job.status === "PENDING" &&
+        job.reasonCode === VARIANT_QUOTA_SCHEDULED_REASON &&
+        Boolean(job.nextRetryAt),
+    );
 
   if (hasFailed) {
     return {
@@ -133,6 +148,16 @@ function getDraftPublishDisplayStatus(draft: Draft): {
       complete: false,
       running: false,
       failed: true,
+    };
+  }
+
+  if (scheduledJob?.nextRetryAt) {
+    return {
+      key: "SCHEDULED_PUBLISH",
+      subLabel: `Lúc ${formatQuotaTime(String(scheduledJob.nextRetryAt))}`,
+      complete: false,
+      running: true,
+      failed: false,
     };
   }
 
