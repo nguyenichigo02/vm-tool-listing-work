@@ -12,4 +12,9 @@ describe("Shopify OAuth callback webhook registration", () => {
     assert.ok(saveAt > 0 && registerAt > saveAt);
     assert.match(source, /\[ShopifyCallback\] Webhook registration failed/);
   });
+
+  it("reads the webhook base URL at runtime instead of the build-time inlined value", () => {
+    assert.doesNotMatch(source, /process\.env\.NEXT_PUBLIC_APP_URL/);
+    assert.match(source, /resolveWebhookBaseUrl\(baseUrl\)/);
+  });
 });

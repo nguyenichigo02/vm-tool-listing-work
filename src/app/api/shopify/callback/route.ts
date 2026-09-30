@@ -18,7 +18,7 @@ import {
   verifyHmac,
 } from "@/lib/shopify/oauth";
 import { normalizeShopifyStoreName } from "@/lib/shopify/store-name";
-import { registerProductCreateWebhook } from "@/lib/webhooks/registration";
+import { registerProductCreateWebhook, resolveWebhookBaseUrl } from "@/lib/webhooks/registration";
 
 function getBaseUrl(request: Request): string {
   const headers = new Headers(request.headers);
@@ -120,8 +120,10 @@ export async function GET(request: Request) {
     });
 
     try {
-      const webhookBaseUrl = process.env.NEXT_PUBLIC_APP_URL || baseUrl;
-      const webhookResult = await registerProductCreateWebhook(shopifyClient, webhookBaseUrl);
+      const webhookBaseUrl = resolveWebhookBaseUrl(baseUrl);
+      const webhookResult = webhookBaseUrl
+        ? await registerProductCreateWebhook(shopifyClient, webhookBaseUrl)
+        : { registered: [], errors: ["No https app URL configured (NEXT_PUBLIC_APP_URL)"] };
       if (webhookResult.errors.length > 0) {
         console.warn("[ShopifyCallback] Webhook registration failed", {
           storeId,

@@ -6,6 +6,23 @@
 import type { ShopifyClient } from "@/lib/shopify/client";
 
 const WEBHOOK_TOPICS = ["ORDERS_CREATE", "ORDERS_UPDATED"] as const;
+// Next.js inlines `process.env.NEXT_PUBLIC_*` at build time, including constant-folded
+// dynamic keys, and CI builds with a local URL. Passing the name through a function
+// argument keeps this a real runtime read of the value set on the running server.
+function readRuntimeEnv(name: string): string | undefined {
+  return process.env[name];
+}
+
+/**
+ * Public https origin Shopify should call back, or null when none is configured.
+ */
+export function resolveWebhookBaseUrl(fallbackOrigin?: string): string | null {
+  for (const candidate of [readRuntimeEnv(["NEXT_PUBLIC", "APP_URL"].join("_")), fallbackOrigin]) {
+    const origin = candidate?.trim().replace(/\/+$/, "");
+    if (origin?.startsWith("https://")) return origin;
+  }
+  return null;
+}
 
 /**
  * Register order webhooks for a store

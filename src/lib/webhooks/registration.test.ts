@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { registerOrderWebhooks, registerProductCreateWebhook } from "./registration";
+import {
+  registerOrderWebhooks,
+  registerProductCreateWebhook,
+  resolveWebhookBaseUrl,
+} from "./registration";
 
 function fakeShopifyClient(userErrors: Array<{ field: string[]; message: string }> = []) {
   const calls: Array<{ variables: Record<string, unknown> }> = [];
@@ -54,5 +58,47 @@ describe("Shopify webhook registration", () => {
       uri: "https://app.example.com/api/webhooks/shopify/orders",
       format: "JSON",
     });
+  });
+});
+
+describe("resolveWebhookBaseUrl", () => {
+  const original = process.env.NEXT_PUBLIC_APP_URL;
+  const restore = () => {
+    if (original === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+    else process.env.NEXT_PUBLIC_APP_URL = original;
+  };
+
+  it("uses the runtime NEXT_PUBLIC_APP_URL and trims trailing slashes", () => {
+    process.env.NEXT_PUBLIC_APP_URL = "https://app.vmgfashion.online/";
+    try {
+      assert.equal(
+        resolveWebhookBaseUrl("https://fallback.example.com"),
+        "https://app.vmgfashion.online",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("ignores non-https app URLs and falls back to the request origin", () => {
+    process.env.NEXT_PUBLIC_APP_URL = "http://127.0.0.1:3000";
+    try {
+      assert.equal(
+        resolveWebhookBaseUrl("https://app.vmgfashion.online"),
+        "https://app.vmgfashion.online",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("returns null when no https origin is available", () => {
+    process.env.NEXT_PUBLIC_APP_URL = "http://127.0.0.1:3000";
+    try {
+      assert.equal(resolveWebhookBaseUrl("http://localhost:3000"), null);
+      assert.equal(resolveWebhookBaseUrl(), null);
+    } finally {
+      restore();
+    }
   });
 });

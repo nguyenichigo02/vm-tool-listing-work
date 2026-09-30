@@ -14,6 +14,10 @@ describe("step-5 variant quota UI", () => {
     assert.match(notice, /Hẹn publish|Mở lại lúc/);
   });
 
+  it("hides the notice when the draft has no variants left to publish", () => {
+    assert.match(notice, /if \(!quota \|\| quota\.needed === 0\) return null;/);
+  });
+
   it("sends acceptSchedule only when the quota decision is SCHEDULE", () => {
     assert.match(page, /acceptSchedule: variantQuota\?\.decision === "SCHEDULE"/);
   });

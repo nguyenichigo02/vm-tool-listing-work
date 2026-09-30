@@ -1,12 +1,12 @@
 import { decrypt } from "@/lib/crypto/envelope";
 import { prisma } from "@/lib/db";
 import { ShopifyClient } from "@/lib/shopify/client";
-import { registerProductCreateWebhook } from "@/lib/webhooks/registration";
+import { registerProductCreateWebhook, resolveWebhookBaseUrl } from "@/lib/webhooks/registration";
 
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL;
-  if (!baseUrl) throw new Error("NEXT_PUBLIC_APP_URL is required");
+  const baseUrl = resolveWebhookBaseUrl();
+  if (!baseUrl) throw new Error("NEXT_PUBLIC_APP_URL must be an https URL");
 
   const stores = await prisma.store.findMany({
     where: {

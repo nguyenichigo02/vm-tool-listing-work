@@ -4,7 +4,7 @@ import { AlertTriangle, Clock } from "lucide-react";
 import { formatQuotaTime, type VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
 
 export function VariantQuotaNotice({ quota }: { quota: VariantQuotaView | null | undefined }) {
-  if (!quota) return null;
+  if (!quota || quota.needed === 0) return null;
   if (quota.checkFailed) {
     return (
       <p style={{ fontSize: "0.75rem", opacity: 0.7, marginTop: 10 }}>
