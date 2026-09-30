@@ -33,8 +33,11 @@ describe("buildQuotaWindows", () => {
 describe("planVariantPublishSlot", () => {
   it("publishes now when the current window has room", () => {
     const plan = planVariantPublishSlot({
-      now: at(2), needed: 300, creations: [{ at: at(0), variants: 500 }],
-      inFlightVariants: 0, scheduled: [],
+      now: at(2),
+      needed: 300,
+      creations: [{ at: at(0), variants: 500 }],
+      inFlightVariants: 0,
+      scheduled: [],
     });
     assert.equal(plan.decision, "NOW");
     assert.equal(plan.used, 500);
@@ -44,16 +47,22 @@ describe("planVariantPublishSlot", () => {
 
   it("counts in-flight variants against the current window", () => {
     const plan = planVariantPublishSlot({
-      now: at(2), needed: 300, creations: [{ at: at(0), variants: 500 }],
-      inFlightVariants: 200, scheduled: [],
+      now: at(2),
+      needed: 300,
+      creations: [{ at: at(0), variants: 500 }],
+      inFlightVariants: 200,
+      scheduled: [],
     });
     assert.equal(plan.decision, "SCHEDULE");
   });
 
   it("schedules the whole draft right after the window resets (+buffer)", () => {
     const plan = planVariantPublishSlot({
-      now: at(5), needed: 552, creations: [{ at: at(0), variants: 2619 }],
-      inFlightVariants: 0, scheduled: [],
+      now: at(5),
+      needed: 552,
+      creations: [{ at: at(0), variants: 2619 }],
+      inFlightVariants: 0,
+      scheduled: [],
     });
     assert.equal(plan.decision, "SCHEDULE");
     assert.equal(plan.remaining, 0);
@@ -66,8 +75,11 @@ describe("planVariantPublishSlot", () => {
   it("pushes a draft to the following window when earlier reservations fill the next one", () => {
     const firstSlot = new Date(at(24).getTime() + SHOPIFY_VARIANT_QUOTA_RESET_BUFFER_MS);
     const plan = planVariantPublishSlot({
-      now: at(5), needed: 552, creations: [{ at: at(0), variants: 2619 }],
-      inFlightVariants: 0, scheduled: [{ at: firstSlot, variants: 552 }],
+      now: at(5),
+      needed: 552,
+      creations: [{ at: at(0), variants: 2619 }],
+      inFlightVariants: 0,
+      scheduled: [{ at: firstSlot, variants: 552 }],
     });
     assert.equal(plan.decision, "SCHEDULE");
     assert.equal(
@@ -78,7 +90,11 @@ describe("planVariantPublishSlot", () => {
 
   it("rejects drafts larger than the daily budget", () => {
     const plan = planVariantPublishSlot({
-      now: at(5), needed: 901, creations: [], inFlightVariants: 0, scheduled: [],
+      now: at(5),
+      needed: 901,
+      creations: [],
+      inFlightVariants: 0,
+      scheduled: [],
     });
     assert.equal(plan.decision, "TOO_LARGE");
     assert.equal(plan.scheduledFor, null);
@@ -86,8 +102,11 @@ describe("planVariantPublishSlot", () => {
 
   it("publishes now when there is no active window", () => {
     const plan = planVariantPublishSlot({
-      now: at(30), needed: 552, creations: [{ at: at(0), variants: 2619 }],
-      inFlightVariants: 0, scheduled: [],
+      now: at(30),
+      needed: 552,
+      creations: [{ at: at(0), variants: 2619 }],
+      inFlightVariants: 0,
+      scheduled: [],
     });
     assert.equal(plan.decision, "NOW");
     assert.equal(plan.used, 0);

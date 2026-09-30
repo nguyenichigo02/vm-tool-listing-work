@@ -4,7 +4,6 @@ import { prisma } from "@/lib/db";
 import { PrintifyRateLimitError } from "@/lib/printify/client";
 import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import { PrintifyVariantLimitError } from "@/lib/printify/variant-limit";
-import { VARIANT_QUOTA_SCHEDULED_REASON } from "@/lib/publish/shopify-variant-quota";
 import {
   AmbiguousExternalWriteError,
   isNonRetryablePrintifyPublishError,
@@ -18,6 +17,7 @@ import {
   PUBLISH_QUEUE_NAME,
   type PublishJobPayload,
 } from "@/lib/publish/queue";
+import { VARIANT_QUOTA_SCHEDULED_REASON } from "@/lib/publish/shopify-variant-quota";
 import { type PublishStrategy, resolvePublishStrategy } from "@/lib/publish/strategy";
 import {
   type PublishInput,

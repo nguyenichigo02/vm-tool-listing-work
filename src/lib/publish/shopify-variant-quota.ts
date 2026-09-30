@@ -86,9 +86,7 @@ export function planVariantPublishSlot(input: VariantQuotaPlanInput): VariantQuo
   const baseEvents: VariantEvent[] = [
     ...input.creations,
     ...input.scheduled,
-    ...(input.inFlightVariants > 0
-      ? [{ at: input.now, variants: input.inFlightVariants }]
-      : []),
+    ...(input.inFlightVariants > 0 ? [{ at: input.now, variants: input.inFlightVariants }] : []),
   ];
   const baseWindows = buildQuotaWindows(baseEvents);
   const currentWindow = windowAt(baseWindows, nowMs);

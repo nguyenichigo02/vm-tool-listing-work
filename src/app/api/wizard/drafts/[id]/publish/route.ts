@@ -13,15 +13,15 @@ import {
   VARIANT_QUOTA_SCHEDULED_REASON,
   type VariantQuotaView,
 } from "@/lib/publish/shopify-variant-quota";
+import {
+  evaluateStoreVariantQuota,
+  loadStoreVariantQuotaSnapshot,
+} from "@/lib/publish/shopify-variant-quota-source";
 import type {
   DraftVariantPreflightResult,
   PublishUnitVariantPreflight,
 } from "@/lib/publish/variant-preflight";
 import { loadDraftVariantPreflight } from "@/lib/publish/variant-preflight";
-import {
-  evaluateStoreVariantQuota,
-  loadStoreVariantQuotaSnapshot,
-} from "@/lib/publish/shopify-variant-quota-source";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 import { getWizardAccessState } from "@/lib/wizard/publish-lock";
 import { getIndependentDraftDesigns, hasAiTitle } from "@/lib/wizard/publish-units";
@@ -462,10 +462,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (variantPreflight.selectedCount === 0) {
     return NextResponse.json(noVariantsSelectedBody(), { status: 422 });
   }
-  const variantsToPublish = countVariantsToPublish(
-    variantPreflight.unitResults,
-    draft.listings,
-  );
+  const variantsToPublish = countVariantsToPublish(variantPreflight.unitResults, draft.listings);
   const quotaNow = new Date();
   const quotaSnapshot = await loadStoreVariantQuotaSnapshot(storeId, quotaNow);
   const preflightForUnit = (unitType: PublishUnitVariantPreflight["unitType"], unitId: string) =>

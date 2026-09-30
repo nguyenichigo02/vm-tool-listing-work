@@ -3,11 +3,7 @@
 import { AlertTriangle, Clock } from "lucide-react";
 import { formatQuotaTime, type VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
 
-export function VariantQuotaNotice({
-  quota,
-}: {
-  quota: VariantQuotaView | null | undefined;
-}) {
+export function VariantQuotaNotice({ quota }: { quota: VariantQuotaView | null | undefined }) {
   if (!quota) return null;
   if (quota.checkFailed) {
     return (
@@ -21,7 +17,8 @@ export function VariantQuotaNotice({
   if (quota.decision === "NOW") {
     return (
       <p style={{ fontSize: "0.75rem", opacity: 0.75, marginTop: 10 }}>
-        Quota Shopify hôm nay: còn ~{quota.remaining}/{quota.budget} variant, draft cần {quota.needed}.
+        Quota Shopify hôm nay: còn ~{quota.remaining}/{quota.budget} variant, draft cần{" "}
+        {quota.needed}.
       </p>
     );
   }

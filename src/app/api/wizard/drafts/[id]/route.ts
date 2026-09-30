@@ -20,8 +20,8 @@ import {
   loadTemplateDefaultCollections,
   loadTemplateDefaultTags,
 } from "@/lib/stores/store-service";
-import { deleteDraft, getDraft, updateDraft } from "@/lib/wizard/state";
 import { WizardDraftLockedError } from "@/lib/wizard/publish-lock";
+import { deleteDraft, getDraft, updateDraft } from "@/lib/wizard/state";
 import { buildChecklist } from "./checklist";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {

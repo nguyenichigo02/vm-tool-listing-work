@@ -53,10 +53,7 @@ test("step 5 keeps polling failed listings while an active retry still exists", 
   assert.match(source, /function isTerminalPublishListingStatus/);
   assert.match(source, /listing\.status === "ACTIVE"/);
   assert.match(source, /getLatestSucceededAttemptJobs\(allJobs\) \?\? \[\]/);
-  assert.match(
-    source,
-    /const hasActiveRetry = hasActivePublishRetry\(listing, jobs\)/,
-  );
+  assert.match(source, /const hasActiveRetry = hasActivePublishRetry\(listing, jobs\)/);
   assert.match(source, /if \(hasActiveRetry\)/);
   assert.match(source, /retrying:\s*true/);
   assert.match(source, /Hệ thống đang tự thử lại/);
@@ -69,10 +66,7 @@ test("step 5 keeps polling failed listings while an active retry still exists", 
 });
 
 test("step 5 treats an intermediate publish completion error as retrying", () => {
-  assert.match(
-    source,
-    /const hasActiveRetry = hasActivePublishRetry\(listing, jobs\)/,
-  );
+  assert.match(source, /const hasActiveRetry = hasActivePublishRetry\(listing, jobs\)/);
   assert.match(source, /eventType === "publish\.complete"/);
   assert.match(source, /stage: "RETRY"/);
   assert.match(source, /Đang xác nhận kết quả publish\. Hệ thống đang thử lại\.\.\./);

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { VARIANT_QUOTA_SCHEDULED_REASON } from "./shopify-variant-quota";
 import {
   evaluateStoreVariantQuota,
   fetchShopifyVariantCreations,
   fetchShopifyVariantTotal,
   loadStoreVariantReservations,
 } from "./shopify-variant-quota-source";
-import { VARIANT_QUOTA_SCHEDULED_REASON } from "./shopify-variant-quota";
 
 describe("fetchShopifyVariantTotal", () => {
   it("requests an uncapped exact count", async () => {
