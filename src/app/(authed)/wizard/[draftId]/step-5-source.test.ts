@@ -25,7 +25,7 @@ test("step 5 renders one publish progress entry per pair listing", () => {
   assert.match(source, /listing\.designPairId \?\? listing\.draftDesignId \?\? listing\.designId/);
   assert.doesNotMatch(
     source,
-    /selectedDraftDesigns\.map\(\(entry\) => \{\s*const pair = designPairs\.find/s,
+    /selectedDraftDesigns\.map\(\(entry\) => \{[\s\S]*?const pair = designPairs\.find/,
   );
 });
 
@@ -85,7 +85,7 @@ test("step 5 polls persisted publish state while workers run in another process"
   assert.match(source, /pollPersistedPublishState/);
   assert.match(source, /fetch\(`\/api\/wizard\/drafts\/\$\{draftId\}`/);
   assert.match(source, /cache:\s*"no-store"/);
-  assert.match(source, /setTimeout\(pollPersistedPublishState,\s*3000\)/);
+  assert.match(source, /setTimeout\(pollPersistedPublishState,\s*onlyScheduled \? 60_000 : 3000\)/);
   assert.doesNotMatch(source, /toast\.error\("Mất kết nối server"\)/);
 });
 
