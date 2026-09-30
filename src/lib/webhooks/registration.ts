@@ -3,7 +3,7 @@
  * Uses webhookSubscriptionCreate GraphQL mutation
  */
 
-import { ShopifyClient } from "@/lib/shopify/client";
+import type { ShopifyClient } from "@/lib/shopify/client";
 
 const WEBHOOK_TOPICS = ["ORDERS_CREATE", "ORDERS_UPDATED"] as const;
 
@@ -15,11 +15,31 @@ export async function registerOrderWebhooks(
   shopifyClient: ShopifyClient,
   callbackBaseUrl: string,
 ): Promise<{ registered: string[]; errors: string[] }> {
+  return registerWebhookTopics(
+    shopifyClient,
+    `${callbackBaseUrl}/api/webhooks/shopify/orders`,
+    WEBHOOK_TOPICS,
+  );
+}
+
+export async function registerProductCreateWebhook(
+  shopifyClient: ShopifyClient,
+  callbackBaseUrl: string,
+): Promise<{ registered: string[]; errors: string[] }> {
+  return registerWebhookTopics(shopifyClient, `${callbackBaseUrl}/api/webhooks/shopify/products`, [
+    "PRODUCTS_CREATE",
+  ]);
+}
+
+export async function registerWebhookTopics(
+  shopifyClient: ShopifyClient,
+  callbackUrl: string,
+  topics: readonly string[],
+): Promise<{ registered: string[]; errors: string[] }> {
   const registered: string[] = [];
   const errors: string[] = [];
-  const callbackUrl = `${callbackBaseUrl}/api/webhooks/shopify/orders`;
 
-  for (const topic of WEBHOOK_TOPICS) {
+  for (const topic of topics) {
     try {
       const result = await shopifyClient.graphql<{
         webhookSubscriptionCreate: {
@@ -42,7 +62,7 @@ export async function registerOrderWebhooks(
         {
           topic,
           webhookSubscription: {
-            callbackUrl,
+            uri: callbackUrl,
             format: "JSON",
           },
         },
@@ -62,11 +82,11 @@ export async function registerOrderWebhooks(
         }
       } else if (webhookSubscription) {
         registered.push(topic);
+      } else {
+        errors.push(`${topic}: Shopify returned no webhook subscription`);
       }
     } catch (error) {
-      errors.push(
-        `${topic}: ${error instanceof Error ? error.message : "Unknown error"}`,
-      );
+      errors.push(`${topic}: ${error instanceof Error ? error.message : "Unknown error"}`);
     }
   }
 

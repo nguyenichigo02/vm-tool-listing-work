@@ -3,21 +3,22 @@
  * Per-store OAuth callback — decodes storeId from state, uses per-store credentials
  */
 
-import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import { getRequestInfo, logAudit } from "@/lib/audit";
+import { requireFeature } from "@/lib/auth/guards";
+import { decrypt, encrypt } from "@/lib/crypto/envelope";
+import { prisma } from "@/lib/db";
+import { ShopifyClient } from "@/lib/shopify/client";
 import {
   exchangeCodeForToken,
   normalizeGrantedScopes,
-  verifyHmac,
-  sanitizeShopDomain,
   parseOAuthState,
+  sanitizeShopDomain,
+  verifyHmac,
 } from "@/lib/shopify/oauth";
-import { ShopifyClient } from "@/lib/shopify/client";
 import { normalizeShopifyStoreName } from "@/lib/shopify/store-name";
-import { requireFeature } from "@/lib/auth/guards";
-import { logAudit, getRequestInfo } from "@/lib/audit";
-import { prisma } from "@/lib/db";
-import { decrypt, encrypt } from "@/lib/crypto/envelope";
+import { registerProductCreateWebhook } from "@/lib/webhooks/registration";
 
 function getBaseUrl(request: Request): string {
   const headers = new Headers(request.headers);
@@ -83,7 +84,12 @@ export async function GET(request: Request) {
 
   try {
     // Exchange code for access token using per-store credentials
-    const { accessToken, scope } = await exchangeCodeForToken(code, cleanShop, clientId, clientSecret);
+    const { accessToken, scope } = await exchangeCodeForToken(
+      code,
+      cleanShop,
+      clientId,
+      clientSecret,
+    );
 
     // Get shop info
     const shopifyClient = new ShopifyClient(cleanShop, accessToken);
@@ -112,6 +118,22 @@ export async function GET(request: Request) {
         rotatedAt: new Date(),
       },
     });
+
+    try {
+      const webhookBaseUrl = process.env.NEXT_PUBLIC_APP_URL || baseUrl;
+      const webhookResult = await registerProductCreateWebhook(shopifyClient, webhookBaseUrl);
+      if (webhookResult.errors.length > 0) {
+        console.warn("[ShopifyCallback] Webhook registration failed", {
+          storeId,
+          errors: webhookResult.errors,
+        });
+      }
+    } catch (error) {
+      console.warn("[ShopifyCallback] Webhook registration failed", {
+        storeId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
 
     // Audit log
     if (session) {
