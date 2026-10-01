@@ -1832,6 +1832,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
                 uploadingAttachment={uploadingAttachment}
                 selectedLabelIds={conversationLabelIds}
                 labelsSaving={conversationLabelsSaving}
+                pendingActionId={pendingConversationActionId}
                 onReplyContent={setReplyContent}
                 onSend={() => void sendReply()}
                 onSaveInternalNote={(text) => void saveInternalNote(text)}
@@ -1861,6 +1862,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
                 onMarkUnread={() => {
                   if (selectedConv) void markConversationUnread(selectedConv);
                 }}
+                onArchive={(conversation) => void archiveConversation(conversation)}
                 onReportSpam={() => {
                   if (selectedConv) void reportConversationSpam(selectedConv);
                 }}
@@ -2656,13 +2658,6 @@ function ConversationList({
           </button>
           <button
             type="button"
-            style={bulkActionButton}
-            onClick={() => selectedConversations.forEach(onArchive)}
-          >
-            Archive
-          </button>
-          <button
-            type="button"
             style={{ ...bulkActionButton, color: "#b42318" }}
             onClick={() => selectedConversations.forEach(onReportSpam)}
           >
@@ -3215,6 +3210,7 @@ function ConversationDetail({
   uploadingAttachment,
   selectedLabelIds,
   labelsSaving,
+  pendingActionId,
   onReplyContent,
   onSend,
   onOpenSent,
@@ -3222,6 +3218,7 @@ function ConversationDetail({
   onUploadAttachment,
   onRemoveAttachment,
   onMarkUnread,
+  onArchive,
   onReportSpam,
   onToggleLabel,
   onSaveLabels,
@@ -3240,6 +3237,7 @@ function ConversationDetail({
   uploadingAttachment: boolean;
   selectedLabelIds: string[];
   labelsSaving: boolean;
+  pendingActionId: string | null;
   onReplyContent: (value: ReplyComposerValue) => void;
   onSend: () => void;
   onOpenSent: () => void;
@@ -3247,6 +3245,7 @@ function ConversationDetail({
   onUploadAttachment: (file: File) => void;
   onRemoveAttachment: (attachmentId: string) => void;
   onMarkUnread: () => void;
+  onArchive: (conversation: Conversation) => void;
   onReportSpam: () => void;
   onToggleLabel: (labelId: string) => void;
   onSaveLabels: () => void;
@@ -3353,6 +3352,7 @@ function ConversationDetail({
       label.state === "ACTIVE" &&
       label.name.toLocaleLowerCase("en-US").includes(labelQuery.trim().toLocaleLowerCase("en-US")),
   );
+  const actionPending = pendingActionId?.endsWith(`:${conversation.id}`) ?? false;
   return (
     <section style={detailPanel}>
       <header style={detailHeader}>
@@ -3419,6 +3419,7 @@ function ConversationDetail({
                   <button
                     type="button"
                     style={actionMenuButton}
+                    disabled={actionPending}
                     onClick={() => {
                       onMarkUnread();
                       setLabelMenuOpen(false);
@@ -3428,7 +3429,19 @@ function ConversationDetail({
                   </button>
                   <button
                     type="button"
+                    style={actionMenuButton}
+                    disabled={actionPending}
+                    onClick={() => {
+                      onArchive(conversation);
+                      setLabelMenuOpen(false);
+                    }}
+                  >
+                    {pendingActionId === `archive:${conversation.id}` ? "Archiving..." : "Archive"}
+                  </button>
+                  <button
+                    type="button"
                     style={{ ...actionMenuButton, color: "#b42318" }}
+                    disabled={actionPending}
                     onClick={() => {
                       onReportSpam();
                       setLabelMenuOpen(false);
