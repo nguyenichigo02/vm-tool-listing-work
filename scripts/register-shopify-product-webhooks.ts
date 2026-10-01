@@ -1,3 +1,5 @@
+import "dotenv/config";
+
 import { decrypt } from "@/lib/crypto/envelope";
 import { prisma } from "@/lib/db";
 import { ShopifyClient } from "@/lib/shopify/client";
