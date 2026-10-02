@@ -17,6 +17,7 @@ import {
   PUBLISH_QUEUE_NAME,
   type PublishJobPayload,
 } from "@/lib/publish/queue";
+import { VARIANT_QUOTA_SCHEDULED_REASON } from "@/lib/publish/shopify-variant-quota";
 import { type PublishStrategy, resolvePublishStrategy } from "@/lib/publish/strategy";
 import {
   type PublishInput,
@@ -243,6 +244,13 @@ async function preparePublishAttemptForRun(input: {
     await tx.publishAttempt.updateMany({
       where: { id: input.publishAttemptId, status: "PENDING" },
       data: { status: "RUNNING", startedAt: new Date() },
+    });
+    await tx.publishJob.updateMany({
+      where: {
+        publishAttemptId: input.publishAttemptId,
+        reasonCode: VARIANT_QUOTA_SCHEDULED_REASON,
+      },
+      data: { reasonCode: null, nextRetryAt: null },
     });
     return true;
   });

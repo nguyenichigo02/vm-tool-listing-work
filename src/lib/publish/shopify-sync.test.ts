@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { PrintifyRateLimitError } from "@/lib/printify/client";
+import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import type { EnabledPrintifyVariantMatrixRow } from "@/lib/printify/product-matrix";
 import type { ShopifyGraphqlCost } from "@/lib/shopify/client";
 import { ShopifyApiError } from "@/lib/shopify/client";
@@ -38,6 +40,41 @@ const printifyRows: EnabledPrintifyVariantMatrixRow[] = [
     priceCents: 3299,
   },
 ];
+
+describe("Printify cooldown during Shopify reconciliation", () => {
+  const endpoint = "/shops/1/products/p1.json";
+  const errors = [
+    new PrintifyCooldownActiveError({
+      retryAt: new Date(Date.now() + 60_000),
+      merchantAccountId: "account-1",
+      endpoint,
+      method: "GET",
+    }),
+    new PrintifyRateLimitError("rate limited", {
+      status: 429, endpoint, method: "GET", responseBody: "",
+      retryAfterMs: 120_000, requestId: null,
+    }),
+  ];
+  for (const error of errors) {
+    it("preserves " + error.name + " for the worker retry scheduler", async () => {
+      await assert.rejects(waitForPrintifyShopifySync({
+        listingId: "listing-1",
+        printifyRows,
+        printifyShopId: 1,
+        printifyProductId: "p1",
+        printifyClient: { getProduct: async () => { throw error; } },
+        shopifyClient: {
+          graphql: async () => { throw new Error("unexpected Shopify call"); },
+          graphqlWithMetadata: async () => { throw new Error("unexpected Shopify call"); },
+        },
+        syncWindowStartedAt: new Date().toISOString(),
+        timeoutMs: 0,
+        intervalMs: 0,
+        singleAttempt: true,
+      }), (caught) => caught === error);
+    });
+  }
+});
 
 describe("targeted Shopify sync policy", () => {
   it("selects the first stable non-empty SKU", () => {

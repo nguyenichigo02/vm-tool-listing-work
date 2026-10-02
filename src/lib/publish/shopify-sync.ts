@@ -1,4 +1,5 @@
-import type { PrintifyProductResponse } from "@/lib/printify/client";
+import { type PrintifyProductResponse, PrintifyRateLimitError } from "@/lib/printify/client";
+import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import type { EnabledPrintifyVariantMatrixRow } from "@/lib/printify/product-matrix";
 import type {
   ShopifyClient,
@@ -638,6 +639,9 @@ export async function waitForPrintifyShopifySync(input: {
         throttleBackoffMs: Math.max(0, targetedBackoffUntilMs - now()),
       });
     } catch (err) {
+      if (err instanceof PrintifyCooldownActiveError || err instanceof PrintifyRateLimitError) {
+        throw err;
+      }
       if (err instanceof ShopifyApiError && err.code === "THROTTLED") {
         applyThrottleBackoff(err);
       }

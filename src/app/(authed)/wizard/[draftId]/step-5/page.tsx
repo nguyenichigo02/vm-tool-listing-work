@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   ClipboardCheck,
   ExternalLink,
   ImageOff,
@@ -27,7 +28,13 @@ import {
   resolvePriceForSize,
 } from "@/lib/pricing/template-pricing";
 import { getPublishPhaseLabel } from "@/lib/publish/phases";
+import {
+  formatQuotaTime,
+  VARIANT_QUOTA_SCHEDULED_REASON,
+  type VariantQuotaView,
+} from "@/lib/publish/shopify-variant-quota";
 import { publishJobErrorMessage } from "@/lib/wizard/publish-job-error";
+import { hasActivePublishRetry, isRunnablePublishJob } from "@/lib/wizard/publish-retry-state";
 import {
   formatContentChecklistLabel,
   formatListingSummaryLabel,
@@ -35,6 +42,7 @@ import {
   getPairedDraftDesignIds,
 } from "@/lib/wizard/publish-units";
 import { useWizardStore } from "@/lib/wizard/use-wizard-store";
+import { VariantQuotaNotice } from "./variant-quota-notice";
 
 interface AiContent {
   title: string;
@@ -123,6 +131,22 @@ interface PublishDesignState {
   alreadyPublished?: boolean;
   retrying?: boolean;
   waitingExternal?: boolean;
+  scheduledFor?: string | null;
+}
+
+function hasPublishedPrintify(state: PublishDesignState): boolean {
+  return state.status === "SUCCESS" || compactPublishLogs(state).some(
+    (log) => log.stage === "PRINTIFY" && log.status === "success",
+  );
+}
+
+function publishDisplayLabel(state: PublishDesignState): string {
+  if (state.status === "SUCCESS") return "Hoàn tất";
+  if (state.status === "ERROR") return "Cần xử lý";
+  if (state.status === "PUBLISHING") {
+    return hasPublishedPrintify(state) ? "Chờ đồng bộ Shopify" : "Đang publish Printify";
+  }
+  return "Chưa publish";
 }
 
 interface PublishResponseEntry {
@@ -287,10 +311,24 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
       })}.`
     : "";
 
+  if (
+    status === "PENDING" &&
+    job.reasonCode === VARIANT_QUOTA_SCHEDULED_REASON &&
+    job.nextRetryAt
+  ) {
+    return {
+      stage: "SCHEDULED",
+      message: `Đã hẹn publish lúc ${formatQuotaTime(job.nextRetryAt)} (chờ quota Shopify).`,
+      status: "pending",
+    };
+  }
+
   if (status === "RETRY_SCHEDULED") {
     return {
       stage,
-      message: `Đang thử lại.${nextRetrySuffix}`,
+      message: stage === "SHOPIFY" && job.phase === "WAITING_EXTERNAL"
+        ? `Chờ đồng bộ Shopify.${nextRetrySuffix}`
+        : `Đang thử lại.${nextRetrySuffix}`,
       status: "pending",
     };
   }
@@ -323,7 +361,7 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
     if (status === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL") {
       return {
         stage: "WAITING_EXTERNAL",
-        message: `${getPublishPhaseLabel("WAITING_EXTERNAL")}.${nextRetrySuffix} Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất.`,
+        message: `Chờ đồng bộ Shopify.${nextRetrySuffix} Bạn có thể rời trang, hệ thống sẽ tiếp tục đồng bộ tự động.`,
         status: "pending",
       };
     }
@@ -404,19 +442,20 @@ function selectPublishJobsForDisplay(listing: PersistedPublishListing): Persiste
 function publishStateFromPersistedListing(listing: PersistedPublishListing): PublishDesignState {
   const jobs = selectPublishJobsForDisplay(listing);
   const isTerminalListing = isTerminalPublishListingStatus(listing.status);
-  const hasRunningJob = jobs.some((job) =>
-    ["PENDING", "RUNNING", "WAITING_EXTERNAL", "RETRY_SCHEDULED"].includes(job.status),
-  );
+  const hasRunningJob = jobs.some(isRunnablePublishJob);
   const isWaitingExternal = jobs.some(
     (job) =>
       job.stage.toUpperCase() === "SHOPIFY" &&
       (job.status.toUpperCase() === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL"),
   );
   const hasFailedJob = jobs.some((job) => job.status === "FAILED");
-  const hasActiveRetry =
-    Boolean(listing.activePublishAttemptId) &&
-    ["FAILED", "PARTIAL_FAILURE"].includes(listing.status) &&
-    (hasRunningJob || hasFailedJob);
+  const scheduledJob = jobs.find(
+    (job) =>
+      job.status === "PENDING" &&
+      job.reasonCode === VARIANT_QUOTA_SCHEDULED_REASON &&
+      Boolean(job.nextRetryAt),
+  );
+  const hasActiveRetry = hasActivePublishRetry(listing, jobs);
   const logs = jobs.map(jobToPublishLog).filter((log): log is PublishLog => Boolean(log));
 
   if (listing.status === "ACTIVE") {
@@ -440,6 +479,7 @@ function publishStateFromPersistedListing(listing: PersistedPublishListing): Pub
       status: "PUBLISHING",
       alreadyPublished: true,
       retrying: true,
+      scheduledFor: scheduledJob?.nextRetryAt ?? null,
       logs: hasScheduledRetryLog
         ? logs
         : [
@@ -458,6 +498,7 @@ function publishStateFromPersistedListing(listing: PersistedPublishListing): Pub
       listingId: listing.id,
       status: "PUBLISHING",
       alreadyPublished: true,
+      scheduledFor: scheduledJob?.nextRetryAt ?? null,
       logs:
         logs.length > 0 ? logs : [{ stage: "INIT", message: "Đang publish...", status: "pending" }],
     };
@@ -528,6 +569,8 @@ export default function Step5ReviewPage() {
   const [publishStateByDesignId, setPublishStateByDesignId] = useState<
     Record<string, PublishDesignState>
   >({});
+  const publishStateByDesignIdRef = useRef(publishStateByDesignId);
+  const [variantQuota, setVariantQuota] = useState<VariantQuotaView | null>(null);
 
   // Per-size price override state
   const [priceBySizeOverride, setPriceBySizeOverride] = useState<Record<string, string>>({});
@@ -537,6 +580,14 @@ export default function Step5ReviewPage() {
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const listingIdToDesignIdRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    publishStateByDesignIdRef.current = publishStateByDesignId;
+  }, [publishStateByDesignId]);
+
+  useEffect(() => {
+    setVariantQuota(draft?.variantQuota ?? null);
+  }, [draft?.variantQuota]);
 
   const designPairs = useMemo(() => {
     return (draft?.designPairs ?? []) as Array<{
@@ -875,18 +926,37 @@ export default function Step5ReviewPage() {
   const allListingsPublished = overallPublishStatus === "SUCCESS";
   const hasPublishingListings = publishing || overallPublishStatus === "PUBLISHING";
   const hasRetryingListings = designPublishEntries.some((entry) => entry.publish.retrying);
-  const hasWaitingExternalListings = designPublishEntries.some(
-    (entry) => entry.publish.waitingExternal,
-  );
+  const allPrintifyPublished = designPublishEntries.length > 0 &&
+    designPublishEntries.every((entry) => hasPublishedPrintify(entry.publish));
+  const hasPublishErrors = designPublishEntries.some((entry) => entry.publish.status === "ERROR");
+  const waitingForShopify = allPrintifyPublished && hasPublishingListings && !hasPublishErrors;
+  const scheduledSlot = Object.values(publishStateByDesignId).find(
+    (state) => state.scheduledFor,
+  )?.scheduledFor ?? null;
+  const schedulePublishAt =
+    variantQuota?.decision === "SCHEDULE" && !hasPublishingListings
+      ? variantQuota.scheduledFor
+      : null;
+  const quotaBlocksPublish = variantQuota?.decision === "TOO_LARGE";
+  const completedListingsCount = designPublishEntries.filter((entry) => entry.publish.status === "SUCCESS").length;
+  const overallDisplayLabel = hasPublishErrors ? "Cần xử lý"
+    : allListingsPublished ? "Hoàn tất"
+      : waitingForShopify ? "Chờ đồng bộ Shopify"
+        : hasPublishingListings ? "Đang publish Printify" : "Chưa publish";
   const canPublish = Boolean(
     localChecklist?.readyToPublish &&
       selectedDraftDesigns.length > 0 &&
       !hasPublishingListings &&
-      !allListingsPublished,
+      !allListingsPublished &&
+      !quotaBlocksPublish,
   );
-  const publishButtonLabel = hasPublishingListings
-    ? hasWaitingExternalListings
-      ? "Đang đồng bộ Shopify..."
+  const publishButtonLabel = scheduledSlot
+    ? `Đã hẹn publish lúc ${formatQuotaTime(scheduledSlot)}`
+    : schedulePublishAt
+    ? `Hẹn publish lúc ${formatQuotaTime(schedulePublishAt)}`
+    : hasPublishingListings
+    ? waitingForShopify
+      ? "Chờ đồng bộ Shopify"
       : hasRetryingListings
         ? "Đang publish lại..."
         : "Đang publish..."
@@ -916,7 +986,10 @@ export default function Step5ReviewPage() {
       }
 
       if (!cancelled) {
-        timeoutId = setTimeout(pollPersistedPublishState, 3000);
+        const onlyScheduled = Object.values(publishStateByDesignIdRef.current).every(
+          (state) => state.status !== "PUBLISHING" || Boolean(state.scheduledFor),
+        );
+        timeoutId = setTimeout(pollPersistedPublishState, onlyScheduled ? 60_000 : 3000);
       }
     };
 
@@ -966,6 +1039,7 @@ export default function Step5ReviewPage() {
     const trimmedPrice = price.trim();
     const priceValue = trimmedPrice ? Number(trimmedPrice) : Number.NaN;
     const requestPrice = Number.isFinite(priceValue) ? priceValue : null;
+    const previousPublishState = publishStateByDesignId;
 
     setPublishing(true);
     setPublishStateByDesignId(
@@ -1026,7 +1100,7 @@ export default function Step5ReviewPage() {
               ...appendPublishLog(next, {
                 stage: "WAITING_EXTERNAL",
                 message:
-                  "Đã gửi lên Printify. Đang đồng bộ sản phẩm sang Shopify trong nền. Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất.",
+                  "Đã publish lên Printify. Chờ đồng bộ Shopify. Bạn có thể rời trang, hệ thống sẽ tiếp tục đồng bộ tự động.",
                 status: "pending",
               }),
               status: "PUBLISHING",
@@ -1121,13 +1195,24 @@ export default function Step5ReviewPage() {
       const res = await fetch(`/api/wizard/drafts/${draftId}/publish`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ priceUsd: requestPrice }),
+        body: JSON.stringify({
+          priceUsd: requestPrice,
+          acceptSchedule: variantQuota?.decision === "SCHEDULE",
+        }),
       });
       const data = await res.json();
 
       if (!res.ok) {
+        if (
+          data.code === "SHOPIFY_VARIANT_QUOTA_EXCEEDED" ||
+          data.code === "SHOPIFY_VARIANT_QUOTA_TOO_LARGE"
+        ) {
+          setVariantQuota(data.variantQuota ?? null);
+        }
         throw new Error(data.error || "Không thể khởi tạo tiến trình publish");
       }
+
+      setVariantQuota(data.variantQuota ?? null);
 
       const nextMapping = new Map<string, string>();
       const nextState: Record<string, PublishDesignState> = {};
@@ -1135,7 +1220,19 @@ export default function Step5ReviewPage() {
         const designKey = listing.designPairId ?? listing.draftDesignId ?? listing.designId;
         nextMapping.set(listing.listingId, designKey);
 
-        const baseLogs = initialLogsFromPublishResponse(listing);
+        const listingScheduledFor =
+          !listing.alreadyPublished && listing.status === "PUBLISHING"
+            ? data.scheduledFor ?? null
+            : null;
+        const baseLogs = listingScheduledFor
+          ? [
+              {
+                stage: "SCHEDULED",
+                message: `Đã hẹn publish lúc ${formatQuotaTime(listingScheduledFor)} (chờ quota Shopify).`,
+                status: "pending" as const,
+              },
+            ]
+          : initialLogsFromPublishResponse(listing);
 
         nextState[designKey] = {
           listingId: listing.listingId,
@@ -1147,6 +1244,7 @@ export default function Step5ReviewPage() {
                 : "PUBLISHING",
           alreadyPublished: listing.alreadyPublished,
           logs: baseLogs,
+          scheduledFor: listingScheduledFor,
         };
       }
 
@@ -1164,6 +1262,7 @@ export default function Step5ReviewPage() {
         eventSourceRef.current = null;
       }
       setPublishing(false);
+      setPublishStateByDesignId(previousPublishState);
       toast.error(error.message || "Không thể khởi tạo tiến trình publish");
     }
   }
@@ -2040,16 +2139,16 @@ export default function Step5ReviewPage() {
                     lineHeight: 1.35,
                   }}
                 >
-                  {hasWaitingExternalListings
-                    ? "Printify đã nhận sản phẩm. Shopify đang đồng bộ trong nền; bạn có thể rời trang."
+                  {waitingForShopify
+                    ? `Đã publish toàn bộ lên Printify ✓ · Shopify hoàn tất ${completedListingsCount}/${designPublishEntries.length}. Bạn có thể rời trang. Hệ thống sẽ tiếp tục đồng bộ tự động.`
                     : "Theo dõi từng listing theo design"}
                 </p>
               </div>
               <span
-                className={`badge ${overallPublishStatus === "SUCCESS" ? "badge-success" : overallPublishStatus === "ERROR" ? "badge-danger" : overallPublishStatus === "PUBLISHING" ? "badge-warning" : "badge-info"}`}
+                className={`badge ${hasPublishErrors ? "badge-danger" : allListingsPublished ? "badge-success" : waitingForShopify ? "badge-info" : hasPublishingListings ? "badge-warning" : "badge-info"}`}
                 style={{ flexShrink: 0, fontSize: "0.65rem" }}
               >
-                {overallPublishStatus}
+                {overallDisplayLabel}
               </span>
             </div>
 
@@ -2062,7 +2161,7 @@ export default function Step5ReviewPage() {
                     : entry.publish.status === "ERROR"
                       ? "badge-danger"
                       : entry.publish.status === "PUBLISHING"
-                        ? "badge-warning"
+                        ? hasPublishedPrintify(entry.publish) ? "badge-info" : "badge-warning"
                         : "badge-info";
 
                 return (
@@ -2095,7 +2194,7 @@ export default function Step5ReviewPage() {
                         className={`badge ${statusClass}`}
                         style={{ flexShrink: 0, fontSize: "0.65rem" }}
                       >
-                        {entry.publish.status}
+                        {publishDisplayLabel(entry.publish)}
                       </span>
                     </div>
 
@@ -2145,6 +2244,7 @@ export default function Step5ReviewPage() {
               })}
             </div>
 
+            <VariantQuotaNotice quota={variantQuota} />
             <button
               type="button"
               className="btn btn-primary"
@@ -2164,7 +2264,9 @@ export default function Step5ReviewPage() {
                 cursor: !canPublish ? "not-allowed" : "pointer",
               }}
             >
-              {hasPublishingListings ? (
+              {scheduledSlot || schedulePublishAt ? (
+                <Clock size={16} />
+              ) : hasPublishingListings ? (
                 <Loader2 size={16} className="animate-spin" />
               ) : allListingsPublished ? (
                 <Check size={16} />

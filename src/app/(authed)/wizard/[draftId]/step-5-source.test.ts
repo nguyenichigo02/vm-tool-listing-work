@@ -25,7 +25,7 @@ test("step 5 renders one publish progress entry per pair listing", () => {
   assert.match(source, /listing\.designPairId \?\? listing\.draftDesignId \?\? listing\.designId/);
   assert.doesNotMatch(
     source,
-    /selectedDraftDesigns\.map\(\(entry\) => \{\s*const pair = designPairs\.find/s,
+    /selectedDraftDesigns\.map\(\(entry\) => \{[\s\S]*?const pair = designPairs\.find/,
   );
 });
 
@@ -53,10 +53,7 @@ test("step 5 keeps polling failed listings while an active retry still exists", 
   assert.match(source, /function isTerminalPublishListingStatus/);
   assert.match(source, /listing\.status === "ACTIVE"/);
   assert.match(source, /getLatestSucceededAttemptJobs\(allJobs\) \?\? \[\]/);
-  assert.match(
-    source,
-    /const hasRunningJob =[\s\S]*?const hasFailedJob =[\s\S]*?const hasActiveRetry =[\s\S]*?Boolean\(listing\.activePublishAttemptId\)[\s\S]*?\(hasRunningJob \|\| hasFailedJob\);/,
-  );
+  assert.match(source, /const hasActiveRetry = hasActivePublishRetry\(listing, jobs\)/);
   assert.match(source, /if \(hasActiveRetry\)/);
   assert.match(source, /retrying:\s*true/);
   assert.match(source, /Hệ thống đang tự thử lại/);
@@ -69,10 +66,7 @@ test("step 5 keeps polling failed listings while an active retry still exists", 
 });
 
 test("step 5 treats an intermediate publish completion error as retrying", () => {
-  assert.match(
-    source,
-    /const hasActiveRetry =[\s\S]*?Boolean\(listing\.activePublishAttemptId\)[\s\S]*?\(hasRunningJob \|\| hasFailedJob\);/,
-  );
+  assert.match(source, /const hasActiveRetry = hasActivePublishRetry\(listing, jobs\)/);
   assert.match(source, /eventType === "publish\.complete"/);
   assert.match(source, /stage: "RETRY"/);
   assert.match(source, /Đang xác nhận kết quả publish\. Hệ thống đang thử lại\.\.\./);
@@ -85,7 +79,7 @@ test("step 5 polls persisted publish state while workers run in another process"
   assert.match(source, /pollPersistedPublishState/);
   assert.match(source, /fetch\(`\/api\/wizard\/drafts\/\$\{draftId\}`/);
   assert.match(source, /cache:\s*"no-store"/);
-  assert.match(source, /setTimeout\(pollPersistedPublishState,\s*3000\)/);
+  assert.match(source, /setTimeout\(pollPersistedPublishState,\s*onlyScheduled \? 60_000 : 3000\)/);
   assert.doesNotMatch(source, /toast\.error\("Mất kết nối server"\)/);
 });
 
@@ -98,9 +92,9 @@ test("step 5 renders retry-scheduled jobs as Vietnamese pending progress", () =>
 
 test("step 5 presents WAITING_EXTERNAL as background Shopify sync", () => {
   assert.match(source, /WAITING_EXTERNAL/);
-  assert.match(source, /Đã gửi lên Printify\. Đang đồng bộ sản phẩm sang Shopify trong nền/);
-  assert.match(source, /Bạn có thể rời trang, hệ thống sẽ tự động hoàn tất/);
-  assert.match(source, /Đang đồng bộ Shopify/);
+  assert.match(source, /Đã publish lên Printify\. Chờ đồng bộ Shopify/);
+  assert.match(source, /Bạn có thể rời trang, hệ thống sẽ tiếp tục đồng bộ tự động/);
+  assert.match(source, /Chờ đồng bộ Shopify/);
   assert.match(source, /waitingExternal:\s*true/);
 });
 

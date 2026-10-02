@@ -1,15 +1,15 @@
 "use client";
 
 import {
-  Store,
+  ArrowLeft,
+  Check,
   Image as ImageIcon,
-  Sparkles,
+  Loader2,
   PenTool,
   Rocket,
-  Check,
-  Loader2,
-  ArrowLeft,
   Save,
+  Sparkles,
+  Store,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
@@ -19,18 +19,14 @@ import { getWizardAccessState } from "@/lib/wizard/publish-lock";
 import { getDraftDesignIdsFromDraft, useWizardStore } from "@/lib/wizard/use-wizard-store";
 
 const STEPS = [
-  { num: 1, label: "Store",     icon: Store,          path: "step-1" },
-  { num: 2, label: "Design",    icon: ImageIcon,      path: "step-2" },
-  { num: 3, label: "Preview",   icon: Sparkles,       path: "step-3" },
-  { num: 4, label: "Content",   icon: PenTool,        path: "step-4" },
-  { num: 5, label: "Review",    icon: Rocket,         path: "step-5" },
+  { num: 1, label: "Store", icon: Store, path: "step-1" },
+  { num: 2, label: "Design", icon: ImageIcon, path: "step-2" },
+  { num: 3, label: "Preview", icon: Sparkles, path: "step-3" },
+  { num: 4, label: "Content", icon: PenTool, path: "step-4" },
+  { num: 5, label: "Review", icon: Rocket, path: "step-5" },
 ];
 
-export default function WizardLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function WizardLayout({ children }: { children: React.ReactNode }) {
   const { draftId } = useParams<{ draftId: string }>();
   const pathname = usePathname();
   const router = useRouter();
@@ -40,7 +36,7 @@ export default function WizardLayout({
     if (!draftId) return;
     // When on step-5, bundle size data into the draft response.
     const isStep5 = pathname.includes("step-5");
-    loadDraft(draftId, isStep5 ? "sizes" : undefined);
+    loadDraft(draftId, isStep5 ? "sizes,quota" : undefined);
   }, [draftId, loadDraft, pathname]);
 
   // Determine current step from URL
@@ -71,10 +67,7 @@ export default function WizardLayout({
       {/* Header */}
       <div className="flex items-center justify-between" style={{ marginBottom: 24 }}>
         <div className="flex items-center gap-3">
-          <Link
-            href="/wizard"
-            style={{ color: "inherit", opacity: 0.5, display: "flex" }}
-          >
+          <Link href="/wizard" style={{ color: "inherit", opacity: 0.5, display: "flex" }}>
             <ArrowLeft size={20} />
           </Link>
           <div>

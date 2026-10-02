@@ -18,10 +18,15 @@ import {
 } from "./worker";
 
 describe("Shopify sync window lineage", () => {
-  it("uses 3m, 5m, then 10m delayed reconciliation", () => {
-    assert.equal(getPrintifyShopifyReconcileDelayMs(0), 3 * 60_000);
-    assert.equal(getPrintifyShopifyReconcileDelayMs(1), 5 * 60_000);
-    assert.equal(getPrintifyShopifyReconcileDelayMs(2), 10 * 60_000);
+  it("checks Shopify frequently during the initial reconciliation window", () => {
+    assert.equal(getPrintifyShopifyReconcileDelayMs(0), 60_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(1), 45_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(2), 45_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(3), 60_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(4), 90_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(5), 120_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(6), 300_000);
+    assert.equal(getPrintifyShopifyReconcileDelayMs(7), 10 * 60_000);
     assert.equal(getPrintifyShopifyReconcileDelayMs(20), 10 * 60_000);
   });
 

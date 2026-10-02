@@ -8,6 +8,15 @@ import { validateSession } from "@/lib/auth/session";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
 import { normalizeMoneyValue, resolveBaseTemplatePrice } from "@/lib/pricing/template-pricing";
+import {
+  countVariantsToPublish,
+  VARIANT_QUOTA_SCHEDULED_REASON,
+  type VariantQuotaView,
+} from "@/lib/publish/shopify-variant-quota";
+import {
+  evaluateStoreVariantQuota,
+  loadStoreVariantQuotaSnapshot,
+} from "@/lib/publish/shopify-variant-quota-source";
 import type {
   DraftVariantPreflightResult,
   PublishUnitVariantPreflight,
@@ -21,9 +30,16 @@ import {
   noVariantsSelectedBody,
   variantCheckUnavailableBody,
   variantLimitExceededBody,
+  variantQuotaRejectedBody,
 } from "./variant-limit-response";
 
 class DraftChangedDuringPublishError extends Error {}
+
+class VariantQuotaRejectedError extends Error {
+  constructor(public readonly view: VariantQuotaView) {
+    super("Shopify variant quota rejected publish");
+  }
+}
 
 type DraftDesignSelection = {
   id: string;
@@ -141,6 +157,7 @@ async function createPublishAttemptForListing(input: {
     DraftVariantPreflightResult,
     "selectionFingerprint" | "selectedCount" | "enabledVariantIds"
   >;
+  scheduledFor: Date | null;
 }) {
   const attempt = await input.tx.publishAttempt.create({
     data: {
@@ -194,6 +211,12 @@ async function createPublishAttemptForListing(input: {
         idempotencyKey: `${input.listing.id}:${attempt.id}:SHOPIFY`,
         stage: "SHOPIFY",
         status: shopifyStatus,
+        ...(shopifyStatus !== "SUCCEEDED" && input.scheduledFor
+          ? {
+              reasonCode: VARIANT_QUOTA_SCHEDULED_REASON,
+              nextRetryAt: input.scheduledFor,
+            }
+          : {}),
         completedAt: shopifyStatus === "SUCCEEDED" ? new Date() : null,
         progressData: {
           selectionFingerprint: input.variantPreflight.selectionFingerprint,
@@ -209,6 +232,12 @@ async function createPublishAttemptForListing(input: {
         idempotencyKey: `${input.listing.id}:${attempt.id}:PRINTIFY`,
         stage: "PRINTIFY",
         status: printifyStatus,
+        ...(printifyStatus !== "SUCCEEDED" && input.scheduledFor
+          ? {
+              reasonCode: VARIANT_QUOTA_SCHEDULED_REASON,
+              nextRetryAt: input.scheduledFor,
+            }
+          : {}),
         completedAt: printifyStatus === "SUCCEEDED" ? new Date() : null,
         progressData: {
           selectionFingerprint: input.variantPreflight.selectionFingerprint,
@@ -228,6 +257,7 @@ async function createPublishAttemptForListing(input: {
       draftId: input.draftId,
       tenantId: input.tenantId,
       publishAttemptId: attempt.id,
+      nextAttemptAt: input.scheduledFor ?? new Date(),
     },
   });
 
@@ -283,7 +313,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   const { id: draftId } = await params;
-  const body = (await request.json().catch(() => ({}))) as { priceUsd?: number | string | null };
+  const body = (await request.json().catch(() => ({}))) as {
+    priceUsd?: number | string | null;
+    acceptSchedule?: boolean;
+  };
 
   const draft = await prisma.wizardDraft.findFirst({
     where: { id: draftId, tenantId: session.tenantId },
@@ -308,6 +341,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         select: {
           status: true,
           activePublishAttemptId: true,
+          wizardDraftDesignId: true,
+          wizardDraftDesignPairId: true,
           publishJobs: { select: { status: true } },
         },
       },
@@ -340,6 +375,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       { status: 400 },
     );
   }
+  const storeId = draft.storeId;
 
   const selectedDraftDesigns = resolveSelectedDraftDesigns(draft);
   if (selectedDraftDesigns.length === 0) {
@@ -426,14 +462,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (variantPreflight.selectedCount === 0) {
     return NextResponse.json(noVariantsSelectedBody(), { status: 422 });
   }
+  const variantsToPublish = countVariantsToPublish(variantPreflight.unitResults, draft.listings);
+  const quotaNow = new Date();
+  const quotaSnapshot = await loadStoreVariantQuotaSnapshot(storeId, quotaNow);
   const preflightForUnit = (unitType: PublishUnitVariantPreflight["unitType"], unitId: string) =>
     variantPreflight.unitResults.find(
       (result) => result.unitType === unitType && result.unitId === unitId,
     ) ?? variantPreflight;
 
-  let listings: PublishListingResponse[];
+  let publishResult: {
+    listings: PublishListingResponse[];
+    variantQuota: VariantQuotaView;
+    scheduledFor: Date | null;
+  };
   try {
-    listings = await prisma.$transaction(async (tx) => {
+    publishResult = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw(
         Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${session.tenantId}), hashtext(${draftId}))`,
       );
@@ -443,6 +486,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       if (!lockedDraft || lockedDraft.updatedAt.getTime() !== draft.updatedAt.getTime()) {
         throw new DraftChangedDuringPublishError();
       }
+
+      await tx.$executeRaw(
+        Prisma.sql`SELECT pg_advisory_xact_lock(hashtext('shopify-variant-quota'), hashtext(${storeId}))`,
+      );
+      const quota = await evaluateStoreVariantQuota({
+        db: tx,
+        storeId,
+        needed: variantsToPublish,
+        now: quotaNow,
+        snapshot: quotaSnapshot,
+      });
+      if (quota.decision === "TOO_LARGE") throw new VariantQuotaRejectedError(quota);
+      if (quota.decision === "SCHEDULE" && !body.acceptSchedule) {
+        throw new VariantQuotaRejectedError(quota);
+      }
+      const scheduledFor = quota.scheduledFor ? new Date(quota.scheduledFor) : null;
 
       const createdListings: PublishListingResponse[] = [];
 
@@ -485,6 +544,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               draftId,
               tenantId: session.tenantId,
               variantPreflight: pairPreflight,
+              scheduledFor,
             });
           }
           continue;
@@ -520,6 +580,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           draftId,
           tenantId: session.tenantId,
           variantPreflight: pairPreflight,
+          scheduledFor,
         });
 
         createdListings.push({
@@ -574,6 +635,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               draftId,
               tenantId: session.tenantId,
               variantPreflight: designPreflight,
+              scheduledFor,
             });
           }
           continue;
@@ -611,6 +673,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           draftId,
           tenantId: session.tenantId,
           variantPreflight: designPreflight,
+          scheduledFor,
         });
 
         createdListings.push({
@@ -629,14 +692,23 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         data: { status: "PUBLISHED" },
       });
 
-      return createdListings;
+      return { listings: createdListings, variantQuota: quota, scheduledFor };
     });
   } catch (error) {
     if (error instanceof DraftChangedDuringPublishError) {
       return NextResponse.json(draftChangedDuringPublishBody(), { status: 409 });
     }
+    if (error instanceof VariantQuotaRejectedError) {
+      return NextResponse.json(variantQuotaRejectedBody(error.view), {
+        status: error.view.decision === "TOO_LARGE" ? 422 : 409,
+      });
+    }
     throw error;
   }
 
-  return NextResponse.json({ listings });
+  return NextResponse.json({
+    listings: publishResult.listings,
+    variantQuota: publishResult.variantQuota,
+    scheduledFor: publishResult.scheduledFor?.toISOString() ?? null,
+  });
 }

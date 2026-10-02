@@ -3,9 +3,26 @@
  * Uses webhookSubscriptionCreate GraphQL mutation
  */
 
-import { ShopifyClient } from "@/lib/shopify/client";
+import type { ShopifyClient } from "@/lib/shopify/client";
 
 const WEBHOOK_TOPICS = ["ORDERS_CREATE", "ORDERS_UPDATED"] as const;
+// Next.js inlines `process.env.NEXT_PUBLIC_*` at build time, including constant-folded
+// dynamic keys, and CI builds with a local URL. Passing the name through a function
+// argument keeps this a real runtime read of the value set on the running server.
+function readRuntimeEnv(name: string): string | undefined {
+  return process.env[name];
+}
+
+/**
+ * Public https origin Shopify should call back, or null when none is configured.
+ */
+export function resolveWebhookBaseUrl(fallbackOrigin?: string): string | null {
+  for (const candidate of [readRuntimeEnv(["NEXT_PUBLIC", "APP_URL"].join("_")), fallbackOrigin]) {
+    const origin = candidate?.trim().replace(/\/+$/, "");
+    if (origin?.startsWith("https://")) return origin;
+  }
+  return null;
+}
 
 /**
  * Register order webhooks for a store
@@ -15,11 +32,31 @@ export async function registerOrderWebhooks(
   shopifyClient: ShopifyClient,
   callbackBaseUrl: string,
 ): Promise<{ registered: string[]; errors: string[] }> {
+  return registerWebhookTopics(
+    shopifyClient,
+    `${callbackBaseUrl}/api/webhooks/shopify/orders`,
+    WEBHOOK_TOPICS,
+  );
+}
+
+export async function registerProductCreateWebhook(
+  shopifyClient: ShopifyClient,
+  callbackBaseUrl: string,
+): Promise<{ registered: string[]; errors: string[] }> {
+  return registerWebhookTopics(shopifyClient, `${callbackBaseUrl}/api/webhooks/shopify/products`, [
+    "PRODUCTS_CREATE",
+  ]);
+}
+
+export async function registerWebhookTopics(
+  shopifyClient: ShopifyClient,
+  callbackUrl: string,
+  topics: readonly string[],
+): Promise<{ registered: string[]; errors: string[] }> {
   const registered: string[] = [];
   const errors: string[] = [];
-  const callbackUrl = `${callbackBaseUrl}/api/webhooks/shopify/orders`;
 
-  for (const topic of WEBHOOK_TOPICS) {
+  for (const topic of topics) {
     try {
       const result = await shopifyClient.graphql<{
         webhookSubscriptionCreate: {
@@ -42,7 +79,7 @@ export async function registerOrderWebhooks(
         {
           topic,
           webhookSubscription: {
-            callbackUrl,
+            uri: callbackUrl,
             format: "JSON",
           },
         },
@@ -62,11 +99,11 @@ export async function registerOrderWebhooks(
         }
       } else if (webhookSubscription) {
         registered.push(topic);
+      } else {
+        errors.push(`${topic}: Shopify returned no webhook subscription`);
       }
     } catch (error) {
-      errors.push(
-        `${topic}: ${error instanceof Error ? error.message : "Unknown error"}`,
-      );
+      errors.push(`${topic}: ${error instanceof Error ? error.message : "Unknown error"}`);
     }
   }
 

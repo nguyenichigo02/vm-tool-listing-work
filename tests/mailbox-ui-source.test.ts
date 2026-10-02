@@ -201,7 +201,7 @@ describe("mailbox UI source", () => {
     expect(source).toContain("onClick={(event) => event.stopPropagation()}");
     expect(source).toContain("onChange={onToggleBulk}");
     expect(source).toContain("bulkToolbar");
-    expect(source).toContain("selectedConversations.forEach(onArchive)");
+    expect(source).not.toContain("selectedConversations.forEach(onArchive)");
     expect(source).toContain("selectedConversations.forEach(onReportSpam)");
     expect(source).toContain("selectedConversations.forEach(onDelete)");
     expect(source).toContain("Archive");
