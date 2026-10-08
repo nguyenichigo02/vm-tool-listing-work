@@ -2,6 +2,11 @@
 
 import { create } from "zustand";
 import type { VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
+import {
+  getWizardVariantSelectionKey,
+  isWizardVariantSelectionReady,
+  type WizardVariantUnit,
+} from "./variant-readiness";
 import { getDraftDesignIds } from "./design-selection";
 import type { WizardPublishListingLike } from "./publish-lock";
 
@@ -162,6 +167,8 @@ export interface ChecklistData {
   mockupsNotStale: boolean;
   colorGroupsBalanced?: boolean;
   allPublishUnitsHaveColors?: boolean;
+  variantSelectionKey?: string;
+  variantUnits?: WizardVariantUnit[];
   variantCount: number | null;
   variantLimit: number;
   variantExcessCount: number;
@@ -177,6 +184,10 @@ interface WizardStore {
   expandedSizes: Array<{ size: string; costCents: number; costDeltaCents: number }> | null;
   loading: boolean;
   saving: boolean;
+  saveError: string | null;
+  variantChecking: boolean;
+  variantCheckError: string | null;
+  checkDraftVariants: () => Promise<boolean>;
   saveTimer: ReturnType<typeof setTimeout> | null;
 
   pendingPatch: Record<string, unknown>;
@@ -225,6 +236,8 @@ function areDraftValuesEqual(currentValue: unknown, nextValue: unknown): boolean
 export const useWizardStore = create<WizardStore>((set, get) => {
   // In-flight dedup: prevents concurrent loadDraft calls for the same ID
   // (e.g. React StrictMode double-invoke) from making duplicate API requests.
+  let inFlightSave: Promise<void> | null = null;
+  let variantCheckRequest = 0;
   let inFlightLoad: { id: string; promise: Promise<void> } | null = null;
 
   return {
@@ -233,6 +246,9 @@ export const useWizardStore = create<WizardStore>((set, get) => {
     expandedSizes: null,
     loading: false,
     saving: false,
+    saveError: null,
+    variantChecking: false,
+    variantCheckError: null,
     saveTimer: null,
     pendingPatch: {},
     step4SaveHandler: null,
@@ -310,35 +326,99 @@ export const useWizardStore = create<WizardStore>((set, get) => {
     },
 
     saveDraftImmediately: async () => {
-      const { draft, saveTimer, pendingPatch } = get();
-      if (!draft) return;
-      if (Object.keys(pendingPatch).length === 0) return; // Nothing to save
-
-      if (saveTimer) {
-        clearTimeout(saveTimer);
-        set({ saveTimer: null });
-      }
-
-      set({ saving: true });
-      try {
-        const currentPatch = { ...get().pendingPatch };
-        // Clear pending patch before request so new updates can accumulate
-        set({ pendingPatch: {} });
-
-        const res = await fetch(`/api/wizard/drafts/${draft.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(currentPatch),
-        });
-        if (res.ok) {
-          const updated = await res.json();
-          set({ draft: { ...get().draft!, ...updated }, saving: false });
-        } else {
-          // Restore pending patch on failure?
-          set({ saving: false, pendingPatch: { ...currentPatch, ...get().pendingPatch } });
+      if (inFlightSave) return inFlightSave;
+      if (!get().draft || Object.keys(get().pendingPatch).length === 0) return;
+      const timer = get().saveTimer;
+      if (timer) clearTimeout(timer);
+      set({ saving: true, saveError: null, saveTimer: null });
+      inFlightSave = (async () => {
+        // Drain edits made during a request before checking the saved selection.
+        while (get().draft && Object.keys(get().pendingPatch).length > 0) {
+          const id = get().draft!.id;
+          const patch = { ...get().pendingPatch };
+          set({ pendingPatch: {} });
+          try {
+            const res = await fetch(`/api/wizard/drafts/${id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(patch),
+            });
+            if (!res.ok) throw new Error("Không lưu được lựa chọn. Vui lòng thử lại.");
+            const updated = await res.json();
+            if (get().draft?.id !== id) break;
+            // The response may precede newer optimistic edits. Never overwrite them.
+            const current = get().draft!;
+            const pending = get().pendingPatch;
+            set({
+              draft: {
+                ...current,
+                ...updated,
+                ...pending,
+                ...(pending.publishUnitColorSelection
+                  ? {
+                      draftDesigns: current.draftDesigns,
+                      designPairs: current.designPairs,
+                      enabledColorIds: current.enabledColorIds,
+                    }
+                  : {}),
+              },
+            });
+          } catch (error) {
+            if (get().draft?.id === id) {
+              set({
+                pendingPatch: { ...patch, ...get().pendingPatch },
+                saveError: error instanceof Error ? error.message : "Không lưu được lựa chọn.",
+              });
+            }
+            break;
+          }
         }
-      } catch {
+      })();
+      try {
+        await inFlightSave;
+      } finally {
+        inFlightSave = null;
         set({ saving: false });
+      }
+    },
+
+    checkDraftVariants: async () => {
+      const request = ++variantCheckRequest;
+      set({ variantChecking: true, variantCheckError: null });
+      try {
+        const initialId = get().draft?.id;
+        await get().saveDraftImmediately();
+        const draft = get().draft;
+        if (!draft || draft.id !== initialId) return false;
+        if (get().saveError || Object.keys(get().pendingPatch).length > 0) {
+          throw new Error(get().saveError || "Lựa chọn chưa được lưu.");
+        }
+        const key = getWizardVariantSelectionKey(draft);
+        const res = await fetch(`/api/wizard/drafts/${draft.id}`, { cache: "no-store" });
+        if (!res.ok) throw new Error("Không kiểm tra được biến thể Printify. Vui lòng thử lại.");
+        const data = await res.json();
+        if (
+          request !== variantCheckRequest ||
+          getWizardVariantSelectionKey(get().draft) !== key ||
+          Object.keys(get().pendingPatch).length > 0
+        )
+          return false;
+        const checklist = data.checklist as ChecklistData | null;
+        if (!checklist?.variantLimitCheckAvailable || checklist.variantSelectionKey !== key) {
+          throw new Error("Không kiểm tra được lựa chọn mới nhất. Vui lòng thử lại.");
+        }
+        // Refresh readiness only; reloading the whole draft can discard newer edits.
+        set({ checklist });
+        return isWizardVariantSelectionReady({ draft: get().draft, checklist });
+      } catch (error) {
+        if (request === variantCheckRequest)
+          set({
+            variantCheckError:
+              error instanceof Error ? error.message : "Không kiểm tra được biến thể Printify.",
+          });
+        return false;
+      } finally {
+        if (request === variantCheckRequest) set({ variantChecking: false });
       }
     },
 

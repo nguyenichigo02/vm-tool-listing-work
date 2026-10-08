@@ -9,6 +9,10 @@ import { migratePlacementOnRead } from "@/lib/placement/migrate";
 import type { DesignMeta, PlacementData } from "@/lib/placement/types";
 import { DEFAULT_PRINT_AREA } from "@/lib/placement/types";
 import { validatePlacementSet } from "@/lib/placement/validate";
+import {
+  getWizardVariantSelectionKey,
+  type WizardVariantUnit,
+} from "@/lib/wizard/variant-readiness";
 import type { PrintifyVariantLimitResult } from "@/lib/printify/variant-limit";
 import {
   getIndependentDraftDesigns,
@@ -17,6 +21,7 @@ import {
 } from "@/lib/wizard/publish-units";
 
 type VariantLimitChecklistInput = PrintifyVariantLimitResult & {
+  unitResults?: WizardVariantUnit[];
   commercialCacheFresh?: boolean;
   commercialCacheComplete?: boolean;
   catalogFreshness?: "fresh" | "stale" | "emergency-stale";
@@ -240,6 +245,18 @@ export async function buildChecklist(
     mockupsNotStale,
     colorGroupsBalanced,
     allPublishUnitsHaveColors,
+    variantSelectionKey: getWizardVariantSelectionKey(draft),
+    variantUnits: (input.variantLimit?.unitResults ?? []).map(
+      ({ unitType, unitId, label, selectedCount, limit, excessCount, exceeded }) => ({
+        unitType,
+        unitId,
+        label,
+        selectedCount,
+        limit,
+        excessCount,
+        exceeded,
+      }),
+    ),
     variantCount: input.variantLimit?.selectedCount ?? null,
     variantLimit: input.variantLimit?.limit ?? 100,
     variantExcessCount: input.variantLimit?.excessCount ?? 0,

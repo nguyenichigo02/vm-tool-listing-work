@@ -181,6 +181,19 @@ describe("buildChecklist", () => {
     assert.equal(checklist.readyToPublish, false);
   });
 
+  it("returns one variant result per listing, including a pair and an independent design", async () => {
+    const units = [
+      { unitType: "PAIR" as const, unitId: "pair", label: "Get In Loser", selectedCount: 106, limit: 100, excessCount: 6, exceeded: true },
+      { unitType: "DESIGN" as const, unitId: "solo", label: "Solo", selectedCount: 82, limit: 100, excessCount: 0, exceeded: false },
+    ];
+    const checklist = await buildChecklistImpl(legacyDraftWithMockups([]), {
+      variantLimit: { ...validVariantLimit, selectedCount: 106, excessCount: 6, exceeded: true, unitResults: units },
+    });
+    assert.deepEqual(checklist.variantUnits, units);
+    assert.ok(checklist.variantSelectionKey);
+    assert.equal(checklist.variantLimitValid, false);
+  });
+
   it("keeps the limit check available while commercial cache refreshes", async () => {
     const checklist = await buildChecklistImpl(
       legacyDraftWithMockups(

@@ -8,6 +8,11 @@ import {
   resolveColorGroups,
   type EffectiveColorGroup,
 } from "@/lib/designs/color-classifier";
+import {
+  buildWizardSizeSelection,
+  getWizardVariantSelectionKey,
+  isWizardVariantSelectionReady,
+} from "@/lib/wizard/variant-readiness";
 import { useWizardStore } from "@/lib/wizard/use-wizard-store";
 import { useAuthedUser } from "@/lib/auth/user-context";
 import type { WizardAvailableColor } from "@/lib/wizard/available-colors";
@@ -175,7 +180,20 @@ function shouldShowMockupImageForSelectedColor(
 export default function Step3PreviewPage() {
   const { draftId } = useParams<{ draftId: string }>();
   const router = useRouter();
-  const { draft, updateDraft, saveDraftImmediately, loadDraft, setDraft } = useWizardStore();
+  const {
+    draft,
+    checklist,
+    saving,
+    pendingPatch,
+    saveError,
+    variantChecking,
+    variantCheckError,
+    checkDraftVariants,
+    updateDraft,
+    saveDraftImmediately,
+    loadDraft,
+    setDraft,
+  } = useWizardStore();
 
   const [loading, setLoading] = useState(true);
   const [storeColors, setStoreColors] = useState<any[]>([]);
@@ -605,6 +623,103 @@ export default function Step3PreviewPage() {
         : (publishUnits[0] ?? null),
     [activeDraftDesignId, selectedDraftDesigns, designPairs, publishUnits],
   );
+  const variantSelectionKey = getWizardVariantSelectionKey(draft);
+  const currentVariantUnits =
+    checklist?.variantSelectionKey === variantSelectionKey ? (checklist.variantUnits ?? []) : [];
+  const variantByUnitKey = new Map(
+    currentVariantUnits.map((unit) => [`${unit.unitType}:${unit.unitId}`, unit]),
+  );
+  const blockedVariantUnits = currentVariantUnits.filter(
+    (unit) => unit.exceeded || unit.selectedCount === 0,
+  );
+  const variantByDesignId = new Map(
+    publishUnits.flatMap((unit) => {
+      const result = variantByUnitKey.get(`${unit.type}:${unit.id}`);
+      return result ? unit.draftDesigns.map((design) => [design.id, result] as const) : [];
+    }),
+  );
+  const canContinueVariants = isWizardVariantSelectionReady({
+    draft,
+    checklist,
+    pending:
+      saving ||
+      variantChecking ||
+      Boolean(saveError || variantCheckError) ||
+      Object.keys(pendingPatch).length > 0,
+  });
+  const variantReturnHandled = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (loading || draft?.id !== draftId || !draft.storeId) return;
+    if (
+      checklist?.variantSelectionKey === variantSelectionKey &&
+      checklist.variantLimitCheckAvailable
+    )
+      return;
+    const timer = setTimeout(() => {
+      void checkDraftVariants();
+    }, 1100);
+    return () => clearTimeout(timer);
+  }, [
+    loading,
+    draft?.id,
+    draft?.storeId,
+    draftId,
+    variantSelectionKey,
+    checklist?.variantSelectionKey,
+    checklist?.variantLimitCheckAvailable,
+    checkDraftVariants,
+  ]);
+
+  useEffect(() => {
+    if (
+      window.location.hash !== "#variant-limit-warning" ||
+      variantReturnHandled.current === draftId ||
+      loading ||
+      draft?.id !== draftId ||
+      checklist?.variantSelectionKey !== variantSelectionKey
+    )
+      return;
+    variantReturnHandled.current = draftId;
+    const blocked = currentVariantUnits.find((unit) => unit.exceeded || unit.selectedCount === 0);
+    const target = publishUnits.find(
+      (unit) => unit.id === blocked?.unitId && unit.type === blocked.unitType,
+    );
+    if (target) setActiveDraftDesignId(target.draftDesigns[0]?.id ?? null);
+  }, [
+    loading,
+    draft?.id,
+    draftId,
+    variantSelectionKey,
+    checklist?.variantSelectionKey,
+    publishUnits,
+  ]);
+
+  const handleContinue = async () => {
+    if (!(await checkDraftVariants())) {
+      toast.error("Hãy sửa màu/size của listing đang có cảnh báo trước khi tiếp tục.");
+      return;
+    }
+    const store = useWizardStore.getState();
+    if (!store.draft) return;
+    await store.updateDraft({ currentStep: Math.max(store.draft.currentStep, 4) });
+    await store.saveDraftImmediately();
+    const saved = useWizardStore.getState();
+    if (saved.saveError || Object.keys(saved.pendingPatch).length > 0) {
+      toast.error(saved.saveError || "Lựa chọn chưa được lưu.");
+      return;
+    }
+    if (!isWizardVariantSelectionReady({
+      draft: saved.draft,
+      checklist: saved.checklist,
+      pending: saved.saving || saved.variantChecking,
+    })) {
+      toast.error("Lựa chọn màu/size đã thay đổi. Hãy chờ kiểm tra lại trước khi tiếp tục.");
+      return;
+    }
+    router.push(`/wizard/${draftId}/step-4`);
+  };
+
   const publishUnitSelectionKey = publishUnits
     .map((unit) => `${unit.type}:${unit.id}:${unit.enabledColorIds.join(",")}`)
     .join("|");
@@ -654,10 +769,15 @@ export default function Step3PreviewPage() {
             unitId: activePublishUnit.id,
             enabledColorIds,
           },
+          ...buildWizardSizeSelection(
+            storeColors,
+            getPublishUnitColorUnion(nextDraftDesigns, nextDesignPairs),
+            sizesByColorId,
+          ),
         });
       }
     },
-    [activePublishUnit, draft, setDraft, updateDraft],
+    [activePublishUnit, draft, setDraft, updateDraft, storeColors, sizesByColorId],
   );
 
   const selectedDesignJobs = useMemo(() => {
@@ -1353,46 +1473,47 @@ export default function Step3PreviewPage() {
     updateActivePublishUnitColors(new Set());
   };
 
+  const updateSizeSelection = (next: Map<string, Set<string>>) => {
+    setSizesByColorId(next);
+    void updateDraft(
+      buildWizardSizeSelection(
+        storeColors,
+        publishUnits.flatMap((unit) => unit.enabledColorIds),
+        next,
+      ),
+    );
+  };
+
   const toggleSize = (colorId: string, size: string) => {
-    setSizesByColorId((prev) => {
-      const next = new Map(prev);
-      const current = new Set(next.get(colorId) ?? []);
-      if (current.has(size)) current.delete(size);
-      else current.add(size);
-      next.set(colorId, current);
-      return next;
-    });
+    const next = new Map(sizesByColorId);
+    const selected = new Set(next.get(colorId) ?? []);
+    if (selected.has(size)) selected.delete(size);
+    else selected.add(size);
+    next.set(colorId, selected);
+    updateSizeSelection(next);
   };
 
   const selectAllSizes = (colorId: string) => {
-    setSizesByColorId((prev) => {
-      const next = new Map(prev);
-      const color = storeColors.find((entry) => entry.id === colorId);
-      const availableForColor = color
-        ? new Set(availableSizesByColorName[color.name] ?? [])
-        : new Set<string>();
-      next.set(
-        colorId,
-        new Set(
-          storeSizes
-            .filter(
-              (size) =>
-                size.isAvailable &&
-                (availableForColor.size === 0 || availableForColor.has(size.size)),
-            )
-            .map((size) => size.size),
-        ),
-      );
-      return next;
-    });
+    const next = new Map(sizesByColorId);
+    const color = storeColors.find((entry) => entry.id === colorId);
+    const available = color
+      ? new Set(availableSizesByColorName[color.name] ?? [])
+      : new Set<string>();
+    next.set(
+      colorId,
+      new Set(
+        storeSizes
+          .filter((size) => size.isAvailable && (available.size === 0 || available.has(size.size)))
+          .map((size) => size.size),
+      ),
+    );
+    updateSizeSelection(next);
   };
 
   const clearAllSizes = (colorId: string) => {
-    setSizesByColorId((prev) => {
-      const next = new Map(prev);
-      next.set(colorId, new Set());
-      return next;
-    });
+    const next = new Map(sizesByColorId);
+    next.set(colorId, new Set());
+    updateSizeSelection(next);
   };
 
   const handleTemplateChange = async (templateId: string) => {
@@ -1631,6 +1752,65 @@ export default function Step3PreviewPage() {
       <p className="wizard-shell__page-subtitle">
         Chọn màu sắc và tùy chỉnh vị trí in (nếu cần) trước khi tạo mockup.
       </p>
+
+      {(!canContinueVariants || blockedVariantUnits.length > 0) && (
+        <div
+          id="variant-limit-warning"
+          role="alert"
+          className="wizard-shell__alert wizard-shell__danger"
+          style={{ marginBottom: 16 }}
+        >
+          <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+          <div style={{ flex: 1 }}>
+            <p style={{ margin: 0, fontWeight: 700 }}>
+              {blockedVariantUnits.length > 0
+                ? "Cần sửa màu/size trước khi tiếp tục"
+                : "Kiểm tra biến thể Printify trước khi tiếp tục"}
+            </p>
+            {blockedVariantUnits.map((result) => {
+              const unit = publishUnits.find(
+                (entry) => entry.id === result.unitId && entry.type === result.unitType,
+              );
+              return (
+                <button
+                  key={`${result.unitType}:${result.unitId}`}
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ marginTop: 8, marginRight: 8 }}
+                  onClick={() => {
+                    if (unit) setActiveDraftDesignId(unit.draftDesigns[0]?.id ?? null);
+                  }}
+                >
+                  {result.label}: {result.selectedCount}/{result.limit}
+                  {result.exceeded
+                    ? ` — vượt ${result.excessCount}`
+                    : " — chưa có biến thể khả dụng"}
+                </button>
+              );
+            })}
+            <p style={{ margin: "6px 0 0", fontSize: "0.82rem" }}>
+              {variantCheckError ||
+                saveError ||
+                (blockedVariantUnits.length > 0
+                  ? "Mỗi listing được chọn tối đa 100 biến thể Printify. Bấm tên listing để chỉnh màu/size."
+                  : "Đang lưu và kiểm tra lựa chọn mới nhất. Nút Tiếp theo sẽ mở khi mọi listing có từ 1 đến 100 biến thể.")}
+            </p>
+            {(variantCheckError ||
+              saveError ||
+              (!variantChecking && !checklist?.variantLimitCheckAvailable)) && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={variantChecking}
+                style={{ marginTop: 8 }}
+                onClick={() => void checkDraftVariants()}
+              >
+                Kiểm tra lại
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {presetStatus && !presetStatus.ready && (
         <div
@@ -1933,6 +2113,7 @@ export default function Step3PreviewPage() {
                   const active =
                     unit.id === activePublishUnit?.id && unit.type === activePublishUnit.type;
                   const colorCount = unit.enabledColorIds.length;
+                  const variantResult = variantByUnitKey.get(`${unit.type}:${unit.id}`);
                   const unitTypeLabel = unit.type === "PAIR" ? "Cặp sáng/tối" : "Listing riêng";
                   return (
                     <button
@@ -2008,6 +2189,19 @@ export default function Step3PreviewPage() {
                           }}
                         >
                           <span>{unitTypeLabel}</span>
+                          {variantResult && (
+                            <span
+                              style={{
+                                color:
+                                  variantResult.exceeded || variantResult.selectedCount === 0
+                                    ? "var(--color-danger, #dc2626)"
+                                    : "var(--text-muted)",
+                              }}
+                            >
+                              {variantResult.selectedCount}/{variantResult.limit}
+                              {variantResult.exceeded ? ` · vượt ${variantResult.excessCount}` : ""}
+                            </span>
+                          )}
                           {active && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -2164,6 +2358,10 @@ export default function Step3PreviewPage() {
             onSelectAll={selectAllSizes}
             onClearAll={clearAllSizes}
           />
+          <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", margin: 0 }}>
+            Size theo màu dùng chung cho các listing có màu đó. Thay đổi size sẽ cập nhật số biến
+            thể của các listing liên quan.
+          </p>
 
           {!isCustomTemplateDefault && (
             <div className="card" style={{ padding: 16 }}>
@@ -2299,6 +2497,7 @@ export default function Step3PreviewPage() {
           <DesignProgressCard
             designs={selectedDraftDesigns}
             jobsByDesignId={mockupJobsByDesign}
+            variantByDesignId={variantByDesignId}
             activeDraftDesignId={activeDraftDesignId}
             onSelectDesign={setActiveDraftDesignId}
             designPreviewUrls={designPreviewUrlsById}
@@ -2326,16 +2525,8 @@ export default function Step3PreviewPage() {
                       (entry) => (mockupJobsByDesign.get(entry.id)?.images ?? []).length > 0,
                     )
                   }
-                  onNextStep={async () => {
-                    if (draft) {
-                      const store = useWizardStore.getState();
-                      store.updateDraft({
-                        currentStep: Math.max(draft.currentStep, 4),
-                      });
-                      await store.saveDraftImmediately();
-                    }
-                    router.push(`/wizard/${draftId}/step-4`);
-                  }}
+                  onNextStep={handleContinue}
+                  nextStepDisabled={!canContinueVariants}
                   onDeselectColor={(colorId) => toggleColor(colorId)}
                   onMockupsStale={() => {
                     void loadDraft(draftId);
@@ -2595,14 +2786,13 @@ export default function Step3PreviewPage() {
                       <button
                         type="button"
                         className="btn btn-primary flex items-center gap-2"
-                        onClick={async () => {
-                          if (draft) {
-                            const store = useWizardStore.getState();
-                            store.updateDraft({ currentStep: Math.max(draft.currentStep, 4) });
-                            await store.saveDraftImmediately();
-                          }
-                          router.push(`/wizard/${draftId}/step-4`);
-                        }}
+                        onClick={handleContinue}
+                        disabled={!canContinueVariants}
+                        title={
+                          !canContinueVariants
+                            ? "Hãy sửa cảnh báo màu/size trước khi tiếp tục"
+                            : undefined
+                        }
                       >
                         Tiếp theo
                         <ArrowRight size={14} />

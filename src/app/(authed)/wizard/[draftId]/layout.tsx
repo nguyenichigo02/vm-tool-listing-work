@@ -15,6 +15,7 @@ import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { shouldShowWizardBlockingLoader } from "@/lib/wizard/layout-loading";
+import { isWizardVariantSelectionReady } from "@/lib/wizard/variant-readiness";
 import { getWizardAccessState } from "@/lib/wizard/publish-lock";
 import { getDraftDesignIdsFromDraft, useWizardStore } from "@/lib/wizard/use-wizard-store";
 
@@ -30,7 +31,18 @@ export default function WizardLayout({ children }: { children: React.ReactNode }
   const { draftId } = useParams<{ draftId: string }>();
   const pathname = usePathname();
   const router = useRouter();
-  const { draft, loading, saving, loadDraft } = useWizardStore();
+  const {
+    draft,
+    checklist,
+    loading,
+    saving,
+    pendingPatch,
+    saveError,
+    variantChecking,
+    variantCheckError,
+    checkDraftVariants,
+    loadDraft,
+  } = useWizardStore();
 
   useEffect(() => {
     if (!draftId) return;
@@ -42,6 +54,15 @@ export default function WizardLayout({ children }: { children: React.ReactNode }
   // Determine current step from URL
   const currentStepMatch = pathname.match(/step-(\d)/);
   const currentStep = currentStepMatch ? parseInt(currentStepMatch[1], 10) : 1;
+  const canContinueVariants = isWizardVariantSelectionReady({
+    draft,
+    checklist,
+    pending:
+      saving ||
+      variantChecking ||
+      Boolean(saveError || variantCheckError) ||
+      Object.keys(pendingPatch).length > 0,
+  });
   const selectedDesignCount = getDraftDesignIdsFromDraft(draft).length;
   const access = getWizardAccessState({
     draftStatus: draft?.status,
@@ -102,11 +123,13 @@ export default function WizardLayout({ children }: { children: React.ReactNode }
           const isActive = currentStep === step.num;
           const isCompleted = draft ? draft.currentStep > step.num : false;
           const hasDesignSelection = selectedDesignCount > 0;
-          const isAccessible = access.onlyStep5
+          const isAccessibleByStep = access.onlyStep5
             ? step.num === 5
             : draft
               ? step.num <= draft.currentStep + 1 && (step.num <= 2 || hasDesignSelection)
               : step.num === 1;
+          const isAccessible =
+            isAccessibleByStep && !(currentStep === 3 && step.num > 3 && !canContinueVariants);
           const Icon = step.icon;
 
           return (
@@ -116,6 +139,7 @@ export default function WizardLayout({ children }: { children: React.ReactNode }
               className="wizard-shell__step"
               onClick={async () => {
                 if (isAccessible) {
+                  if (currentStep === 3 && step.num > 3 && !(await checkDraftVariants())) return;
                   const store = useWizardStore.getState();
                   if (store.step4SaveHandler) {
                     try {
@@ -212,6 +236,15 @@ export default function WizardLayout({ children }: { children: React.ReactNode }
                 }
               }
               if (currentStep === 2) {
+                const canContinueVariants = isWizardVariantSelectionReady({
+                  draft,
+                  checklist,
+                  pending:
+                    saving ||
+                    variantChecking ||
+                    Boolean(saveError || variantCheckError) ||
+                    Object.keys(pendingPatch).length > 0,
+                });
                 const selectedDesignCount = getDraftDesignIdsFromDraft(store.draft).length;
                 if (selectedDesignCount === 0) return;
 
