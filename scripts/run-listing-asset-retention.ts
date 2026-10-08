@@ -2,11 +2,15 @@ import "../src/lib/env/standalone-worker-env";
 import { runListingAssetRetention } from "@/lib/assets/listing-retention-cleanup";
 import { prisma } from "@/lib/db";
 
-// One-off dry-run of the weekly listing asset retention sweep.
-// Never deletes anything and never writes purge manifests — it only scans,
-// verifies providers, and estimates what a real purge would remove.
-// Run: npx tsx scripts/run-listing-asset-retention.ts [--max-designs N]
+// One-off listing asset retention run.
+//   dry-run (default): npx tsx scripts/run-listing-asset-retention.ts
+//   real purge:        npx tsx scripts/run-listing-asset-retention.ts --delete
+// Extra: --max-designs N overrides LISTING_ASSET_RETENTION_MAX_DESIGNS_PER_RUN per batch.
+// In delete mode the script follows continuationAfterId until no eligible designs remain.
 async function main() {
+  const deleteMode = process.argv.includes("--delete");
+  const mode = deleteMode ? "delete" : "dry-run";
+
   const maxDesignsArg = process.argv.indexOf("--max-designs");
   const maxDesigns =
     maxDesignsArg >= 0 ? Number.parseInt(process.argv[maxDesignsArg + 1] ?? "", 10) : undefined;
@@ -14,32 +18,79 @@ async function main() {
     throw new Error("--max-designs must be a positive integer");
   }
 
-  const result = await runListingAssetRetention({
-    mode: "dry-run",
-    ...(maxDesigns ? { maxDesigns } : {}),
-  });
+  if (deleteMode) {
+    console.warn(
+      "[ListingAssetRetention] DELETE MODE: originals, normalized PNGs and mockup renders " +
+        "of eligible designs will be permanently removed.",
+    );
+  }
 
-  console.log("\n=== Listing asset retention dry-run ===");
-  console.log(`cutoff (publishedAt older than): ${result.cutoff}`);
-  console.log(`scanned:    ${result.scannedDesigns}`);
-  console.log(`eligible:   ${result.eligibleDesigns}`);
-  console.log(`skipped:    ${result.skippedDesigns}`);
-  console.log(`errors:     ${result.errors}`);
-  console.log(`provider verified:     ${result.providerVerifiedDesigns}`);
-  console.log(`provider deferred:     ${result.providerChecksDeferred}`);
-  console.log(`delete candidates:     ${result.deleteCandidates}`);
-  console.log(`est. bytes to delete:  ${formatBytes(result.estimatedBytesToDelete)}`);
-  console.log(`est. thumbnail bytes:  ${formatBytes(result.estimatedThumbnailBytes)}`);
-  if (Object.keys(result.skipReasons).length > 0) {
+  const totals = {
+    scannedDesigns: 0,
+    eligibleDesigns: 0,
+    purgedDesigns: 0,
+    skippedDesigns: 0,
+    deletedFiles: 0,
+    deletedBytes: 0,
+    estimatedBytesToDelete: 0,
+    estimatedThumbnailBytes: 0,
+    providerVerifiedDesigns: 0,
+    providerChecksDeferred: 0,
+    deleteCandidates: 0,
+    errors: 0,
+  };
+  const skipReasons: Record<string, number> = {};
+
+  let afterDesignId: string | null = null;
+  let batch = 0;
+  for (;;) {
+    batch++;
+    const result = await runListingAssetRetention({
+      mode,
+      ...(maxDesigns ? { maxDesigns } : {}),
+      ...(afterDesignId ? { afterDesignId } : {}),
+    });
+    totals.scannedDesigns += result.scannedDesigns;
+    totals.eligibleDesigns += result.eligibleDesigns;
+    totals.purgedDesigns += result.purgedDesigns;
+    totals.skippedDesigns += result.skippedDesigns;
+    totals.deletedFiles += result.deletedFiles;
+    totals.deletedBytes += result.deletedBytes;
+    totals.estimatedBytesToDelete += result.estimatedBytesToDelete;
+    totals.estimatedThumbnailBytes += result.estimatedThumbnailBytes;
+    totals.providerVerifiedDesigns += result.providerVerifiedDesigns;
+    totals.providerChecksDeferred += result.providerChecksDeferred;
+    totals.deleteCandidates += result.deleteCandidates;
+    totals.errors += result.errors;
+    for (const [reason, count] of Object.entries(result.skipReasons)) {
+      skipReasons[reason] = (skipReasons[reason] ?? 0) + count;
+    }
+    if (!result.continuationAfterId) break;
+    afterDesignId = result.continuationAfterId;
+    console.log(`batch ${batch} done; continuing after ${afterDesignId}`);
+  }
+
+  console.log(`\n=== Listing asset retention ${mode} (${batch} batch${batch > 1 ? "es" : ""}) ===`);
+  console.log(`scanned:    ${totals.scannedDesigns}`);
+  console.log(`eligible:   ${totals.eligibleDesigns}`);
+  console.log(`skipped:    ${totals.skippedDesigns}`);
+  console.log(`errors:     ${totals.errors}`);
+  console.log(`provider verified:     ${totals.providerVerifiedDesigns}`);
+  console.log(`provider deferred:     ${totals.providerChecksDeferred}`);
+  console.log(`delete candidates:     ${totals.deleteCandidates}`);
+  if (deleteMode) {
+    console.log(`purged designs:        ${totals.purgedDesigns}`);
+    console.log(`deleted files:         ${totals.deletedFiles}`);
+    console.log(`deleted bytes:         ${formatBytes(totals.deletedBytes)}`);
+  } else {
+    console.log(`est. bytes to delete:  ${formatBytes(totals.estimatedBytesToDelete)}`);
+    console.log(`est. thumbnail bytes:  ${formatBytes(totals.estimatedThumbnailBytes)}`);
+  }
+  if (Object.keys(skipReasons).length > 0) {
     console.log("\nskip reasons:");
-    for (const [reason, count] of Object.entries(result.skipReasons).sort(
-      (a, b) => b[1] - a[1],
-    )) {
+    for (const [reason, count] of Object.entries(skipReasons).sort((a, b) => b[1] - a[1])) {
       console.log(`  ${reason}: ${count}`);
     }
-  }
-  if (result.continuationAfterId) {
-    console.log(`\nhit max-designs cap; more eligible designs remain after ${result.continuationAfterId}`);
   }
 }
 
@@ -57,7 +108,7 @@ function formatBytes(bytes: number): string {
 
 main()
   .catch((error) => {
-    console.error("Dry-run failed:", error);
+    console.error("Run failed:", error);
     process.exitCode = 1;
   })
   .finally(async () => {
