@@ -3,6 +3,7 @@
  */
 
 import { type DraftStatus, Prisma } from "@prisma/client";
+import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
 import { prisma } from "@/lib/db";
 import { pairDesigns } from "@/lib/designs/design-pairing";
 import { selectLatestMockupJobs } from "@/lib/mockup/multi-design";
@@ -11,7 +12,7 @@ import { deleteDraftWithPrintifyCleanup } from "./cleanup";
 import { buildPairRowsFromDraftDesigns, stablePairKey } from "./design-pairs";
 import { getDraftDesignIds, normalizeDesignIds, sameDesignSelection } from "./design-selection";
 import { getWizardAccessState, WizardDraftLockedError } from "./publish-lock";
-import { getPublishUnitColorUnion, getPairedDraftDesignIds } from "./publish-units";
+import { getPairedDraftDesignIds, getPublishUnitColorUnion } from "./publish-units";
 
 export interface PublishUnitColorSelectionPatch {
   unitType: "PAIR" | "DESIGN";
@@ -391,6 +392,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
         throw new Error("Select a store before selecting designs");
       }
 
+      await lockDesignAssetRetention(tx, nextDesignIds);
       const selectedDesigns = await tx.design.findMany({
         where: {
           id: { in: nextDesignIds },
@@ -398,6 +400,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
           storeId: draft.storeId,
           status: "ACTIVE",
           deletedAt: null,
+          assetRetentionState: "RETAINED",
         },
         select: { id: true },
       });

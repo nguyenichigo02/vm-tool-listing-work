@@ -20,16 +20,12 @@ export async function GET(request: Request) {
   const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
   const limit = Math.min(80, Math.max(1, parseInt(searchParams.get("limit") || "20", 10)));
   const skip = (page - 1) * limit;
-  const storeFilter =
-    storeId === "unassigned"
-      ? { storeId: null }
-      : storeId
-        ? { storeId }
-        : {};
+  const storeFilter = storeId === "unassigned" ? { storeId: null } : storeId ? { storeId } : {};
 
   const where = {
     tenantId: session.tenantId,
     status: "ACTIVE" as const,
+    assetRetentionState: "RETAINED" as const,
     ...storeFilter,
     ...(q ? { name: { contains: q, mode: "insensitive" as const } } : {}),
   };
@@ -59,15 +55,18 @@ export async function GET(request: Request) {
 
   const storage = getStorage();
 
-  return NextResponse.json({
-    designs: designs.map((d) => ({
-      ...d,
-      previewUrl: d.previewPath ? storage.getPublicUrl(d.previewPath) : null,
-    })),
-    total,
-    page,
-    totalPages: Math.ceil(total / limit),
-  }, {
-    headers: { "Cache-Control": "private, max-age=10" },
-  });
+  return NextResponse.json(
+    {
+      designs: designs.map((d) => ({
+        ...d,
+        previewUrl: d.previewPath ? storage.getPublicUrl(d.previewPath) : null,
+      })),
+      total,
+      page,
+      totalPages: Math.ceil(total / limit),
+    },
+    {
+      headers: { "Cache-Control": "private, max-age=10" },
+    },
+  );
 }

@@ -448,6 +448,7 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
           retryOwner: "bullmq",
           publishAttemptId: job.data.publishAttemptId,
         };
+        await assertListingDesignAssetsRetained(job.data.listingId, job.data.publishAttemptId);
         const shouldRun = await preparePublishAttemptForRun({
           listingId: job.data.listingId,
           publishAttemptId: job.data.publishAttemptId,
@@ -606,4 +607,68 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
   });
 
   return worker;
+}
+
+async function assertListingDesignAssetsRetained(
+  listingId: string,
+  publishAttemptId: string,
+): Promise<void> {
+  const attempt = await prisma.publishAttempt.findUnique({
+    where: { id: publishAttemptId },
+    select: { status: true },
+  });
+  if (!attempt || attempt.status === "SUCCEEDED" || attempt.status === "FAILED") return;
+
+  const listing = await prisma.listing.findUnique({
+    where: { id: listingId },
+    select: {
+      designId: true,
+      wizardDraftId: true,
+      wizardDraftDesign: { select: { designId: true } },
+      wizardDraftDesignPair: {
+        select: {
+          lightDesign: { select: { designId: true } },
+          darkDesign: { select: { designId: true } },
+        },
+      },
+    },
+  });
+  if (!listing) return;
+
+  const [legacyDraft, draftDesigns] = listing.wizardDraftId
+    ? await Promise.all([
+        prisma.wizardDraft.findUnique({
+          where: { id: listing.wizardDraftId },
+          select: { designId: true },
+        }),
+        prisma.wizardDraftDesign.findMany({
+          where: { draftId: listing.wizardDraftId },
+          select: { designId: true },
+        }),
+      ])
+    : [null, []];
+  const designIds = Array.from(
+    new Set(
+      [
+        listing.designId,
+        listing.wizardDraftDesign?.designId,
+        listing.wizardDraftDesignPair?.lightDesign.designId,
+        listing.wizardDraftDesignPair?.darkDesign.designId,
+        legacyDraft?.designId,
+        ...draftDesigns.map((draftDesign) => draftDesign.designId),
+      ].filter((designId): designId is string => Boolean(designId)),
+    ),
+  );
+  const designs = await prisma.design.findMany({
+    where: { id: { in: designIds } },
+    select: { assetRetentionState: true },
+  });
+  if (
+    designs.length !== designIds.length ||
+    designs.some((design) => design.assetRetentionState !== "RETAINED")
+  ) {
+    throw new UnrecoverableError(
+      "Listing design assets are being retained as thumbnails and cannot be republished.",
+    );
+  }
 }

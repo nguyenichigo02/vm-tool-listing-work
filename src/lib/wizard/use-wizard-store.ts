@@ -2,13 +2,13 @@
 
 import { create } from "zustand";
 import type { VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
+import { getDraftDesignIds } from "./design-selection";
+import type { WizardPublishListingLike } from "./publish-lock";
 import {
   getWizardVariantSelectionKey,
   isWizardVariantSelectionReady,
   type WizardVariantUnit,
 } from "./variant-readiness";
-import { getDraftDesignIds } from "./design-selection";
-import type { WizardPublishListingLike } from "./publish-lock";
 
 interface SelectedColor {
   id: string | number;
@@ -34,6 +34,7 @@ interface MockupImage {
   viewPosition: string;
   sourceUrl: string;
   compositeUrl: string | null;
+  thumbnailPath?: string | null;
   compositeStatus: string;
   included: boolean;
   sortOrder: number;
@@ -97,6 +98,7 @@ interface DraftData {
     name: string;
     storagePath: string;
     previewPath?: string | null;
+    assetRetentionState?: string;
   } | null;
   template?: {
     id: string;

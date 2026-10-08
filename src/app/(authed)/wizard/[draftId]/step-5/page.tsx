@@ -6,8 +6,8 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
   ClipboardCheck,
+  Clock,
   ExternalLink,
   ImageOff,
   Loader2,
@@ -79,6 +79,7 @@ interface MockupImage {
   viewPosition: string;
   sourceUrl: string;
   compositeUrl: string | null;
+  thumbnailPath?: string | null;
   compositeStatus: string;
   included: boolean;
   isDefault?: boolean;
@@ -108,6 +109,7 @@ interface DraftDesignEntry {
     id: string;
     name?: string | null;
     previewPath?: string | null;
+    assetRetentionState?: string;
   } | null;
   jobs?: MockupJob[];
 }
@@ -135,8 +137,9 @@ interface PublishDesignState {
 }
 
 function hasPublishedPrintify(state: PublishDesignState): boolean {
-  return state.status === "SUCCESS" || compactPublishLogs(state).some(
-    (log) => log.stage === "PRINTIFY" && log.status === "success",
+  return (
+    state.status === "SUCCESS" ||
+    compactPublishLogs(state).some((log) => log.stage === "PRINTIFY" && log.status === "success")
   );
 }
 
@@ -326,9 +329,10 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
   if (status === "RETRY_SCHEDULED") {
     return {
       stage,
-      message: stage === "SHOPIFY" && job.phase === "WAITING_EXTERNAL"
-        ? `Chờ đồng bộ Shopify.${nextRetrySuffix}`
-        : `Đang thử lại.${nextRetrySuffix}`,
+      message:
+        stage === "SHOPIFY" && job.phase === "WAITING_EXTERNAL"
+          ? `Chờ đồng bộ Shopify.${nextRetrySuffix}`
+          : `Đang thử lại.${nextRetrySuffix}`,
       status: "pending",
     };
   }
@@ -633,7 +637,10 @@ export default function Step5ReviewPage() {
           ? {
               id: draft.design.id ?? draft.designId,
               name: draft.design.name ?? "Design",
-              previewPath: draft.design.previewPath ?? null,
+              previewPath:
+                draft.design.assetRetentionState === "RETAINED"
+                  ? (draft.design.previewPath ?? null)
+                  : null,
             }
           : { id: draft.designId, name: "Design", previewPath: null },
         jobs: (draft.mockupJobs ?? []) as MockupJob[],
@@ -816,7 +823,9 @@ export default function Step5ReviewPage() {
   }, [activeMockups.length, carouselIdx]);
 
   const activeMockup = activeMockups[carouselIdx] ?? null;
-  const activeMockupUrl = activeMockup ? toPublicUrl(activeMockup.compositeUrl) : null;
+  const activeMockupUrl = activeMockup
+    ? toPublicUrl(activeMockup.thumbnailPath || activeMockup.compositeUrl)
+    : null;
   const activeMockupColorHex = activeMockup
     ? (colorHexLookup.get(normalizeColorName(activeMockup.colorName)) ?? "var(--bg-tertiary)")
     : "var(--bg-tertiary)";
@@ -926,23 +935,30 @@ export default function Step5ReviewPage() {
   const allListingsPublished = overallPublishStatus === "SUCCESS";
   const hasPublishingListings = publishing || overallPublishStatus === "PUBLISHING";
   const hasRetryingListings = designPublishEntries.some((entry) => entry.publish.retrying);
-  const allPrintifyPublished = designPublishEntries.length > 0 &&
+  const allPrintifyPublished =
+    designPublishEntries.length > 0 &&
     designPublishEntries.every((entry) => hasPublishedPrintify(entry.publish));
   const hasPublishErrors = designPublishEntries.some((entry) => entry.publish.status === "ERROR");
   const waitingForShopify = allPrintifyPublished && hasPublishingListings && !hasPublishErrors;
-  const scheduledSlot = Object.values(publishStateByDesignId).find(
-    (state) => state.scheduledFor,
-  )?.scheduledFor ?? null;
+  const scheduledSlot =
+    Object.values(publishStateByDesignId).find((state) => state.scheduledFor)?.scheduledFor ?? null;
   const schedulePublishAt =
     variantQuota?.decision === "SCHEDULE" && !hasPublishingListings
       ? variantQuota.scheduledFor
       : null;
   const quotaBlocksPublish = variantQuota?.decision === "TOO_LARGE";
-  const completedListingsCount = designPublishEntries.filter((entry) => entry.publish.status === "SUCCESS").length;
-  const overallDisplayLabel = hasPublishErrors ? "Cần xử lý"
-    : allListingsPublished ? "Hoàn tất"
-      : waitingForShopify ? "Chờ đồng bộ Shopify"
-        : hasPublishingListings ? "Đang publish Printify" : "Chưa publish";
+  const completedListingsCount = designPublishEntries.filter(
+    (entry) => entry.publish.status === "SUCCESS",
+  ).length;
+  const overallDisplayLabel = hasPublishErrors
+    ? "Cần xử lý"
+    : allListingsPublished
+      ? "Hoàn tất"
+      : waitingForShopify
+        ? "Chờ đồng bộ Shopify"
+        : hasPublishingListings
+          ? "Đang publish Printify"
+          : "Chưa publish";
   const canPublish = Boolean(
     localChecklist?.readyToPublish &&
       selectedDraftDesigns.length > 0 &&
@@ -953,16 +969,16 @@ export default function Step5ReviewPage() {
   const publishButtonLabel = scheduledSlot
     ? `Đã hẹn publish lúc ${formatQuotaTime(scheduledSlot)}`
     : schedulePublishAt
-    ? `Hẹn publish lúc ${formatQuotaTime(schedulePublishAt)}`
-    : hasPublishingListings
-    ? waitingForShopify
-      ? "Chờ đồng bộ Shopify"
-      : hasRetryingListings
-        ? "Đang publish lại..."
-        : "Đang publish..."
-    : allListingsPublished
-      ? `Đã publish ${summaryListingsCount} listings`
-      : `Publish ${summaryListingsCount} listings`;
+      ? `Hẹn publish lúc ${formatQuotaTime(schedulePublishAt)}`
+      : hasPublishingListings
+        ? waitingForShopify
+          ? "Chờ đồng bộ Shopify"
+          : hasRetryingListings
+            ? "Đang publish lại..."
+            : "Đang publish..."
+        : allListingsPublished
+          ? `Đã publish ${summaryListingsCount} listings`
+          : `Publish ${summaryListingsCount} listings`;
 
   useEffect(() => {
     if (!draftId || !hasPublishingListings) return;
@@ -1222,7 +1238,7 @@ export default function Step5ReviewPage() {
 
         const listingScheduledFor =
           !listing.alreadyPublished && listing.status === "PUBLISHING"
-            ? data.scheduledFor ?? null
+            ? (data.scheduledFor ?? null)
             : null;
         const baseLogs = listingScheduledFor
           ? [
@@ -1643,7 +1659,7 @@ export default function Step5ReviewPage() {
                 style={{ marginTop: 8, overflowX: "auto" }}
               >
                 {activeMockups.map((mockup, idx) => {
-                  const thumbnailUrl = toPublicUrl(mockup.compositeUrl);
+                  const thumbnailUrl = toPublicUrl(mockup.thumbnailPath || mockup.compositeUrl);
                   const thumbnailColorHex =
                     colorHexLookup.get(normalizeColorName(mockup.colorName)) ??
                     "var(--bg-tertiary)";
@@ -2161,7 +2177,9 @@ export default function Step5ReviewPage() {
                     : entry.publish.status === "ERROR"
                       ? "badge-danger"
                       : entry.publish.status === "PUBLISHING"
-                        ? hasPublishedPrintify(entry.publish) ? "badge-info" : "badge-warning"
+                        ? hasPublishedPrintify(entry.publish)
+                          ? "badge-info"
+                          : "badge-warning"
                         : "badge-info";
 
                 return (

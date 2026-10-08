@@ -149,6 +149,17 @@ export async function loadMockupGenerationContext(draftId: string, tenantId: str
   });
 
   if (!draft) throw new MockupGenerationError("Draft not found", 404);
+  const draftDesignAssets = [
+    ...(draft.design ? [draft.design] : []),
+    ...draft.draftDesigns.map((draftDesign) => draftDesign.design),
+  ];
+  if (draftDesignAssets.some((design) => design.assetRetentionState !== "RETAINED")) {
+    throw new MockupGenerationError(
+      "Design này đã được dọn asset sau khi listing thành công nên không thể tạo mockup lại.",
+      409,
+      "DESIGN_ASSETS_PURGED",
+    );
+  }
   return { draft, tenantId };
 }
 

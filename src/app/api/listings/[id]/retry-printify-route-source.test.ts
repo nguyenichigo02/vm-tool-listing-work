@@ -36,4 +36,10 @@ describe("listing retry route queue contract", () => {
     assert.doesNotMatch(source, /runPublishWorker/);
     assert.doesNotMatch(source, /runPrintifyStage/);
   });
+
+  it("locks linked designs and refuses retry after local assets are purged", () => {
+    assert.match(source, /retainListingDesignAssets\(tx, listing\)/);
+    assert.match(source, /DESIGN_ASSETS_PURGED/);
+    assert.match(source, /lockDesignAssetRetention\(tx, designIds\)/);
+  });
 });
