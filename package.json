@@ -26,6 +26,7 @@
     "mailbox:backfill-shopify-order-archive": "tsx scripts/backfill-shopify-order-auto-archive.ts",
     "ai-hub:codex-web:sync": "node scripts/sync-codex-web-fork.mjs",
     "inkhub:backfill-costs": "tsx scripts/backfill-inkhub-order-costs.ts",
+    "retention:dry-run": "tsx scripts/run-listing-asset-retention.ts",
     "triple-whale:repair-financials": "tsx scripts/resync-triple-whale-financials.ts",
     "worker": "npx tsx start-worker.ts"
   },
