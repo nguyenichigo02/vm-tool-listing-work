@@ -228,6 +228,7 @@ interface ColorMockupCardGridProps {
   generateButtonLabel: string;
   hasRenderedMockups: boolean;
   onNextStep: () => Promise<void>;
+  nextStepDisabled?: boolean;
   onDeselectColor?: (colorId: string) => void;
   onMockupsStale?: () => void;
   onMockupCoverageChanged?: (colorId: string) => void;
@@ -250,6 +251,7 @@ export function ColorMockupCardGrid({
   generateButtonLabel,
   hasRenderedMockups,
   onNextStep,
+  nextStepDisabled = false,
   onDeselectColor,
   onMockupsStale,
   onMockupCoverageChanged,
@@ -548,8 +550,8 @@ export function ColorMockupCardGrid({
             {generateButtonLabel}
           </button>
           {hasRenderedMockups && (
-            <button type="button" className="btn btn-primary" onClick={onNextStep} disabled={isGenerating}
-              style={isGenerating ? { opacity: 0.5, cursor: "not-allowed" } : {}}>
+            <button type="button" className="btn btn-primary" onClick={onNextStep} disabled={isGenerating || nextStepDisabled}
+              style={isGenerating || nextStepDisabled ? { opacity: 0.5, cursor: "not-allowed" } : {}}>
               Tiếp theo <ArrowRight size={14} />
             </button>
           )}

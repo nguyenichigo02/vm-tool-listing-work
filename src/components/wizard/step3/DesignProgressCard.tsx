@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import NextImage from "next/image";
+import type { WizardVariantUnit } from "@/lib/wizard/variant-readiness";
 import { Image as ImageIcon } from "lucide-react";
 
 type DesignJobState = {
@@ -23,6 +24,7 @@ type SelectedDesign = {
 };
 
 type Props = {
+  variantByDesignId?: Map<string, WizardVariantUnit>;
   designs: SelectedDesign[];
   jobsByDesignId: Map<string, DesignJobState>;
   activeDraftDesignId: string | null;
@@ -34,6 +36,7 @@ type Props = {
 
 export function DesignProgressCard({
   designs,
+  variantByDesignId,
   jobsByDesignId,
   activeDraftDesignId,
   onSelectDesign,
@@ -54,7 +57,10 @@ export function DesignProgressCard({
 
   if (designs.length === 0) return null;
 
-  const overallCompleted = Array.from(jobsByDesignId.values()).reduce((sum, j) => sum + j.completed, 0);
+  const overallCompleted = Array.from(jobsByDesignId.values()).reduce(
+    (sum, j) => sum + j.completed,
+    0,
+  );
   const overallTotal = Array.from(jobsByDesignId.values()).reduce((sum, j) => sum + j.total, 0);
   const isGenerating = generationStartedAt !== null;
 
@@ -94,6 +100,7 @@ export function DesignProgressCard({
       {designs.length > 1 && (
         <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
           {designs.map((entry, index) => {
+            const variant = variantByDesignId?.get(entry.id);
             const state = jobsByDesignId.get(entry.id);
             const isActive = entry.id === activeDraftDesignId || (!activeDraftDesignId && index === 0);
             const thumbUrl = designPreviewUrls[entry.designId] ?? null;
@@ -104,7 +111,14 @@ export function DesignProgressCard({
                 type="button"
                 className={isActive ? "btn btn-primary" : "btn btn-secondary"}
                 onClick={() => onSelectDesign(entry.id)}
-                style={{ display: "inline-flex", alignItems: "center", gap: 8, minHeight: 42, padding: "6px 10px", flexShrink: 0 }}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  minHeight: 42,
+                  padding: "6px 10px",
+                  flexShrink: 0,
+                }}
               >
                 <span
                   style={{
@@ -125,9 +139,25 @@ export function DesignProgressCard({
                     <ImageIcon size={12} style={{ opacity: 0.35 }} />
                   )}
                 </span>
-                <span style={{ maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <span
+                  style={{
+                    maxWidth: 160,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
                   {label}
                 </span>
+                {variant && (variant.exceeded || variant.selectedCount === 0) && (
+                  <span
+                    className="badge badge-danger"
+                    title={`${variant.label}: ${variant.selectedCount}/${variant.limit}`}
+                  >
+                    {variant.selectedCount}/{variant.limit}
+                    {variant.exceeded ? ` · vượt ${variant.excessCount}` : " · chưa chọn size"}
+                  </span>
+                )}
                 {state?.status && (
                   <span className="badge" style={{ fontSize: "0.62rem", opacity: 0.8 }}>
                     {statusLabel(state.status)}
@@ -156,7 +186,15 @@ export function DesignProgressCard({
               <div key={entry.id} style={{ display: "grid", gap: 6 }}>
                 <div className="flex items-center justify-between gap-3" style={{ minWidth: 0 }}>
                   <div style={{ minWidth: 0 }}>
-                    <strong style={{ display: "block", fontSize: "0.82rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <strong
+                      style={{
+                        display: "block",
+                        fontSize: "0.82rem",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
                       {label}
                     </strong>
                     <p style={{ margin: "2px 0 0", fontSize: "0.72rem", opacity: 0.55 }}>
@@ -166,12 +204,26 @@ export function DesignProgressCard({
                     </p>
                   </div>
                   {state.errorMessage && (
-                    <span style={{ fontSize: "0.72rem", color: "var(--color-danger, #dc2626)", maxWidth: 220, textAlign: "right" }}>
+                    <span
+                      style={{
+                        fontSize: "0.72rem",
+                        color: "var(--color-danger, #dc2626)",
+                        maxWidth: 220,
+                        textAlign: "right",
+                      }}
+                    >
                       {state.errorMessage}
                     </span>
                   )}
                 </div>
-                <div style={{ height: 8, borderRadius: 999, backgroundColor: "var(--bg-tertiary)", overflow: "hidden" }}>
+                <div
+                  style={{
+                    height: 8,
+                    borderRadius: 999,
+                    backgroundColor: "var(--bg-tertiary)",
+                    overflow: "hidden",
+                  }}
+                >
                   <div
                     style={{
                       width: `${percent}%`,

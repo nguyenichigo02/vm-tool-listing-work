@@ -1412,7 +1412,7 @@ export default function Step5ReviewPage() {
                   : "Chưa kiểm tra được số lượng biến thể Printify"
               }
               linkLabel="Quay lại chọn màu/size"
-              linkHref={`/wizard/${draftId}/step-3`}
+              linkHref={`/wizard/${draftId}/step-3#variant-limit-warning`}
             />
           </div>
         </div>
