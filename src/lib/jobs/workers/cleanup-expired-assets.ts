@@ -22,6 +22,7 @@ export async function cleanupExpiredAssets(): Promise<{
     where: {
       status: "DELETED",
       deletedAt: { lt: cutoff },
+      assetRetentionState: "RETAINED",
     },
     select: {
       id: true,

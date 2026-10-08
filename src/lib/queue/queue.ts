@@ -46,6 +46,7 @@ const globalForQueues = globalThis as unknown as {
   gmailThreadActionsQueue?: Queue;
   mailboxReplyQueue?: Queue;
   mailboxReplyConfirmationQueue?: Queue;
+  listingAssetRetentionQueue?: Queue;
 };
 
 const DEFAULT_JOB_OPTIONS = {
@@ -143,6 +144,7 @@ export const GMAIL_LABEL_OPERATIONS_QUEUE_NAME = "gmail-label-operations";
 export const GMAIL_THREAD_ACTIONS_QUEUE_NAME = "gmail-thread-actions";
 export const MAILBOX_REPLY_QUEUE_NAME = "mailbox-reply";
 export const MAILBOX_REPLY_CONFIRMATION_QUEUE_NAME = "mailbox-reply-confirmation";
+export const LISTING_ASSET_RETENTION_QUEUE_NAME = "listing-asset-retention";
 
 export function getMailboxSyncQueue(): Queue {
   if (!globalForQueues.mailboxSyncQueue) {
@@ -293,4 +295,21 @@ export function getMailboxReplyConfirmationQueue(): Queue {
     });
   }
   return globalForQueues.mailboxReplyConfirmationQueue;
+}
+
+export function getListingAssetRetentionQueue(): Queue {
+  if (!globalForQueues.listingAssetRetentionQueue) {
+    globalForQueues.listingAssetRetentionQueue = new Queue(LISTING_ASSET_RETENTION_QUEUE_NAME, {
+      connection: redisConnection,
+      defaultJobOptions: {
+        attempts: 1,
+        removeOnComplete: 50,
+        removeOnFail: 50,
+      },
+    });
+    globalForQueues.listingAssetRetentionQueue.on("error", (err) => {
+      console.error("[Queue/listing-asset-retention] Redis error:", err.message);
+    });
+  }
+  return globalForQueues.listingAssetRetentionQueue;
 }

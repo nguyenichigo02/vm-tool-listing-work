@@ -106,6 +106,13 @@ test("publish worker starts with maxStartedAttempts and lifecycle logging", () =
   assert.match(source, /worker\.on\("stalled"/);
 });
 
+test("publish worker refuses attempts whose design assets entered retention purge", () => {
+  assert.match(source, /await assertListingDesignAssetsRetained\(/);
+  assert.match(source, /async function assertListingDesignAssetsRetained/);
+  assert.match(source, /design\.assetRetentionState !== "RETAINED"/);
+  assert.match(source, /new UnrecoverableError\(/);
+});
+
 test("standalone worker starts publish worker and outbox dispatcher", () => {
   assert.match(startWorkerSource, /startPublishWorker/);
   assert.match(startWorkerSource, /startPublishOutboxDispatcher/);

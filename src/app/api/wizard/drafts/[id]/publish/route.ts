@@ -4,6 +4,7 @@
 
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
+import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
 import { validateSession } from "@/lib/auth/session";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
@@ -34,6 +35,7 @@ import {
 } from "./variant-limit-response";
 
 class DraftChangedDuringPublishError extends Error {}
+class DesignAssetsPurgedError extends Error {}
 
 class VariantQuotaRejectedError extends Error {
   constructor(public readonly view: VariantQuotaView) {
@@ -353,6 +355,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "Draft not found" }, { status: 404 });
   }
 
+  const linkedDesigns = [
+    ...(draft.design ? [draft.design] : []),
+    ...draft.draftDesigns.map((entry) => entry.design),
+    ...draft.designPairs.flatMap((pair) => [pair.lightDesign.design, pair.darkDesign.design]),
+  ];
+  if (linkedDesigns.some((design) => design.assetRetentionState !== "RETAINED")) {
+    return NextResponse.json(
+      {
+        error: "Design đã được dọn asset sau khi listing thành công và không thể publish lại.",
+        code: "DESIGN_ASSETS_PURGED",
+      },
+      { status: 409 },
+    );
+  }
+
   const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
   if (access.state === "SUCCESS") {
     return NextResponse.json(
@@ -485,6 +502,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       );
       if (!lockedDraft || lockedDraft.updatedAt.getTime() !== draft.updatedAt.getTime()) {
         throw new DraftChangedDuringPublishError();
+      }
+
+      const retentionDesignIds = selectedDraftDesigns.map((entry) => entry.designId);
+      await lockDesignAssetRetention(tx, retentionDesignIds);
+      const retainedDesigns = await tx.design.findMany({
+        where: { id: { in: retentionDesignIds }, assetRetentionState: "RETAINED" },
+        select: { id: true },
+      });
+      if (retainedDesigns.length !== new Set(retentionDesignIds).size) {
+        throw new DesignAssetsPurgedError();
       }
 
       await tx.$executeRaw(
@@ -695,6 +722,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       return { listings: createdListings, variantQuota: quota, scheduledFor };
     });
   } catch (error) {
+    if (error instanceof DesignAssetsPurgedError) {
+      return NextResponse.json(
+        {
+          error: "Design đã được dọn asset sau khi listing thành công và không thể publish lại.",
+          code: "DESIGN_ASSETS_PURGED",
+        },
+        { status: 409 },
+      );
+    }
     if (error instanceof DraftChangedDuringPublishError) {
       return NextResponse.json(draftChangedDuringPublishBody(), { status: 409 });
     }

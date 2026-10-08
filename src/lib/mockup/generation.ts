@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
 import { isMockupFallbackForcedForDev } from "@/lib/config/runtime-controls";
 import { prisma } from "@/lib/db";
 import type { EffectiveColorGroup } from "@/lib/designs/color-classifier";
@@ -66,6 +67,31 @@ export type BatchMockupJobFailure = {
   designName: string;
   error: string;
 };
+
+/**
+ * Create a MockupJob only while the owning design is still RETAINED. Takes the same
+ * advisory lock as the retention claim transaction so a job can never be enqueued on a
+ * design that just entered purge between context load and job creation.
+ */
+async function createMockupJobRetainingDesignAssets(
+  designId: string,
+  data: Prisma.MockupJobUncheckedCreateInput,
+) {
+  return prisma.$transaction(async (tx) => {
+    await lockDesignAssetRetention(tx, [designId]);
+    const retained = await tx.design.count({
+      where: { id: designId, assetRetentionState: "RETAINED" },
+    });
+    if (retained !== 1) {
+      throw new MockupGenerationError(
+        "Design này đã được dọn asset sau khi listing thành công nên không thể tạo mockup lại.",
+        409,
+        "DESIGN_ASSETS_PURGED",
+      );
+    }
+    return tx.mockupJob.create({ data });
+  });
+}
 
 export type PreparedMockupGeneration = {
   template: NonNullable<MockupGenerationContext["draft"]["template"]>;
@@ -149,6 +175,17 @@ export async function loadMockupGenerationContext(draftId: string, tenantId: str
   });
 
   if (!draft) throw new MockupGenerationError("Draft not found", 404);
+  const draftDesignAssets = [
+    ...(draft.design ? [draft.design] : []),
+    ...draft.draftDesigns.map((draftDesign) => draftDesign.design),
+  ];
+  if (draftDesignAssets.some((design) => design.assetRetentionState !== "RETAINED")) {
+    throw new MockupGenerationError(
+      "Design này đã được dọn asset sau khi listing thành công nên không thể tạo mockup lại.",
+      409,
+      "DESIGN_ASSETS_PURGED",
+    );
+  }
   return { draft, tenantId };
 }
 
@@ -516,18 +553,16 @@ export async function createMockupJobForDraftDesign(
     });
   }
 
-  const mockupJob = await prisma.mockupJob.create({
-    data: {
-      generationKey,
-      draftId: draft.id,
-      draftDesignId: draftDesign.id,
-      designId: draftDesign.designId,
-      status: "running",
-      totalImages: 0,
-      placementSnapshot: prepared.placementSnapshot,
-      colorFilterIds: colorFilter.colorIds as Prisma.InputJsonValue,
-      colorGroup: colorFilter.colorGroup,
-    },
+  const mockupJob = await createMockupJobRetainingDesignAssets(draftDesign.designId, {
+    generationKey,
+    draftId: draft.id,
+    draftDesignId: draftDesign.id,
+    designId: draftDesign.designId,
+    status: "running",
+    totalImages: 0,
+    placementSnapshot: prepared.placementSnapshot,
+    colorFilterIds: colorFilter.colorIds as Prisma.InputJsonValue,
+    colorGroup: colorFilter.colorGroup,
   });
 
   await getPrintifyMockupQueue().add("poll-printify-mockups", {
@@ -704,20 +739,18 @@ export async function createCustomMockupJobForDraftDesign(
   const hasPending = completedCount < rows.length;
 
   // Create the mockup job
-  const mockupJob = await prisma.mockupJob.create({
-    data: {
-      generationKey,
-      draftId: draft.id,
-      draftDesignId: draftDesign.id,
-      designId: draftDesign.designId,
-      status: hasPending ? "running" : "completed",
-      totalImages: rows.length,
-      completedImages: completedCount,
-      failedImages: 0,
-      placementSnapshot: prepared.placementSnapshot,
-      colorFilterIds: colorFilter.colorIds as Prisma.InputJsonValue,
-      colorGroup: colorFilter.colorGroup,
-    },
+  const mockupJob = await createMockupJobRetainingDesignAssets(draftDesign.designId, {
+    generationKey,
+    draftId: draft.id,
+    draftDesignId: draftDesign.id,
+    designId: draftDesign.designId,
+    status: hasPending ? "running" : "completed",
+    totalImages: rows.length,
+    completedImages: completedCount,
+    failedImages: 0,
+    placementSnapshot: prepared.placementSnapshot,
+    colorFilterIds: colorFilter.colorIds as Prisma.InputJsonValue,
+    colorGroup: colorFilter.colorGroup,
   });
 
   // Write image rows

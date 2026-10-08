@@ -73,6 +73,10 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         UPLOAD_DIR,
+        LISTING_ASSET_RETENTION_SCHEDULER_ENABLED:
+          process.env.LISTING_ASSET_RETENTION_SCHEDULER_ENABLED || "true",
+        LISTING_ASSET_RETENTION_DELETE_ENABLED:
+          process.env.LISTING_ASSET_RETENTION_DELETE_ENABLED || "false",
       },
       error_file: "./logs/pm2/mockupai-worker-error.log",
       out_file: "./logs/pm2/mockupai-worker-out.log",

@@ -2,10 +2,7 @@ import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 
-export async function PATCH(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -15,7 +12,13 @@ export async function PATCH(
   const body = (await request.json().catch(() => ({}))) as { storeId?: string | null };
 
   const design = await prisma.design.findFirst({
-    where: { id, tenantId: session.tenantId, status: "ACTIVE", deletedAt: null },
+    where: {
+      id,
+      tenantId: session.tenantId,
+      status: "ACTIVE",
+      deletedAt: null,
+      assetRetentionState: "RETAINED",
+    },
     select: { id: true },
   });
 

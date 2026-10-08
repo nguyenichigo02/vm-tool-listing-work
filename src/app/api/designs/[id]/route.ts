@@ -4,15 +4,12 @@
  */
 
 import { NextResponse } from "next/server";
+import { logAudit } from "@/lib/audit";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { getStorage } from "@/lib/storage/local-disk";
-import { logAudit } from "@/lib/audit";
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -32,15 +29,18 @@ export async function GET(
 
   return NextResponse.json({
     ...design,
-    previewUrl: design.previewPath ? storage.getPublicUrl(design.previewPath) : null,
-    originalUrl: storage.getPublicUrl(design.storagePath),
+    storagePath: design.assetRetentionState === "RETAINED" ? design.storagePath : "",
+    previewPath: design.assetRetentionState === "RETAINED" ? design.previewPath : null,
+    previewUrl:
+      design.assetRetentionState === "RETAINED" && design.previewPath
+        ? storage.getPublicUrl(design.previewPath)
+        : null,
+    originalUrl:
+      design.assetRetentionState === "RETAINED" ? storage.getPublicUrl(design.storagePath) : null,
   });
 }
 
-export async function DELETE(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -59,6 +59,13 @@ export async function DELETE(
 
   if (design.status === "DELETED") {
     return NextResponse.json({ error: "Design đã bị xóa" }, { status: 400 });
+  }
+
+  if (design.assetRetentionState !== "RETAINED") {
+    return NextResponse.json(
+      { error: "Design này đã được dọn asset và chỉ còn metadata listing." },
+      { status: 409 },
+    );
   }
 
   // Block delete if design is used in active listings

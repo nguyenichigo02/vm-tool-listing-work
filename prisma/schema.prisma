@@ -563,6 +563,8 @@ model Design {
   mimeType         String       @map("mime_type")
   status           DesignStatus @default(ACTIVE)
   deletedAt        DateTime?    @map("deleted_at")
+  assetRetentionState DesignAssetRetentionState @default(RETAINED) @map("asset_retention_state")
+  assetsPurgedAt   DateTime?    @map("assets_purged_at")
   createdAt        DateTime     @default(now()) @map("created_at")
   updatedAt        DateTime     @updatedAt @map("updated_at")
 
@@ -571,11 +573,35 @@ model Design {
   wizardDrafts WizardDraft[]
   draftDesigns WizardDraftDesign[]
   mockupJobs   MockupJob[]
+  assetPurge   DesignAssetPurge?
 
   @@index([tenantId, status])
   @@index([tenantId, storeId, status])
   @@index([tenantId, name])
+  @@index([status, assetRetentionState, id])
   @@map("designs")
+}
+
+enum DesignAssetRetentionState {
+  RETAINED
+  PURGING
+  PURGED
+}
+
+model DesignAssetPurge {
+  designId       String    @id @map("design_id")
+  sourceKeys     String[]  @default([]) @map("source_keys")
+  deletedKeys    String[]  @default([]) @map("deleted_keys")
+  leaseToken     String?   @map("lease_token")
+  leaseExpiresAt DateTime? @map("lease_expires_at")
+  lastError      String?   @map("last_error")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  design Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+
+  @@index([leaseExpiresAt])
+  @@map("design_asset_purges")
 }
 
 enum DesignStatus {
@@ -737,6 +763,7 @@ model MockupImage {
   viewPosition     String   @map("view_position")
   sourceUrl        String   @map("source_url")
   compositeUrl     String?  @map("composite_url")
+  thumbnailPath    String?  @map("thumbnail_path")
   compositeStatus  String   @default("pending") @map("composite_status") // pending | processing | completed | failed
   compositeError   String?  @map("composite_error")
   included         Boolean  @default(false)

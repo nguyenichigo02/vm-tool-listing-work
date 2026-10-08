@@ -1,6 +1,27 @@
 import type { Worker } from "bullmq";
-import dotenv from "dotenv";
 import Redis from "ioredis";
+import "./src/lib/env/standalone-worker-env";
+import { startInkhubOrderSyncWorker } from "./src/lib/jobs/workers/inkhub-order-sync-worker";
+import {
+  startGmailLabelOperationsWorker,
+  startGmailThreadActionWorker,
+  startGmailThreadRepairWorker,
+  startMailboxBackfillWorker,
+  startMailboxReplyConfirmationWorker,
+  startMailboxReplyWorker,
+  startMailboxResponseMetricsWorker,
+  startMailboxSyncWorker,
+} from "./src/lib/jobs/workers/mailbox-sync-worker";
+import { startPublishWorker } from "./src/lib/jobs/workers/publish-worker";
+import { startTripleWhaleSyncWorker } from "./src/lib/jobs/workers/triple-whale-sync-worker";
+import {
+  startPrintifyCatalogRefreshWorker,
+  startPrintifyCommercialRefreshWorker,
+  startPrintifyMockupPollWorker,
+} from "./src/lib/mockup/printify-poll-worker";
+import { startMockupCompositeWorker } from "./src/lib/mockup/worker";
+import { startPublishOutboxDispatcher } from "./src/lib/publish/outbox";
+import { startListingAssetRetentionWorker } from "./src/lib/queue/workers/listing-asset-retention-worker";
 
 type ClosableWorker = Pick<Worker, "close" | "on">;
 
@@ -20,8 +41,7 @@ let mailboxReplyWorker: ClosableWorker | null = null;
 let mailboxReplyConfirmationWorker: ClosableWorker | null = null;
 let publishWorker: ClosableWorker | null = null;
 let publishOutboxDispatcher: { close: () => Promise<void> } | null = null;
-
-loadStandaloneWorkerEnv();
+let listingAssetRetentionWorker: ClosableWorker | null = null;
 
 console.log("Starting BullMQ workers...");
 
@@ -30,51 +50,11 @@ startWorkers().catch((error) => {
   process.exit(1);
 });
 
-function loadStandaloneWorkerEnv() {
-  dotenv.config({ path: ".env" });
-
-  if (process.env.NODE_ENV !== "production") {
-    dotenv.config({ path: ".env.local", override: true });
-  }
-
+async function startWorkers() {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is required for the standalone worker process.");
   }
-}
-
-async function startWorkers() {
   await assertRedisWritable();
-
-  const [
-    { startMockupCompositeWorker },
-    {
-      startPrintifyMockupPollWorker,
-      startPrintifyCatalogRefreshWorker,
-      startPrintifyCommercialRefreshWorker,
-    },
-    { startTripleWhaleSyncWorker },
-    { startInkhubOrderSyncWorker },
-    {
-      startMailboxSyncWorker,
-      startGmailThreadRepairWorker,
-      startMailboxBackfillWorker,
-      startMailboxResponseMetricsWorker,
-      startGmailLabelOperationsWorker,
-      startGmailThreadActionWorker,
-      startMailboxReplyConfirmationWorker,
-      startMailboxReplyWorker,
-    },
-    { startPublishWorker },
-    { startPublishOutboxDispatcher },
-  ] = await Promise.all([
-    import("./src/lib/mockup/worker"),
-    import("./src/lib/mockup/printify-poll-worker"),
-    import("./src/lib/jobs/workers/triple-whale-sync-worker"),
-    import("./src/lib/jobs/workers/inkhub-order-sync-worker"),
-    import("./src/lib/jobs/workers/mailbox-sync-worker"),
-    import("./src/lib/jobs/workers/publish-worker"),
-    import("./src/lib/publish/outbox"),
-  ]);
 
   mockupWorker = startMockupCompositeWorker();
   printifyMockupPollWorker = startPrintifyMockupPollWorker();
@@ -92,6 +72,7 @@ async function startWorkers() {
   mailboxReplyConfirmationWorker = startMailboxReplyConfirmationWorker();
   publishWorker = startPublishWorker();
   publishOutboxDispatcher = startPublishOutboxDispatcher();
+  listingAssetRetentionWorker = await startListingAssetRetentionWorker();
 
   mockupWorker.on("ready", () => {
     console.log("Mockup composite worker is ready and listening to queue.");
@@ -161,6 +142,12 @@ async function startWorkers() {
       error: error instanceof Error ? error.message : String(error),
     });
   });
+  listingAssetRetentionWorker.on("ready", () => {
+    console.log("Listing asset retention worker is ready and listening to queue.");
+  });
+  listingAssetRetentionWorker.on("error", (error) => {
+    console.error("Listing asset retention worker error:", error);
+  });
 
   console.log("Publish outbox dispatcher is ready.");
 }
@@ -209,6 +196,7 @@ async function shutdown() {
     mailboxReplyConfirmationWorker?.close(),
     publishWorker?.close(),
     publishOutboxDispatcher?.close(),
+    listingAssetRetentionWorker?.close(),
   ]);
   process.exit(0);
 }

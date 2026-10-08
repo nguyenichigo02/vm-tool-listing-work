@@ -42,6 +42,12 @@ describe("wizard publish route queue contract", () => {
     assert.doesNotMatch(source, /runPublishWorkersWithConcurrency/);
   });
 
+  it("locks design assets and refuses publish after retention purge", () => {
+    assert.match(source, /assetRetentionState !== "RETAINED"/);
+    assert.match(source, /lockDesignAssetRetention\(tx, retentionDesignIds\)/);
+    assert.match(source, /DesignAssetsPurgedError/);
+  });
+
   it("runs variant preflight before the transaction", () => {
     const preflightIndex = source.indexOf("await loadDraftVariantPreflight");
     const transactionIndex = source.indexOf("await prisma.$transaction");
