@@ -3,6 +3,7 @@ import {
   getExpectedPrintifyArtworkIds,
   getRetentionBlockReason,
   isDesignUploadAssetKey,
+  isMockupJobOwnedByDesign,
   isRetentionOwnedAssetKey,
   isSafeStorageKey,
   maxListingThumbnailEdge,
@@ -125,6 +126,25 @@ describe("listing asset retention policy", () => {
     expect(maxListingThumbnailEdge("20")).toBe(128);
     expect(maxListingThumbnailEdge("1200")).toBe(768);
     expect(maxListingThumbnailEdge("invalid")).toBe(384);
+  });
+
+  it("attributes mockup jobs to a design via designId or its draft design", () => {
+    expect(isMockupJobOwnedByDesign({ designId: "design-1" }, "design-1")).toBe(true);
+    expect(
+      isMockupJobOwnedByDesign(
+        { designId: null, draftDesign: { designId: "design-1" } },
+        "design-1",
+      ),
+    ).toBe(true);
+    expect(
+      isMockupJobOwnedByDesign(
+        { designId: "design-2", draftDesign: { designId: "design-2" } },
+        "design-1",
+      ),
+    ).toBe(false);
+    expect(isMockupJobOwnedByDesign({ designId: null, draftDesign: null }, "design-1")).toBe(
+      false,
+    );
   });
 
   it("requires the exact Printify artwork IDs for a listing, including both sides of a pair", () => {

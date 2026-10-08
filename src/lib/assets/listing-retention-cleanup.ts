@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, rename, stat } from "node:fs/promises";
 import type { DesignAssetRetentionState, Prisma } from "@prisma/client";
 import sharp from "sharp";
 import { prisma } from "@/lib/db";
@@ -14,6 +14,7 @@ import {
   getExpectedPrintifyArtworkIds,
   getRetentionBlockReason,
   isDesignUploadAssetKey,
+  isMockupJobOwnedByDesign,
   isRetentionOwnedAssetKey,
   isSafeStorageKey,
   maxListingThumbnailEdge,
@@ -83,7 +84,7 @@ const retentionListingSelect = {
 } satisfies Prisma.ListingSelect;
 
 const retentionMockupJobInclude = {
-  include: { images: true },
+  include: { images: true, draftDesign: { select: { designId: true } } },
 } satisfies Prisma.MockupJobDefaultArgs;
 
 const retentionDesignInclude = {
@@ -202,8 +203,10 @@ export async function runListingAssetRetention(input: {
   for (;;) {
     const batch = await prisma.design.findMany({
       where: {
-        status: "ACTIVE",
-        assetRetentionState: { in: ACTIVE_RETENTION_STATES },
+        OR: [
+          { status: "ACTIVE", assetRetentionState: { in: ACTIVE_RETENTION_STATES } },
+          { assetRetentionState: "PURGING" },
+        ],
         ...(cursor ? { id: { gt: cursor } } : {}),
       },
       orderBy: { id: "asc" },
@@ -251,25 +254,42 @@ async function processDesignCandidate(input: {
   if (mode === "delete" && result.deleteCandidates >= maxDesigns) return true;
   result.scannedDesigns++;
   const inventory = await loadDesignInventory(design);
-  const blockReason = getRetentionBlockReason({
-    listings: inventory.listings,
-    drafts: inventory.drafts,
-    mockupJobs: inventory.mockupJobs,
-    cutoff,
-  });
-  if (blockReason) {
-    recordSkip(result, blockReason);
-    return false;
+  const resumeManifest =
+    design.assetRetentionState === "PURGING"
+      ? await prisma.designAssetPurge.findUnique({
+          where: { designId: design.id },
+          select: { sourceKeys: true },
+        })
+      : null;
+  // A persisted manifest means a previous run already committed to this purge and
+  // may have deleted part of it; finish the stored manifest without re-checking
+  // eligibility so an interrupted purge can never wedge.
+  const resuming = Boolean(resumeManifest?.sourceKeys.length);
+
+  if (!resuming) {
+    const blockReason = getRetentionBlockReason({
+      listings: inventory.listings,
+      drafts: inventory.drafts,
+      mockupJobs: inventory.mockupJobs,
+      cutoff,
+    });
+    if (blockReason) {
+      recordSkip(result, blockReason);
+      return false;
+    }
   }
 
-  const latestJobs = latestJobsForDesign(inventory.mockupJobs);
+  const ownJobs = inventory.mockupJobs.filter((job) => isMockupJobOwnedByDesign(job, design.id));
+  const latestJobs = latestJobsForDesign(ownJobs);
   const visibleImages = latestJobs.flatMap((job) => job.images.filter((image) => image.included));
-  if (visibleImages.length === 0) {
+  if (!resuming && visibleImages.length === 0) {
     recordSkip(result, "NO_LISTING_IMAGES");
     return false;
   }
 
-  const sourceKeys = await inventorySourceKeys(inventory, visibleImages, mode, result);
+  const sourceKeys = resuming
+    ? [...(resumeManifest?.sourceKeys ?? [])].sort()
+    : await inventorySourceKeys(inventory, visibleImages, ownJobs, mode, result);
   if (!sourceKeys) return false;
   result.eligibleDesigns++;
   if (mode === "dry-run") {
@@ -291,11 +311,12 @@ async function processDesignCandidate(input: {
 async function inventorySourceKeys(
   inventory: DesignInventory,
   visibleImages: RetentionMockupImage[],
+  ownJobs: RetentionMockupJob[],
   mode: "dry-run" | "delete",
   result: ListingAssetRetentionRunResult,
 ): Promise<string[] | null> {
   try {
-    const sourceKeys = await collectSourceKeys(inventory, inventory.mockupJobs);
+    const sourceKeys = await collectSourceKeys(inventory, ownJobs);
     if (mode === "dry-run") {
       result.estimatedBytesToDelete += await sumStoredKeyBytes(sourceKeys);
       result.estimatedThumbnailBytes += await preflightListingThumbnails(visibleImages);
@@ -682,26 +703,32 @@ async function purgeDesignAssets(input: {
   if (!claimed) return { purged: false, deletedFiles: 0, deletedBytes: 0 };
 
   try {
-    const thumbnails = await createListingThumbnails(design.id, input.visibleImages);
+    const purge = await prisma.designAssetPurge.findUnique({ where: { designId: design.id } });
+    if (!purge || purge.leaseToken !== leaseToken) throw new Error("PURGE_LEASE_LOST");
+
+    // Once source files have already been deleted, a thumbnail that cannot be
+    // rebuilt must not block finishing the manifest.
+    const thumbnails = await createListingThumbnails(
+      design.id,
+      input.visibleImages,
+      leaseToken,
+      purge.deletedKeys.length > 0,
+    );
     for (const [imageId, thumbnailPath] of thumbnails) {
       await prisma.mockupImage.updateMany({ where: { id: imageId }, data: { thumbnailPath } });
     }
 
-    const purge = await prisma.designAssetPurge.findUnique({ where: { designId: design.id } });
-    if (!purge || purge.leaseToken !== leaseToken) throw new Error("PURGE_LEASE_LOST");
-
+    const ownJobIds = new Set(
+      input.inventory.mockupJobs
+        .filter((job) => isMockupJobOwnedByDesign(job, design.id))
+        .map((job) => job.id),
+    );
     let deletedFiles = 0;
     let deletedBytes = 0;
     for (const key of purge.sourceKeys) {
       await assertLease(design.id, leaseToken);
       if (purge.deletedKeys.includes(key)) continue;
-      if (
-        await hasExternalReference(
-          key,
-          design.id,
-          new Set(input.inventory.mockupJobs.map((job) => job.id)),
-        )
-      ) {
+      if (await hasExternalReference(key, design.id, ownJobIds)) {
         throw new Error("SHARED_ASSET_REFERENCE");
       }
       const bytes = await unlinkSafeStorageKey(getStorage(), key);
@@ -756,20 +783,26 @@ async function claimDesignPurge(input: {
       include: retentionDesignInclude,
     });
     if (!freshDesign || freshDesign.assetRetentionState === "PURGED") return false;
-    const freshInventory = await loadDesignInventory(freshDesign);
-    if (
-      getRetentionBlockReason({
-        listings: freshInventory.listings,
-        drafts: freshInventory.drafts,
-        mockupJobs: freshInventory.mockupJobs,
-        cutoff: input.cutoff,
-      })
-    ) {
-      return false;
-    }
 
     const existing = await tx.designAssetPurge.findUnique({ where: { designId } });
     if (existing?.leaseExpiresAt && existing.leaseExpiresAt > input.now) return false;
+
+    // A persisted manifest means a previous run already committed to this purge;
+    // resume it without re-checking eligibility so an interrupted purge always finishes.
+    const resuming = Boolean(existing?.sourceKeys.length);
+    if (!resuming) {
+      const freshInventory = await loadDesignInventory(freshDesign);
+      if (
+        getRetentionBlockReason({
+          listings: freshInventory.listings,
+          drafts: freshInventory.drafts,
+          mockupJobs: freshInventory.mockupJobs,
+          cutoff: input.cutoff,
+        })
+      ) {
+        return false;
+      }
+    }
 
     if (freshDesign.assetRetentionState === "RETAINED") {
       const transitioned = await tx.design.updateMany({
@@ -806,44 +839,78 @@ async function assertLease(designId: string, leaseToken: string): Promise<void> 
   if (renewed.count !== 1) throw new Error("PURGE_LEASE_LOST");
 }
 
+/**
+ * Reuse an already-written thumbnail: either the recorded path or the deterministic
+ * key (covers a crash between the atomic rename and the DB pointer update).
+ */
+async function findReusableThumbnail(
+  storage: LocalDiskStorage,
+  designId: string,
+  image: RetentionMockupImage,
+  key: string,
+  edge: number,
+): Promise<string | null> {
+  const candidate =
+    image.thumbnailPath?.startsWith(`listing-thumbnails/${designId}/`) === true
+      ? image.thumbnailPath
+      : key;
+  if (!isSafeStorageKey(candidate)) return null;
+  try {
+    const storedPath = await assertSafeExistingPath(storage, candidate);
+    const existing = await sharp(storedPath, { failOn: "error" }).metadata();
+    if (
+      existing.width &&
+      existing.height &&
+      existing.width <= edge &&
+      existing.height <= edge
+    ) {
+      return candidate;
+    }
+  } catch {
+    // Rebuild missing or invalid thumbnails from the still-retained source.
+  }
+  return null;
+}
+
 async function createListingThumbnails(
   designId: string,
   images: RetentionMockupImage[],
+  leaseToken: string,
+  tolerateMissingSource: boolean,
 ): Promise<Map<string, string>> {
   const paths = new Map<string, string>();
   const storage = getStorage();
   const edge = maxListingThumbnailEdge();
 
   for (const image of images) {
-    if (image.thumbnailPath) {
-      try {
-        if (
-          image.thumbnailPath.startsWith(`listing-thumbnails/${designId}/`) &&
-          isSafeStorageKey(image.thumbnailPath)
-        ) {
-          const storedPath = await assertSafeExistingPath(storage, image.thumbnailPath);
-          const existing = await sharp(storedPath, { failOn: "error" }).metadata();
-          if (
-            existing.width &&
-            existing.height &&
-            existing.width <= edge &&
-            existing.height <= edge
-          ) {
-            paths.set(image.id, image.thumbnailPath);
-            continue;
-          }
-        }
-      } catch {
-        // Rebuild missing or invalid thumbnails from the still-retained source.
-      }
-    }
-    const source = image.compositeUrl || image.sourceUrl;
-    if (!source || source.startsWith("mockup://")) throw new Error("LISTING_IMAGE_SOURCE_MISSING");
-    const sourceBuffer = await readThumbnailSource(storage, source);
-    const thumbnail = await buildThumbnailBuffer(sourceBuffer, edge);
+    await assertLease(designId, leaseToken);
     const key = `listing-thumbnails/${designId}/${image.id}.webp`;
     if (!isSafeStorageKey(key)) throw new Error("UNSAFE_THUMBNAIL_KEY");
-    await storage.putBuffer(key, thumbnail, "image/webp");
+    const reusable = await findReusableThumbnail(storage, designId, image, key, edge);
+    if (reusable) {
+      paths.set(image.id, reusable);
+      continue;
+    }
+    const source = image.compositeUrl || image.sourceUrl;
+    if (!source || source.startsWith("mockup://")) {
+      if (tolerateMissingSource) continue;
+      throw new Error("LISTING_IMAGE_SOURCE_MISSING");
+    }
+    let sourceBuffer: Buffer;
+    try {
+      sourceBuffer = await readThumbnailSource(storage, source);
+    } catch (error) {
+      if (tolerateMissingSource) continue;
+      throw error;
+    }
+    const thumbnail = await buildThumbnailBuffer(sourceBuffer, edge);
+    const tempKey = `${key}.tmp-${randomUUID()}`;
+    try {
+      await storage.putBuffer(tempKey, thumbnail, "image/webp");
+      await rename(await assertSafeExistingPath(storage, tempKey), storage.resolvePath(key));
+    } finally {
+      await storage.delete(tempKey).catch(() => undefined);
+    }
     paths.set(image.id, key);
   }
   return paths;
@@ -876,6 +943,8 @@ async function preflightListingThumbnails(images: RetentionMockupImage[]): Promi
     }
     const source = image.compositeUrl || image.sourceUrl;
     if (!source || source.startsWith("mockup://")) throw new Error("LISTING_IMAGE_SOURCE_MISSING");
+    // Dry-run must not hit provider hosts; remote sources stay unestimated.
+    if (!isSafeStorageKey(source)) continue;
     totalBytes += (await buildThumbnailBuffer(await readThumbnailSource(storage, source), edge))
       .length;
   }

@@ -36,6 +36,13 @@ export type RetentionMockupJobSnapshot = {
   status: string;
 };
 
+export function isMockupJobOwnedByDesign(
+  job: { designId: string | null; draftDesign?: { designId: string } | null },
+  designId: string,
+): boolean {
+  return job.designId === designId || job.draftDesign?.designId === designId;
+}
+
 export type RetentionArtworkImageOwner = {
   designId: string;
   printifyImageId: string | null;
