@@ -1,3 +1,5 @@
+export const DEFAULT_RETENTION_DAYS = 7;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const ACTIVE_PUBLISH_STATUSES = new Set([
@@ -101,7 +103,7 @@ export function getExpectedPrintifyArtworkIds(input: {
   return null;
 }
 
-export function retentionCutoff(now: Date, retentionDays = 30): Date {
+export function retentionCutoff(now: Date, retentionDays = DEFAULT_RETENTION_DAYS): Date {
   return new Date(now.getTime() - retentionDays * DAY_MS);
 }
 
@@ -171,9 +173,7 @@ export function getAbandonedPurgeBlockReason(input: {
 }): string | null {
   // Nothing may be in flight: an active attempt, publish job, outbox delivery
   // or mockup job means the flow is still alive and must not be cleaned up.
-  if (
-    input.mockupJobs.some((job) => ACTIVE_MOCKUP_STATUSES.has(job.status.toLowerCase()))
-  ) {
+  if (input.mockupJobs.some((job) => ACTIVE_MOCKUP_STATUSES.has(job.status.toLowerCase()))) {
     return "MOCKUP_JOB_ACTIVE";
   }
   for (const listing of input.listings) {

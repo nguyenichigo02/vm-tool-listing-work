@@ -12,6 +12,7 @@ import { getDecryptedTokens } from "@/lib/stores/store-service";
 import { lockDesignAssetRetention } from "./retention-lock";
 import {
   ABANDONED_BLOCK_REASONS,
+  DEFAULT_RETENTION_DAYS,
   getAbandonedPurgeBlockReason,
   getExpectedPrintifyArtworkIds,
   getRetentionBlockReason,
@@ -25,7 +26,6 @@ import {
 } from "./retention-policy";
 import { assertSafeExistingPath, unlinkSafeStorageKey } from "./retention-storage";
 
-const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_MAX_DESIGNS_PER_RUN = 25;
 const MAX_REMOTE_IMAGE_BYTES = 15 * 1024 * 1024;
 const LEASE_MS = 10 * 60 * 1000;

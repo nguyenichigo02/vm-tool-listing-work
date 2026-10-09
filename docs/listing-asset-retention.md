@@ -4,11 +4,11 @@ The weekly worker evaluates complete wizards, rather than individual designs.
 
 - Successful: every selected independent design / light-dark pair has an ACTIVE
   listing whose latest publish attempt succeeded. The final successful completion
-  must be at least 30 days old. Keep the wizard history, independent thumbnail
+  must be at least 7 days old. Keep the wizard history, independent thumbnail
   snapshot, listings, variants and orders; delete its intermediate wizard data,
   mockup jobs, publish attempts/jobs, and exclusively owned design records/files.
 - Abandoned: no successfully published listing and no linked Shopify product;
-  the wizard and its design/job/publish activity have been idle for at least 30 days.
+  the wizard and its design/job/publish activity have been idle for at least 7 days.
   Delete its local assets, failed listing records and wizard data.
 - Partial or previously published wizards, active jobs/attempts/outboxes, recent
   activity, shared artwork, library/template sources and external attachment

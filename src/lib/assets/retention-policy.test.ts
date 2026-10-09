@@ -13,7 +13,7 @@ import {
   retentionCutoff,
 } from "./retention-policy";
 
-const cutoff = new Date("2026-09-07T00:00:00.000Z");
+const cutoff = new Date("2026-09-30T00:00:00.000Z");
 
 function successfulListing(
   overrides: Partial<RetentionListingSnapshot> = {},
@@ -32,9 +32,9 @@ function successfulListing(
 }
 
 describe("listing asset retention policy", () => {
-  it("uses elapsed UTC time for the 30-day retention boundary", () => {
+  it("uses elapsed UTC time for the 7-day retention boundary", () => {
     expect(retentionCutoff(new Date("2026-10-07T00:00:00.000Z")).toISOString()).toBe(
-      "2026-09-07T00:00:00.000Z",
+      "2026-09-30T00:00:00.000Z",
     );
     expect(
       getRetentionBlockReason({

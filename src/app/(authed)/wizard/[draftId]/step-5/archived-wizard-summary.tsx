@@ -7,7 +7,7 @@ export function ArchivedWizardSummary({ snapshot }: { snapshot: WizardRetentionS
       <div>
         <h2 className="text-xl font-semibold">Listing đã publish thành công</h2>
         <p className="mt-2 text-sm">
-          Wizard đã hoàn tất hơn 30 ngày. Lịch sử và ảnh xem trước được giữ lại; ảnh gốc đã được
+          Wizard đã hoàn tất hơn 7 ngày. Lịch sử và ảnh xem trước được giữ lại; ảnh gốc đã được
           dọn.
         </p>
       </div>

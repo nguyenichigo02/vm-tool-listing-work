@@ -225,9 +225,15 @@ beforeEach(() => {
 });
 
 describe("wizard cleanup lifecycle", () => {
+  it("enforces a minimum of 7 days even with a shorter override", async () => {
+    database([sample()]);
+    const result = await runListingAssetRetention({ mode: "dry-run", now, retentionDays: 1 });
+    expect(result.cutoff).toBe("2026-10-02T00:00:00.000Z");
+  });
   it("dry-run estimates all local assets without DB/storage/provider writes", async () => {
     database([sample()]);
     const result = await runListingAssetRetention({ mode: "dry-run", now });
+    expect(result.cutoff).toBe("2026-10-02T00:00:00.000Z");
     expect(result.eligibleWizards).toBe(1);
     expect(result.estimatedBytesToDelete).toBe(500);
     expect(result.estimatedThumbnailBytes).toBeGreaterThan(0);

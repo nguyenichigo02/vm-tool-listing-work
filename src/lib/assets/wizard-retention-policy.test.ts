@@ -6,9 +6,9 @@ import {
   isWizardMockupKey,
 } from "./wizard-retention-policy";
 
-const old = new Date("2026-08-01T00:00:00Z");
-const cutoff = new Date("2026-09-09T00:00:00Z");
-const recent = new Date("2026-10-01T00:00:00Z");
+const old = new Date("2026-10-01T00:00:00Z");
+const cutoff = new Date("2026-10-02T00:00:00Z");
+const recent = new Date("2026-10-03T00:00:00Z");
 const listing: RetentionListingSnapshot = {
   id: "listing",
   status: "ACTIVE",
@@ -39,7 +39,7 @@ describe("wizard retention selection", () => {
       reason: "PARTIAL_OR_PREVIOUS_SUCCESS",
     });
   });
-  it("counts 30 days from the LAST successful completion", () => {
+  it("counts 7 days from the LAST successful completion", () => {
     const sample = input();
     sample.listings[1].publishAttempts[0].completedAt = recent;
     expect(classifyWizardRetention(sample)).toEqual({ reason: "RETENTION_NOT_REACHED" });

@@ -16,7 +16,12 @@ import {
   verifyProviderMedia,
 } from "./design-retention-cleanup";
 import { lockDesignAssetRetention, lockWizardAssetRetention } from "./retention-lock";
-import { isSafeStorageKey, maxListingThumbnailEdge, retentionCutoff } from "./retention-policy";
+import {
+  DEFAULT_RETENTION_DAYS,
+  isSafeStorageKey,
+  maxListingThumbnailEdge,
+  retentionCutoff,
+} from "./retention-policy";
 import { assertSafeExistingPath, unlinkSafeStorageKey } from "./retention-storage";
 import {
   classifyWizardRetention,
@@ -276,7 +281,10 @@ export async function runListingAssetRetention(input: {
   maxDesigns?: number;
   afterWizardId?: string | null;
 }): Promise<ListingAssetRetentionRunResult> {
-  const cutoff = retentionCutoff(input.now ?? new Date(), Math.max(30, input.retentionDays ?? 30));
+  const cutoff = retentionCutoff(
+    input.now ?? new Date(),
+    Math.max(DEFAULT_RETENTION_DAYS, input.retentionDays ?? DEFAULT_RETENTION_DAYS),
+  );
   const budget = Math.min(
     200,
     Math.max(
@@ -442,7 +450,10 @@ async function claimWizard(
         include: wizardInclude,
       });
       if (!fresh || fresh.assetRetentionState === "PURGED") return null;
-      await lockDesignAssetRetention(tx, designsOf(fresh).map((row) => row.id));
+      await lockDesignAssetRetention(
+        tx,
+        designsOf(fresh).map((row) => row.id),
+      );
       if (fresh.assetPurge?.leaseExpiresAt && fresh.assetPurge.leaseExpiresAt > new Date())
         return null;
       let plan: Plan;
