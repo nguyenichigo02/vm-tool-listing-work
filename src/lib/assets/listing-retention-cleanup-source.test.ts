@@ -52,4 +52,22 @@ describe("listing asset retention cleanup guards", () => {
     expect(cleanupSource).toMatch(/isMockupJobOwnedByDesign\(job, design\.id\)/);
     expect(cleanupSource).toMatch(/ownJobIds/);
   });
+
+  it("routes stale non-success designs through the abandoned track", () => {
+    expect(cleanupSource).toMatch(/ABANDONED_BLOCK_REASONS\.has\(blockReason\)/);
+    expect(cleanupSource).toMatch(/getAbandonedPurgeBlockReason\(/);
+    expect(cleanupSource).toMatch(/track = "abandoned"/);
+    expect(cleanupSource).toMatch(/result\.abandonedCandidates\+\+/);
+    // Abandoned purges skip provider readback and the no-images early return.
+    expect(cleanupSource).toMatch(/track === "published" && visibleImages\.length === 0/);
+    expect(cleanupSource).toMatch(/if \(track === "published"\) \{\s*const providerReason/);
+  });
+
+  it("persists the abandoned flag on the manifest and hard-deletes drafts on finalize", () => {
+    expect(cleanupSource).toMatch(/purgeDrafts: input\.track === "abandoned"/);
+    expect(cleanupSource).toMatch(/if \(owned\.purgeDrafts\)/);
+    expect(cleanupSource).toMatch(/tx\.wizardDraft\.delete/);
+    // A draft is only removed once every linked design is already PURGED.
+    expect(cleanupSource).toMatch(/assetRetentionState: \{ not: "PURGED" \}/);
+  });
 });

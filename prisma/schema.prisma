@@ -592,6 +592,7 @@ model DesignAssetPurge {
   designId       String    @id @map("design_id")
   sourceKeys     String[]  @default([]) @map("source_keys")
   deletedKeys    String[]  @default([]) @map("deleted_keys")
+  purgeDrafts    Boolean   @default(false) @map("purge_drafts")
   leaseToken     String?   @map("lease_token")
   leaseExpiresAt DateTime? @map("lease_expires_at")
   lastError      String?   @map("last_error")

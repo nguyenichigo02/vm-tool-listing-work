@@ -11,6 +11,8 @@ import { getStorage, type LocalDiskStorage } from "@/lib/storage/local-disk";
 import { getDecryptedTokens } from "@/lib/stores/store-service";
 import { lockDesignAssetRetention } from "./retention-lock";
 import {
+  ABANDONED_BLOCK_REASONS,
+  getAbandonedPurgeBlockReason,
   getExpectedPrintifyArtworkIds,
   getRetentionBlockReason,
   isDesignUploadAssetKey,
@@ -33,6 +35,7 @@ const retentionListingSelect = {
   id: true,
   status: true,
   publishedAt: true,
+  createdAt: true,
   activePublishAttemptId: true,
   designId: true,
   shopifyProductId: true,
@@ -43,6 +46,7 @@ const retentionListingSelect = {
       id: true,
       status: true,
       designId: true,
+      updatedAt: true,
       printifyImageId: true,
       printifyPublishImageId: true,
     },
@@ -77,10 +81,15 @@ const retentionListingSelect = {
     select: {
       attemptNo: true,
       status: true,
+      createdAt: true,
+      updatedAt: true,
+      completedAt: true,
       outbox: { select: { status: true } },
     },
   },
-  publishJobs: { select: { status: true } },
+  publishJobs: {
+    select: { status: true, createdAt: true, completedAt: true, nextRetryAt: true },
+  },
 } satisfies Prisma.ListingSelect;
 
 const retentionMockupJobInclude = {
@@ -92,6 +101,7 @@ const retentionDesignInclude = {
     select: {
       id: true,
       status: true,
+      updatedAt: true,
       listings: { select: retentionListingSelect },
       mockupJobs: retentionMockupJobInclude,
     },
@@ -102,6 +112,7 @@ const retentionDesignInclude = {
         select: {
           id: true,
           status: true,
+          updatedAt: true,
           mockupJobs: retentionMockupJobInclude,
           listings: { select: retentionListingSelect },
         },
@@ -149,6 +160,9 @@ export type ListingAssetRetentionRunResult = {
   providerVerifiedDesigns: number;
   providerChecksDeferred: number;
   deleteCandidates: number;
+  abandonedCandidates: number;
+  draftsDeleted: number;
+  draftsDeferred: number;
   continuationAfterId: string | null;
   skipReasons: Record<string, number>;
   errors: number;
@@ -194,6 +208,9 @@ export async function runListingAssetRetention(input: {
     providerVerifiedDesigns: 0,
     providerChecksDeferred: 0,
     deleteCandidates: 0,
+    abandonedCandidates: 0,
+    draftsDeleted: 0,
+    draftsDeferred: 0,
     continuationAfterId: null,
     skipReasons: {},
     errors: 0,
@@ -258,13 +275,21 @@ async function processDesignCandidate(input: {
     design.assetRetentionState === "PURGING"
       ? await prisma.designAssetPurge.findUnique({
           where: { designId: design.id },
-          select: { sourceKeys: true },
+          select: { sourceKeys: true, purgeDrafts: true },
         })
       : null;
   // A persisted manifest means a previous run already committed to this purge and
   // may have deleted part of it; finish the stored manifest without re-checking
   // eligibility so an interrupted purge can never wedge.
   const resuming = Boolean(resumeManifest?.sourceKeys.length);
+
+  // "published" purges files of fully-published designs; "abandoned" purges files
+  // and wizard drafts of designs whose publish flow died quietly >= cutoff ago.
+  let track: "published" | "abandoned" = resuming
+    ? resumeManifest?.purgeDrafts === true
+      ? "abandoned"
+      : "published"
+    : "published";
 
   if (!resuming) {
     const blockReason = getRetentionBlockReason({
@@ -274,15 +299,29 @@ async function processDesignCandidate(input: {
       cutoff,
     });
     if (blockReason) {
-      recordSkip(result, blockReason);
-      return false;
+      const abandonedReason = ABANDONED_BLOCK_REASONS.has(blockReason)
+        ? getAbandonedPurgeBlockReason({
+            design: { updatedAt: design.updatedAt },
+            listings: inventory.listings,
+            drafts: inventory.drafts,
+            draftDesigns: design.draftDesigns,
+            mockupJobs: inventory.mockupJobs,
+            cutoff,
+          })
+        : blockReason;
+      if (abandonedReason) {
+        recordSkip(result, abandonedReason);
+        return false;
+      }
+      track = "abandoned";
+      result.abandonedCandidates++;
     }
   }
 
   const ownJobs = inventory.mockupJobs.filter((job) => isMockupJobOwnedByDesign(job, design.id));
   const latestJobs = latestJobsForDesign(ownJobs);
   const visibleImages = latestJobs.flatMap((job) => job.images.filter((image) => image.included));
-  if (!resuming && visibleImages.length === 0) {
+  if (!resuming && track === "published" && visibleImages.length === 0) {
     recordSkip(result, "NO_LISTING_IMAGES");
     return false;
   }
@@ -298,13 +337,24 @@ async function processDesignCandidate(input: {
   }
 
   result.deleteCandidates++;
-  const providerReason = await verifyProviderMedia(inventory.listings, design.id);
-  if (providerReason) {
-    recordSkip(result, providerReason);
-    return false;
+  // Provider readback only protects live listings; an abandoned flow has none.
+  if (track === "published") {
+    const providerReason = await verifyProviderMedia(inventory.listings, design.id);
+    if (providerReason) {
+      recordSkip(result, providerReason);
+      return false;
+    }
+    result.providerVerifiedDesigns++;
   }
-  result.providerVerifiedDesigns++;
-  await purgeEligibleDesign({ inventory, sourceKeys, visibleImages, now, cutoff, result });
+  await purgeEligibleDesign({
+    inventory,
+    sourceKeys,
+    visibleImages,
+    track,
+    now,
+    cutoff,
+    result,
+  });
   return false;
 }
 
@@ -332,6 +382,7 @@ async function purgeEligibleDesign(input: {
   inventory: DesignInventory;
   sourceKeys: string[];
   visibleImages: RetentionMockupImage[];
+  track: "published" | "abandoned";
   now: Date;
   cutoff: Date;
   result: ListingAssetRetentionRunResult;
@@ -342,6 +393,8 @@ async function purgeEligibleDesign(input: {
     else recordSkip(input.result, "PURGE_CLAIM_NOT_ACQUIRED");
     input.result.deletedFiles += purgeResult.deletedFiles;
     input.result.deletedBytes += purgeResult.deletedBytes;
+    input.result.draftsDeleted += purgeResult.draftsDeleted;
+    input.result.draftsDeferred += purgeResult.draftsDeferred;
   } catch (error) {
     input.result.errors++;
     recordSkip(input.result, classifyStorageError(error));
@@ -356,12 +409,14 @@ async function loadDesignInventory(design: RetentionDesign): Promise<DesignInven
   const draftById = new Map<string, RetentionDraftSnapshot>();
   const listingById = new Map<string, RetentionListing>();
   const jobById = new Map<string, RetentionMockupJob>();
-  const addDraft = (id: string, status: string, listingIds: string[]) => {
+  const addDraft = (id: string, status: string, listingIds: string[], updatedAt: Date) => {
     const existing = draftById.get(id);
     draftById.set(id, {
       id,
       status,
       listingIds: Array.from(new Set([...(existing?.listingIds ?? []), ...listingIds])),
+      updatedAt:
+        existing?.updatedAt && existing.updatedAt > updatedAt ? existing.updatedAt : updatedAt,
     });
   };
 
@@ -370,6 +425,7 @@ async function loadDesignInventory(design: RetentionDesign): Promise<DesignInven
       draft.id,
       draft.status,
       draft.listings.map((listing) => listing.id),
+      draft.updatedAt,
     );
     for (const listing of draft.listings) listingById.set(listing.id, listing);
     for (const job of draft.mockupJobs) jobById.set(job.id, job);
@@ -380,6 +436,7 @@ async function loadDesignInventory(design: RetentionDesign): Promise<DesignInven
       draftDesign.draft.id,
       draftDesign.draft.status,
       draftDesign.draft.listings.map((listing) => listing.id),
+      draftDesign.draft.updatedAt,
     );
     for (const listing of draftDesign.listings) listingById.set(listing.id, listing);
     for (const pair of [...draftDesign.lightPairs, ...draftDesign.darkPairs]) {
@@ -400,7 +457,12 @@ async function loadDesignInventory(design: RetentionDesign): Promise<DesignInven
     for (const listing of usageListings) {
       listingById.set(listing.id, listing);
       if (listing.wizardDraft) {
-        addDraft(listing.wizardDraft.id, listing.wizardDraft.status, [listing.id]);
+        addDraft(
+          listing.wizardDraft.id,
+          listing.wizardDraft.status,
+          [listing.id],
+          listing.wizardDraft.updatedAt,
+        );
       }
     }
   }
@@ -688,19 +750,35 @@ async function purgeDesignAssets(input: {
   inventory: DesignInventory;
   sourceKeys: string[];
   visibleImages: RetentionMockupImage[];
+  track: "published" | "abandoned";
   now: Date;
   cutoff: Date;
-}): Promise<{ purged: boolean; deletedFiles: number; deletedBytes: number }> {
+}): Promise<{
+  purged: boolean;
+  deletedFiles: number;
+  deletedBytes: number;
+  draftsDeleted: number;
+  draftsDeferred: number;
+}> {
   const { design } = input.inventory;
   const leaseToken = randomUUID();
   const claimed = await claimDesignPurge({
     inventory: input.inventory,
     sourceKeys: input.sourceKeys,
     leaseToken,
+    track: input.track,
     now: input.now,
     cutoff: input.cutoff,
   });
-  if (!claimed) return { purged: false, deletedFiles: 0, deletedBytes: 0 };
+  if (!claimed) {
+    return {
+      purged: false,
+      deletedFiles: 0,
+      deletedBytes: 0,
+      draftsDeleted: 0,
+      draftsDeferred: 0,
+    };
+  }
 
   try {
     const purge = await prisma.designAssetPurge.findUnique({ where: { designId: design.id } });
@@ -740,6 +818,8 @@ async function purgeDesignAssets(input: {
       deletedBytes += bytes;
     }
 
+    let draftsDeleted = 0;
+    let draftsDeferred = 0;
     const finalized = await prisma.$transaction(async (tx) => {
       const owned = await tx.designAssetPurge.findUnique({ where: { designId: design.id } });
       if (!owned || owned.leaseToken !== leaseToken) return false;
@@ -753,10 +833,30 @@ async function purgeDesignAssets(input: {
         where: { designId: design.id },
         data: { leaseToken: null, leaseExpiresAt: null, lastError: null },
       });
+
+      // Abandoned purges also hard-delete wizard drafts, but only once every
+      // design a draft can still touch is PURGED — the cascade would otherwise
+      // wipe a sibling design's mockup jobs and image rows with it.
+      if (owned.purgeDrafts) {
+        for (const draftId of input.inventory.drafts.map((draft) => draft.id)) {
+          const linkedAlive = await tx.wizardDraftDesign.count({
+            where: { draftId, design: { assetRetentionState: { not: "PURGED" } } },
+          });
+          const directAlive = await tx.wizardDraft.count({
+            where: { id: draftId, design: { assetRetentionState: { not: "PURGED" } } },
+          });
+          if (linkedAlive + directAlive > 0) {
+            draftsDeferred++;
+            continue;
+          }
+          await tx.wizardDraft.delete({ where: { id: draftId } });
+          draftsDeleted++;
+        }
+      }
       return true;
     });
 
-    return { purged: finalized, deletedFiles, deletedBytes };
+    return { purged: finalized, deletedFiles, deletedBytes, draftsDeleted, draftsDeferred };
   } catch (error) {
     await prisma.designAssetPurge
       .updateMany({
@@ -772,6 +872,7 @@ async function claimDesignPurge(input: {
   inventory: DesignInventory;
   sourceKeys: string[];
   leaseToken: string;
+  track: "published" | "abandoned";
   now: Date;
   cutoff: Date;
 }): Promise<boolean> {
@@ -792,16 +893,23 @@ async function claimDesignPurge(input: {
     const resuming = Boolean(existing?.sourceKeys.length);
     if (!resuming) {
       const freshInventory = await loadDesignInventory(freshDesign);
-      if (
-        getRetentionBlockReason({
-          listings: freshInventory.listings,
-          drafts: freshInventory.drafts,
-          mockupJobs: freshInventory.mockupJobs,
-          cutoff: input.cutoff,
-        })
-      ) {
-        return false;
-      }
+      const blocked =
+        input.track === "abandoned"
+          ? getAbandonedPurgeBlockReason({
+              design: { updatedAt: freshDesign.updatedAt },
+              listings: freshInventory.listings,
+              drafts: freshInventory.drafts,
+              draftDesigns: freshDesign.draftDesigns,
+              mockupJobs: freshInventory.mockupJobs,
+              cutoff: input.cutoff,
+            })
+          : getRetentionBlockReason({
+              listings: freshInventory.listings,
+              drafts: freshInventory.drafts,
+              mockupJobs: freshInventory.mockupJobs,
+              cutoff: input.cutoff,
+            });
+      if (blocked) return false;
     }
 
     if (freshDesign.assetRetentionState === "RETAINED") {
@@ -817,11 +925,13 @@ async function claimDesignPurge(input: {
       create: {
         designId,
         sourceKeys: input.sourceKeys,
+        purgeDrafts: input.track === "abandoned",
         leaseToken: input.leaseToken,
         leaseExpiresAt: new Date(input.now.getTime() + LEASE_MS),
       },
       update: {
         ...(existing?.sourceKeys.length ? {} : { sourceKeys: input.sourceKeys }),
+        purgeDrafts: input.track === "abandoned",
         leaseToken: input.leaseToken,
         leaseExpiresAt: new Date(input.now.getTime() + LEASE_MS),
         lastError: null,

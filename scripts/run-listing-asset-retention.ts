@@ -44,6 +44,9 @@ async function main() {
     providerVerifiedDesigns: 0,
     providerChecksDeferred: 0,
     deleteCandidates: 0,
+    abandonedCandidates: 0,
+    draftsDeleted: 0,
+    draftsDeferred: 0,
     errors: 0,
   };
   const skipReasons: Record<string, number> = {};
@@ -68,6 +71,9 @@ async function main() {
     totals.providerVerifiedDesigns += result.providerVerifiedDesigns;
     totals.providerChecksDeferred += result.providerChecksDeferred;
     totals.deleteCandidates += result.deleteCandidates;
+    totals.abandonedCandidates += result.abandonedCandidates;
+    totals.draftsDeleted += result.draftsDeleted;
+    totals.draftsDeferred += result.draftsDeferred;
     totals.errors += result.errors;
     for (const [reason, count] of Object.entries(result.skipReasons)) {
       skipReasons[reason] = (skipReasons[reason] ?? 0) + count;
@@ -85,10 +91,13 @@ async function main() {
   console.log(`provider verified:     ${totals.providerVerifiedDesigns}`);
   console.log(`provider deferred:     ${totals.providerChecksDeferred}`);
   console.log(`delete candidates:     ${totals.deleteCandidates}`);
+  console.log(`abandoned candidates:  ${totals.abandonedCandidates}`);
   if (deleteMode) {
     console.log(`purged designs:        ${totals.purgedDesigns}`);
     console.log(`deleted files:         ${totals.deletedFiles}`);
     console.log(`deleted bytes:         ${formatBytes(totals.deletedBytes)}`);
+    console.log(`wizard drafts deleted: ${totals.draftsDeleted}`);
+    console.log(`wizard drafts deferred:${totals.draftsDeferred}`);
   } else {
     console.log(`est. bytes to delete:  ${formatBytes(totals.estimatedBytesToDelete)}`);
     console.log(`est. thumbnail bytes:  ${formatBytes(totals.estimatedThumbnailBytes)}`);

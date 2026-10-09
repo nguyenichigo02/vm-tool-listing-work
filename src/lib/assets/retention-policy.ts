@@ -14,26 +14,37 @@ export type RetentionListingSnapshot = {
   id: string;
   status: string;
   publishedAt: Date | null;
+  createdAt?: Date;
   activePublishAttemptId: string | null;
   shopifyProductId: string | null;
   printifyProductId: string | null;
   publishAttempts: Array<{
     attemptNo: number;
     status: string;
+    createdAt?: Date;
+    updatedAt?: Date;
+    completedAt?: Date | null;
     outbox: { status: string } | null;
   }>;
-  publishJobs: Array<{ status: string }>;
+  publishJobs: Array<{
+    status: string;
+    createdAt?: Date;
+    completedAt?: Date | null;
+    nextRetryAt?: Date | null;
+  }>;
 };
 
 export type RetentionDraftSnapshot = {
   id: string;
   status: string;
   listingIds: string[];
+  updatedAt?: Date;
 };
 
 export type RetentionMockupJobSnapshot = {
   id: string;
   status: string;
+  updatedAt?: Date;
 };
 
 export function isMockupJobOwnedByDesign(
@@ -136,6 +147,75 @@ export function getRetentionBlockReason(input: {
   }
 
   return null;
+}
+
+// Block reasons under which a design can still be purged as "abandoned": the
+// publish flow never completed but nothing touched it for a full retention
+// window. Reasons for in-flight work or for successful-but-young listings
+// (RETENTION_NOT_REACHED) stay exclusive to the published track.
+export const ABANDONED_BLOCK_REASONS = new Set([
+  "NO_LISTING",
+  "LISTING_NOT_ACTIVE",
+  "LATEST_ATTEMPT_NOT_SUCCESSFUL",
+  "DRAFT_STILL_EDITABLE",
+  "PROVIDER_IDS_MISSING",
+]);
+
+export function getAbandonedPurgeBlockReason(input: {
+  design: { updatedAt: Date };
+  listings: RetentionListingSnapshot[];
+  drafts: RetentionDraftSnapshot[];
+  draftDesigns: Array<{ updatedAt: Date }>;
+  mockupJobs: RetentionMockupJobSnapshot[];
+  cutoff: Date;
+}): string | null {
+  // Nothing may be in flight: an active attempt, publish job, outbox delivery
+  // or mockup job means the flow is still alive and must not be cleaned up.
+  if (
+    input.mockupJobs.some((job) => ACTIVE_MOCKUP_STATUSES.has(job.status.toLowerCase()))
+  ) {
+    return "MOCKUP_JOB_ACTIVE";
+  }
+  for (const listing of input.listings) {
+    if (listing.activePublishAttemptId) return "PUBLISH_ATTEMPT_ACTIVE";
+    if (listing.publishJobs.some((job) => ACTIVE_PUBLISH_STATUSES.has(job.status))) {
+      return "PUBLISH_JOB_ACTIVE";
+    }
+    if (
+      listing.publishAttempts.some(
+        (attempt) => attempt.outbox && ACTIVE_OUTBOX_STATUSES.has(attempt.outbox.status),
+      )
+    ) {
+      return "PUBLISH_OUTBOX_ACTIVE";
+    }
+  }
+
+  // The whole design graph must have gone quiet before the cutoff: any listing,
+  // attempt, job, draft or design update newer than the cutoff means someone
+  // (or a retry) is still working with it.
+  let lastActivity = input.design.updatedAt;
+  const consider = (timestamp: Date | null | undefined) => {
+    if (timestamp && timestamp > lastActivity) lastActivity = timestamp;
+  };
+  for (const listing of input.listings) {
+    consider(listing.createdAt);
+    consider(listing.publishedAt);
+    for (const attempt of listing.publishAttempts) {
+      consider(attempt.createdAt);
+      consider(attempt.updatedAt);
+      consider(attempt.completedAt);
+    }
+    for (const job of listing.publishJobs) {
+      consider(job.createdAt);
+      consider(job.completedAt);
+      consider(job.nextRetryAt);
+    }
+  }
+  for (const draft of input.drafts) consider(draft.updatedAt);
+  for (const draftDesign of input.draftDesigns) consider(draftDesign.updatedAt);
+  for (const job of input.mockupJobs) consider(job.updatedAt);
+
+  return lastActivity > input.cutoff ? "ABANDONED_RECENTLY_ACTIVE" : null;
 }
 
 export function isSafeStorageKey(value: string): boolean {
