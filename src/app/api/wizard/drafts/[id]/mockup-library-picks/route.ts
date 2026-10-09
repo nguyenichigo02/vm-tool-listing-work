@@ -48,7 +48,6 @@ export async function GET(
       listings: {
         select: {
           status: true,
-      assetRetentionState: true,
           activePublishAttemptId: true,
           publishJobs: { select: { status: true } },
         },
@@ -147,7 +146,6 @@ export async function PUT(
       listings: {
         select: {
           status: true,
-      assetRetentionState: true,
           activePublishAttemptId: true,
           publishJobs: { select: { status: true } },
         },
