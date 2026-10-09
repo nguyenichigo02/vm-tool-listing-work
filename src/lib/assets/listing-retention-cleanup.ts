@@ -707,6 +707,15 @@ async function listDirectoryFiles(
   return files;
 }
 
+async function listDesignThumbnailKeys(designId: string): Promise<string[]> {
+  try {
+    return await listDirectoryFiles(getStorage(), `listing-thumbnails/${designId}`);
+  } catch (error) {
+    if (isNotFound(error)) return [];
+    throw error;
+  }
+}
+
 async function hasExternalReference(
   key: string,
   designId: string,
@@ -785,13 +794,17 @@ async function purgeDesignAssets(input: {
     if (!purge || purge.leaseToken !== leaseToken) throw new Error("PURGE_LEASE_LOST");
 
     // Once source files have already been deleted, a thumbnail that cannot be
-    // rebuilt must not block finishing the manifest.
-    const thumbnails = await createListingThumbnails(
-      design.id,
-      input.visibleImages,
-      leaseToken,
-      purge.deletedKeys.length > 0,
-    );
+    // rebuilt must not block finishing the manifest. Abandoned purges remove the
+    // wizard entirely, so no thumbnails are kept or rebuilt there.
+    const thumbnails =
+      input.track === "abandoned"
+        ? new Map<string, string>()
+        : await createListingThumbnails(
+            design.id,
+            input.visibleImages,
+            leaseToken,
+            purge.deletedKeys.length > 0,
+          );
     for (const [imageId, thumbnailPath] of thumbnails) {
       await prisma.mockupImage.updateMany({ where: { id: imageId }, data: { thumbnailPath } });
     }
@@ -820,6 +833,7 @@ async function purgeDesignAssets(input: {
 
     let draftsDeleted = 0;
     let draftsDeferred = 0;
+    let thumbnailsPendingDelete = false;
     const finalized = await prisma.$transaction(async (tx) => {
       const owned = await tx.designAssetPurge.findUnique({ where: { designId: design.id } });
       if (!owned || owned.leaseToken !== leaseToken) return false;
@@ -852,9 +866,19 @@ async function purgeDesignAssets(input: {
           await tx.wizardDraft.delete({ where: { id: draftId } });
           draftsDeleted++;
         }
+        // Thumbnails for a fully removed wizard are wiped too; while a draft is
+        // deferred (a sibling design still alive) they stay so its UI works.
+        thumbnailsPendingDelete = draftsDeferred === 0;
       }
       return true;
     });
+
+    if (finalized && thumbnailsPendingDelete) {
+      for (const key of await listDesignThumbnailKeys(design.id)) {
+        deletedBytes += await unlinkSafeStorageKey(getStorage(), key);
+        deletedFiles++;
+      }
+    }
 
     return { purged: finalized, deletedFiles, deletedBytes, draftsDeleted, draftsDeferred };
   } catch (error) {

@@ -70,4 +70,10 @@ describe("listing asset retention cleanup guards", () => {
     // A draft is only removed once every linked design is already PURGED.
     expect(cleanupSource).toMatch(/assetRetentionState: \{ not: "PURGED" \}/);
   });
+
+  it("wipes the abandoned design's thumbnails instead of rebuilding them", () => {
+    expect(cleanupSource).toMatch(/input\.track === "abandoned"\s*\?\s*new Map<string, string>\(\)/);
+    expect(cleanupSource).toMatch(/listDesignThumbnailKeys\(design\.id\)/);
+    expect(cleanupSource).toMatch(/thumbnailsPendingDelete = draftsDeferred === 0/);
+  });
 });
