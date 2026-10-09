@@ -42,6 +42,7 @@ import {
   getPairedDraftDesignIds,
 } from "@/lib/wizard/publish-units";
 import { useWizardStore } from "@/lib/wizard/use-wizard-store";
+import { ArchivedWizardSummary } from "./archived-wizard-summary";
 import { VariantQuotaNotice } from "./variant-quota-notice";
 
 interface AiContent {
@@ -556,6 +557,22 @@ function initialLogsFromPublishResponse(listing: PublishResponseEntry): PublishL
 }
 
 export default function Step5ReviewPage() {
+  const { draftId } = useParams<{ draftId: string }>();
+  const draft = useWizardStore((state) => state.draft);
+  if (!draft || draft.id !== draftId) return <p>Đang tải wizard…</p>;
+  if (draft.assetRetentionState === "PURGING")
+    return <p>Đang lưu lịch sử và dọn ảnh cũ của wizard. Vui lòng tải lại sau.</p>;
+  if (draft.assetRetentionState === "PURGED") {
+    return draft.retentionSnapshot ? (
+      <ArchivedWizardSummary snapshot={draft.retentionSnapshot} />
+    ) : (
+      <p>Lịch sử wizard chưa có thumbnail.</p>
+    );
+  }
+  return <ActiveStep5ReviewPage />;
+}
+
+function ActiveStep5ReviewPage() {
   const { draftId } = useParams<{ draftId: string }>();
   const router = useRouter();
   const { draft, checklist: storeChecklist } = useWizardStore();

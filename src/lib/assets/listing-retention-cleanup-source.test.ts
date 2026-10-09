@@ -2,18 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const cleanupSource = readFileSync(
-  new URL("./listing-retention-cleanup.ts", import.meta.url),
+  new URL("./design-retention-cleanup.ts", import.meta.url),
   "utf8",
 );
-const generationSource = readFileSync(
-  new URL("../mockup/generation.ts", import.meta.url),
-  "utf8",
-);
+const generationSource = readFileSync(new URL("../mockup/generation.ts", import.meta.url), "utf8");
 
 describe("listing asset retention cleanup guards", () => {
   it("resumes PURGING designs even when the design row is no longer ACTIVE", () => {
     expect(cleanupSource).toMatch(/assetRetentionState:\s*"PURGING"/);
-    expect(cleanupSource).toMatch(/OR:\s*\[/);
+    expect(cleanupSource).toMatch(/assetPurge: \{ is: \{ sourceKeys: \{ isEmpty: false \} \} \}/);
   });
 
   it("resumes an existing purge manifest without re-checking eligibility", () => {
@@ -51,5 +48,29 @@ describe("listing asset retention cleanup guards", () => {
   it("limits the render sweep to jobs owned by the evaluated design", () => {
     expect(cleanupSource).toMatch(/isMockupJobOwnedByDesign\(job, design\.id\)/);
     expect(cleanupSource).toMatch(/ownJobIds/);
+  });
+
+  it("routes stale non-success designs through the abandoned track", () => {
+    expect(cleanupSource).toMatch(/ABANDONED_BLOCK_REASONS\.has\(blockReason\)/);
+    expect(cleanupSource).toMatch(/getAbandonedPurgeBlockReason\(/);
+    expect(cleanupSource).toMatch(/track = "abandoned"/);
+    expect(cleanupSource).toMatch(/result\.abandonedCandidates\+\+/);
+    // Abandoned purges skip provider readback and the no-images early return.
+    expect(cleanupSource).toMatch(/track === "published" && visibleImages\.length === 0/);
+    expect(cleanupSource).toMatch(/if \(track === "published"\) \{\s*const providerReason/);
+  });
+
+  it("persists the abandoned flag on the manifest and hard-deletes drafts on finalize", () => {
+    expect(cleanupSource).toMatch(/purgeDrafts: input\.track === "abandoned"/);
+    expect(cleanupSource).toMatch(/if \(owned\.purgeDrafts\)/);
+    expect(cleanupSource).toMatch(/tx\.wizardDraft\.delete/);
+    // A draft is only removed once every linked design is already PURGED.
+    expect(cleanupSource).toMatch(/assetRetentionState: \{ not: "PURGED" \}/);
+  });
+
+  it("wipes the abandoned design's thumbnails instead of rebuilding them", () => {
+    expect(cleanupSource).toMatch(/input\.track === "abandoned"\s*\?\s*new Map<string, string>\(\)/);
+    expect(cleanupSource).toMatch(/listDesignThumbnailKeys\(design\.id\)/);
+    expect(cleanupSource).toMatch(/thumbnailsPendingDelete = draftsDeferred === 0/);
   });
 });

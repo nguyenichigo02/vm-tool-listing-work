@@ -592,6 +592,7 @@ model DesignAssetPurge {
   designId       String    @id @map("design_id")
   sourceKeys     String[]  @default([]) @map("source_keys")
   deletedKeys    String[]  @default([]) @map("deleted_keys")
+  purgeDrafts    Boolean   @default(false) @map("purge_drafts")
   leaseToken     String?   @map("lease_token")
   leaseExpiresAt DateTime? @map("lease_expires_at")
   lastError      String?   @map("last_error")
@@ -628,6 +629,10 @@ model WizardDraft {
   tenantId String  @map("tenant_id")
   designId String? @map("design_id")
   storeId  String? @map("store_id")
+  assetRetentionState DesignAssetRetentionState @default(RETAINED) @map("asset_retention_state")
+  assetsPurgedAt DateTime? @map("assets_purged_at")
+  retentionSnapshot Json? @map("retention_snapshot")
+  assetPurge WizardAssetPurge?
 
   aiContent                   Json?                  @map("ai_content") // Phase 4: title, desc, tags, etc.
   currentStep                 Int                    @default(1) @map("current_step")
@@ -666,7 +671,25 @@ model WizardDraft {
   draftMockupItems   WizardDraftMockupItem[]
 
   @@index([tenantId, updatedAt])
+  @@index([assetRetentionState, id])
   @@map("wizard_drafts")
+}
+
+model WizardAssetPurge {
+  draftId String @id @map("wizard_draft_id")
+  track String
+  sourceKeys String[] @default([]) @map("source_keys")
+  deletedKeys String[] @default([]) @map("deleted_keys")
+  designIds String[] @default([]) @map("design_ids")
+  mockupLibraryIds String[] @default([]) @map("mockup_library_ids")
+  leaseToken String? @map("lease_token")
+  leaseExpiresAt DateTime? @map("lease_expires_at")
+  lastError String? @map("last_error")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  draft WizardDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  @@index([leaseExpiresAt])
+  @@map("wizard_asset_purges")
 }
 
 model WizardDraftDesign {

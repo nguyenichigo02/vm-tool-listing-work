@@ -3,7 +3,7 @@
  */
 
 import { type DraftStatus, Prisma } from "@prisma/client";
-import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
+import { lockDesignAssetRetention, lockWizardAssetRetention } from "@/lib/assets/retention-lock";
 import { prisma } from "@/lib/db";
 import { pairDesigns } from "@/lib/designs/design-pairing";
 import { selectLatestMockupJobs } from "@/lib/mockup/multi-design";
@@ -186,7 +186,13 @@ async function syncDraftDesignPairs(tx: Prisma.TransactionClient, draftId: strin
 
 export async function getDraft(id: string, tenantId: string) {
   return prisma.$transaction(async (tx) => {
-    await syncDraftDesignPairs(tx, id);
+    await lockWizardAssetRetention(tx, id);
+    const retention = await tx.wizardDraft.findFirst({
+      where: { id, tenantId },
+      select: { assetRetentionState: true },
+    });
+    if (!retention) return null;
+    if (retention.assetRetentionState === "RETAINED") await syncDraftDesignPairs(tx, id);
 
     const draft = await tx.wizardDraft.findFirst({
       relationLoadStrategy: "join", // PostgreSQL LATERAL JOIN — 1 query instead of N+1
@@ -295,6 +301,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
 
   const access = getWizardAccessState({
     draftStatus: draft.status,
+    assetRetentionState: draft.assetRetentionState,
     listings: draft.listings,
   });
   if (access.state !== "EDITABLE") throw new WizardDraftLockedError(access.state);
@@ -386,6 +393,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
 
   return prisma.$transaction(async (tx) => {
     const legacyDesignId = nextDesignIds !== undefined ? (nextDesignIds[0] ?? null) : undefined;
+    await lockWizardAssetRetention(tx, id);
 
     if (nextDesignIds !== undefined && nextDesignIds.length > 0) {
       if (!draft.storeId) {
@@ -411,7 +419,7 @@ export async function updateDraft(id: string, tenantId: string, patch: DraftPatc
     }
 
     await tx.wizardDraft.update({
-      where: { id },
+      where: { id, assetRetentionState: "RETAINED" },
       data: {
         ...draftDataPatch,
         ...staleDraftPatch,
@@ -644,6 +652,7 @@ export async function getDraftAccessState(id: string, tenantId: string) {
     where: { id, tenantId },
     select: {
       status: true,
+      assetRetentionState: true,
       listings: {
         select: {
           status: true,
@@ -656,7 +665,11 @@ export async function getDraftAccessState(id: string, tenantId: string) {
     },
   });
   if (!draft) return null;
-  return getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+  return getWizardAccessState({
+    draftStatus: draft.status,
+    assetRetentionState: draft.assetRetentionState,
+    listings: draft.listings,
+  });
 }
 
 export async function assertDraftEditable(id: string, tenantId: string) {
@@ -676,6 +689,8 @@ export async function listDrafts(tenantId: string) {
     select: {
       id: true,
       currentStep: true,
+      assetRetentionState: true,
+      retentionSnapshot: true,
       status: true,
       updatedAt: true,
       designId: true,

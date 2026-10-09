@@ -36,6 +36,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!draft) {
     return NextResponse.json({ error: "Draft not found" }, { status: 404 });
   }
+  if (draft.assetRetentionState !== "RETAINED") {
+    // Archived history has no variant preflight or mockup generation inputs.
+    return NextResponse.json({ ...draft, checklist: null, sizes: null });
+  }
 
   // Parse ?expand=sizes for step-5 data bundling
   const url = new URL(request.url);

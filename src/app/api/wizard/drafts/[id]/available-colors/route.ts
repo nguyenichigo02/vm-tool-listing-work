@@ -99,6 +99,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   const access = getWizardAccessState({
     draftStatus: loaded.draft.status,
+    assetRetentionState: loaded.draft.assetRetentionState,
     listings: loaded.draft.listings,
   });
   if (access.state !== "EDITABLE") {

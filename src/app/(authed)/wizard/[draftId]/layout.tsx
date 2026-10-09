@@ -15,9 +15,9 @@ import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { shouldShowWizardBlockingLoader } from "@/lib/wizard/layout-loading";
-import { isWizardVariantSelectionReady } from "@/lib/wizard/variant-readiness";
 import { getWizardAccessState } from "@/lib/wizard/publish-lock";
 import { getDraftDesignIdsFromDraft, useWizardStore } from "@/lib/wizard/use-wizard-store";
+import { isWizardVariantSelectionReady } from "@/lib/wizard/variant-readiness";
 
 const STEPS = [
   { num: 1, label: "Store", icon: Store, path: "step-1" },
@@ -66,6 +66,7 @@ export default function WizardLayout({ children }: { children: React.ReactNode }
   const selectedDesignCount = getDraftDesignIdsFromDraft(draft).length;
   const access = getWizardAccessState({
     draftStatus: draft?.status,
+    assetRetentionState: draft?.assetRetentionState,
     listings: draft?.listings,
   });
 

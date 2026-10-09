@@ -41,12 +41,14 @@ export async function GET(
     select: {
       id: true,
       status: true,
+      assetRetentionState: true,
       templateId: true,
       enabledColorIds: true,
       template: { select: { defaultMockupSource: true } },
       listings: {
         select: {
           status: true,
+      assetRetentionState: true,
           activePublishAttemptId: true,
           publishJobs: { select: { status: true } },
         },
@@ -54,7 +56,11 @@ export async function GET(
     },
   });
   if (!draft) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
-  const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+  const access = getWizardAccessState({
+    draftStatus: draft.status,
+    assetRetentionState: draft.assetRetentionState,
+    listings: draft.listings,
+  });
 
   const existingPicks = await prisma.wizardDraftMockupLibraryPick.findMany({
     where: { draftId },
@@ -134,12 +140,14 @@ export async function PUT(
     select: {
       id: true,
       status: true,
+      assetRetentionState: true,
       templateId: true,
       storeId: true,
       enabledColorIds: true,
       listings: {
         select: {
           status: true,
+      assetRetentionState: true,
           activePublishAttemptId: true,
           publishJobs: { select: { status: true } },
         },
@@ -147,7 +155,11 @@ export async function PUT(
     },
   });
   if (!draft) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
-  const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+  const access = getWizardAccessState({
+    draftStatus: draft.status,
+    assetRetentionState: draft.assetRetentionState,
+    listings: draft.listings,
+  });
   if (access.state !== "EDITABLE") {
     const error = new WizardDraftLockedError(access.state);
     return NextResponse.json({ error: error.message, code: error.code, state: error.state }, { status: 409 });

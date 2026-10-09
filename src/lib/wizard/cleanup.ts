@@ -22,6 +22,7 @@ export async function deleteDraftWithPrintifyCleanup(
     select: {
       id: true,
       status: true,
+      assetRetentionState: true,
       storeId: true,
       printifyDraftProductId: true,
       listings: {
@@ -36,9 +37,11 @@ export async function deleteDraftWithPrintifyCleanup(
     },
   });
   if (!draft) throw new Error("Draft not found");
+  if (draft.assetRetentionState === "PURGING") throw new WizardDraftLockedError("SUCCESS");
 
   const access = getWizardAccessState({
     draftStatus: draft.status,
+    assetRetentionState: draft.assetRetentionState,
     listings: draft.listings,
   });
   if (access.canArchive) {

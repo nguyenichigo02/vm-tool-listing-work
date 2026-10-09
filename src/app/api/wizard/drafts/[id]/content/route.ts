@@ -7,10 +7,7 @@ import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
  * POST /api/wizard/drafts/:draftId/content
  * Save manually edited AI content back to draft
  */
-export async function POST(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -39,7 +36,7 @@ export async function POST(
   };
 
   await prisma.wizardDraft.update({
-    where: { id: draftId },
+    where: { id: draftId, assetRetentionState: "RETAINED" },
     data: { aiContent },
   });
 

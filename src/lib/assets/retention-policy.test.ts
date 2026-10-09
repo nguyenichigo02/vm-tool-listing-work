@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ABANDONED_BLOCK_REASONS,
+  getAbandonedPurgeBlockReason,
   getExpectedPrintifyArtworkIds,
   getRetentionBlockReason,
   isDesignUploadAssetKey,
@@ -11,7 +13,7 @@ import {
   retentionCutoff,
 } from "./retention-policy";
 
-const cutoff = new Date("2026-09-07T00:00:00.000Z");
+const cutoff = new Date("2026-09-30T00:00:00.000Z");
 
 function successfulListing(
   overrides: Partial<RetentionListingSnapshot> = {},
@@ -30,9 +32,9 @@ function successfulListing(
 }
 
 describe("listing asset retention policy", () => {
-  it("uses elapsed UTC time for the 30-day retention boundary", () => {
+  it("uses elapsed UTC time for the 7-day retention boundary", () => {
     expect(retentionCutoff(new Date("2026-10-07T00:00:00.000Z")).toISOString()).toBe(
-      "2026-09-07T00:00:00.000Z",
+      "2026-09-30T00:00:00.000Z",
     );
     expect(
       getRetentionBlockReason({
@@ -189,5 +191,137 @@ describe("listing asset retention policy", () => {
         },
       }),
     ).toBeNull();
+  });
+});
+
+const OLD = new Date("2026-07-01T00:00:00.000Z");
+const RECENT = new Date("2026-10-01T00:00:00.000Z");
+
+function abandonedInput(overrides: {
+  designUpdatedAt?: Date;
+  listing?: Partial<RetentionListingSnapshot>;
+  draftUpdatedAt?: Date;
+  mockupJobStatus?: string;
+  mockupJobUpdatedAt?: Date;
+}) {
+  return {
+    design: { updatedAt: overrides.designUpdatedAt ?? OLD },
+    listings: [
+      successfulListing({
+        status: "FAILED",
+        publishedAt: null,
+        createdAt: OLD,
+        publishAttempts: [
+          {
+            attemptNo: 1,
+            status: "FAILED",
+            createdAt: OLD,
+            updatedAt: OLD,
+            completedAt: OLD,
+            outbox: { status: "DISPATCHED" },
+          },
+        ],
+        publishJobs: [{ status: "FAILED", createdAt: OLD, completedAt: OLD, nextRetryAt: null }],
+        ...overrides.listing,
+      }),
+    ],
+    drafts: [
+      { id: "draft-1", status: "DRAFT", listingIds: [], updatedAt: overrides.draftUpdatedAt ?? OLD },
+    ],
+    draftDesigns: [{ updatedAt: OLD }],
+    mockupJobs: [
+      {
+        id: "job-1",
+        status: overrides.mockupJobStatus ?? "completed",
+        updatedAt: overrides.mockupJobUpdatedAt ?? OLD,
+      },
+    ],
+    cutoff,
+  };
+}
+
+describe("abandoned purge eligibility", () => {
+  it("covers every non-success block reason and never the active or young-success ones", () => {
+    for (const reason of [
+      "NO_LISTING",
+      "LISTING_NOT_ACTIVE",
+      "LATEST_ATTEMPT_NOT_SUCCESSFUL",
+      "DRAFT_STILL_EDITABLE",
+      "PROVIDER_IDS_MISSING",
+    ]) {
+      expect(ABANDONED_BLOCK_REASONS.has(reason)).toBe(true);
+    }
+    for (const reason of [
+      "RETENTION_NOT_REACHED",
+      "MOCKUP_JOB_ACTIVE",
+      "PUBLISH_JOB_ACTIVE",
+      "PUBLISH_ATTEMPT_ACTIVE",
+      "PUBLISH_OUTBOX_ACTIVE",
+    ]) {
+      expect(ABANDONED_BLOCK_REASONS.has(reason)).toBe(false);
+    }
+  });
+
+  it("is eligible when nothing is in flight and every timestamp is stale", () => {
+    expect(getAbandonedPurgeBlockReason(abandonedInput({}))).toBeNull();
+  });
+
+  it("blocks while any work is still in flight", () => {
+    expect(
+      getAbandonedPurgeBlockReason(abandonedInput({ mockupJobStatus: "running" })),
+    ).toBe("MOCKUP_JOB_ACTIVE");
+    expect(
+      getAbandonedPurgeBlockReason(
+        abandonedInput({
+          listing: { activePublishAttemptId: "attempt-9" },
+        }),
+      ),
+    ).toBe("PUBLISH_ATTEMPT_ACTIVE");
+    expect(
+      getAbandonedPurgeBlockReason(
+        abandonedInput({
+          listing: {
+            publishJobs: [
+              { status: "RETRY_SCHEDULED", createdAt: OLD, completedAt: null, nextRetryAt: RECENT },
+            ],
+          },
+        }),
+      ),
+    ).toBe("PUBLISH_JOB_ACTIVE");
+    expect(
+      getAbandonedPurgeBlockReason(
+        abandonedInput({
+          listing: {
+            publishAttempts: [
+              {
+                attemptNo: 2,
+                status: "FAILED",
+                createdAt: OLD,
+                updatedAt: OLD,
+                completedAt: OLD,
+                outbox: { status: "PENDING" },
+              },
+            ],
+          },
+        }),
+      ),
+    ).toBe("PUBLISH_OUTBOX_ACTIVE");
+  });
+
+  it("blocks when anything in the graph was touched after the cutoff", () => {
+    expect(
+      getAbandonedPurgeBlockReason(abandonedInput({ designUpdatedAt: RECENT })),
+    ).toBe("ABANDONED_RECENTLY_ACTIVE");
+    expect(
+      getAbandonedPurgeBlockReason(abandonedInput({ draftUpdatedAt: RECENT })),
+    ).toBe("ABANDONED_RECENTLY_ACTIVE");
+    expect(
+      getAbandonedPurgeBlockReason(
+        abandonedInput({ listing: { publishedAt: RECENT } }),
+      ),
+    ).toBe("ABANDONED_RECENTLY_ACTIVE");
+    expect(
+      getAbandonedPurgeBlockReason(abandonedInput({ mockupJobUpdatedAt: RECENT })),
+    ).toBe("ABANDONED_RECENTLY_ACTIVE");
   });
 });

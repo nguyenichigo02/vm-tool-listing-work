@@ -37,6 +37,7 @@ export class WizardDraftLockedError extends Error {
 
 export function getWizardAccessState(input: {
   draftStatus?: string | null;
+  assetRetentionState?: string | null;
   listings?: readonly WizardPublishListingLike[] | null;
 }): WizardAccess {
   const listings = input.listings ?? [];
@@ -52,13 +53,16 @@ export function getWizardAccessState(input: {
       ),
   );
 
-  const state: WizardAccessState = allActive
-    ? "SUCCESS"
-    : hasRunningPublish
-      ? "PUBLISHING"
-      : hasActiveListing
-        ? "PARTIAL_ACTIVE"
-        : "EDITABLE";
+  const state: WizardAccessState =
+    input.assetRetentionState && input.assetRetentionState !== "RETAINED"
+      ? "SUCCESS"
+      : allActive
+        ? "SUCCESS"
+        : hasRunningPublish
+          ? "PUBLISHING"
+          : hasActiveListing
+            ? "PARTIAL_ACTIVE"
+            : "EDITABLE";
 
   return {
     state,
