@@ -1,13 +1,20 @@
 import "../src/lib/env/standalone-worker-env";
 import { runListingAssetRetention } from "@/lib/assets/listing-retention-cleanup";
+import { isDesignUploadAssetKey } from "@/lib/assets/retention-policy";
 import { prisma } from "@/lib/db";
 
 // One-off listing asset retention run.
 //   dry-run (default): npx tsx scripts/run-listing-asset-retention.ts
 //   real purge:        npx tsx scripts/run-listing-asset-retention.ts --delete
+//   inspect paths:     npx tsx scripts/run-listing-asset-retention.ts --debug-unclassified
 // Extra: --max-designs N overrides LISTING_ASSET_RETENTION_MAX_DESIGNS_PER_RUN per batch.
 // In delete mode the script follows continuationAfterId until no eligible designs remain.
 async function main() {
+  if (process.argv.includes("--debug-unclassified")) {
+    await debugUnclassifiedDesignAssets();
+    return;
+  }
+
   const deleteMode = process.argv.includes("--delete");
   const mode = deleteMode ? "delete" : "dry-run";
 
@@ -91,6 +98,35 @@ async function main() {
     for (const [reason, count] of Object.entries(skipReasons).sort((a, b) => b[1] - a[1])) {
       console.log(`  ${reason}: ${count}`);
     }
+  }
+}
+
+// Prints which design storagePath/previewPath shapes fall outside the owned-key
+// patterns so the classifier can be extended instead of those designs being
+// skipped forever as UNCLASSIFIED_DESIGN_ASSET.
+async function debugUnclassifiedDesignAssets() {
+  const shapes = new Map<string, { count: number; sample: string }>();
+  for (const design of await prisma.design.findMany({
+    where: { assetRetentionState: { in: ["RETAINED", "PURGING"] } },
+    select: { id: true, storagePath: true, previewPath: true },
+    orderBy: { id: "asc" },
+  })) {
+    for (const [kind, path] of [
+      ["original", design.storagePath],
+      ["preview", design.previewPath],
+    ] as const) {
+      if (!path) continue;
+      if (isDesignUploadAssetKey(path, design.id, kind)) continue;
+      const shape = path.replaceAll(design.id, "<id>").replace(/\.[^./]+$/, ".<ext>");
+      const entry = shapes.get(`${kind} ${shape}`) ?? { count: 0, sample: path };
+      entry.count++;
+      shapes.set(`${kind} ${shape}`, entry);
+    }
+  }
+  const sorted = [...shapes.entries()].sort((a, b) => b[1].count - a[1].count);
+  console.log(`\n${sorted.reduce((sum, [, v]) => sum + v.count, 0)} unclassified design asset paths:`);
+  for (const [shape, { count, sample }] of sorted.slice(0, 20)) {
+    console.log(`  ${count}x ${shape}\n      e.g. ${sample}`);
   }
 }
 
