@@ -360,7 +360,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     ...draft.draftDesigns.map((entry) => entry.design),
     ...draft.designPairs.flatMap((pair) => [pair.lightDesign.design, pair.darkDesign.design]),
   ];
-  if (linkedDesigns.some((design) => design.assetRetentionState !== "RETAINED")) {
+  if (
+    draft.assetRetentionState !== "RETAINED" ||
+    linkedDesigns.some((design) => design.assetRetentionState !== "RETAINED")
+  ) {
     return NextResponse.json(
       {
         error: "Design đã được dọn asset sau khi listing thành công và không thể publish lại.",

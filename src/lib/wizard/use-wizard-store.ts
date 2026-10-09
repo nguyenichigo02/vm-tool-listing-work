@@ -4,6 +4,7 @@ import { create } from "zustand";
 import type { VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
 import { getDraftDesignIds } from "./design-selection";
 import type { WizardPublishListingLike } from "./publish-lock";
+import type { WizardRetentionSnapshot } from "./retention-snapshot";
 import {
   getWizardVariantSelectionKey,
   isWizardVariantSelectionReady,
@@ -142,6 +143,8 @@ interface DraftData {
   placement: unknown | null;
   aiContent: unknown | null;
   currentStep: number;
+  assetRetentionState?: string;
+  retentionSnapshot?: WizardRetentionSnapshot | null;
   status: string;
   draftDesigns?: DraftDesign[];
   designPairs?: WizardDraftDesignPair[];

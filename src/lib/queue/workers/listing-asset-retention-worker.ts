@@ -31,14 +31,14 @@ export async function startListingAssetRetentionWorker(): Promise<Worker> {
         process.env.LISTING_ASSET_RETENTION_DELETE_ENABLED === "true" ? "delete" : "dry-run";
       const result = await runListingAssetRetention({
         mode,
-        ...(mode === "delete" && typeof job.data.afterDesignId === "string"
-          ? { afterDesignId: job.data.afterDesignId }
+        ...(typeof job.data.afterWizardId === "string"
+          ? { afterWizardId: job.data.afterWizardId }
           : {}),
       });
-      if (mode === "delete" && result.continuationAfterId) {
+      if (result.continuationAfterId) {
         await getListingAssetRetentionQueue().add(
           "listing-asset-retention-continuation",
-          { afterDesignId: result.continuationAfterId },
+          { afterWizardId: result.continuationAfterId },
           { delay: 5_000, attempts: 1, removeOnComplete: 50, removeOnFail: 50 },
         );
       }

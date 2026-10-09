@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
+import { lockDesignAssetRetention, lockWizardAssetRetention } from "@/lib/assets/retention-lock";
 import { isMockupFallbackForcedForDev } from "@/lib/config/runtime-controls";
 import { prisma } from "@/lib/db";
 import type { EffectiveColorGroup } from "@/lib/designs/color-classifier";
@@ -78,6 +78,13 @@ async function createMockupJobRetainingDesignAssets(
   data: Prisma.MockupJobUncheckedCreateInput,
 ) {
   return prisma.$transaction(async (tx) => {
+    await lockWizardAssetRetention(tx, data.draftId);
+    const wizard = await tx.wizardDraft.findUnique({
+      where: { id: data.draftId },
+      select: { assetRetentionState: true },
+    });
+    if (!wizard || wizard.assetRetentionState !== "RETAINED")
+      throw new MockupGenerationError("Wizard đã được dọn asset.", 409, "WIZARD_ASSETS_PURGED");
     await lockDesignAssetRetention(tx, [designId]);
     const retained = await tx.design.count({
       where: { id: designId, assetRetentionState: "RETAINED" },
@@ -175,6 +182,8 @@ export async function loadMockupGenerationContext(draftId: string, tenantId: str
   });
 
   if (!draft) throw new MockupGenerationError("Draft not found", 404);
+  if (draft.assetRetentionState !== "RETAINED")
+    throw new MockupGenerationError("Wizard đã được dọn asset.", 409, "WIZARD_ASSETS_PURGED");
   const draftDesignAssets = [
     ...(draft.design ? [draft.design] : []),
     ...draft.draftDesigns.map((draftDesign) => draftDesign.design),

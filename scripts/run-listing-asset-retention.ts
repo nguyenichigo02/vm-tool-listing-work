@@ -1,13 +1,13 @@
 import "../src/lib/env/standalone-worker-env";
 import { runListingAssetRetention } from "@/lib/assets/listing-retention-cleanup";
-import { isDesignUploadAssetKey } from "@/lib/assets/retention-policy";
+import { isWizardDesignUploadKey } from "@/lib/assets/wizard-retention-policy";
 import { prisma } from "@/lib/db";
 
 // One-off listing asset retention run.
 //   dry-run (default): npx tsx scripts/run-listing-asset-retention.ts
 //   real purge:        npx tsx scripts/run-listing-asset-retention.ts --delete
 //   inspect paths:     npx tsx scripts/run-listing-asset-retention.ts --debug-unclassified
-// Extra: --max-designs N overrides LISTING_ASSET_RETENTION_MAX_DESIGNS_PER_RUN per batch.
+// Extra: --max-wizards N limits eligible wizards per batch (--max-designs remains an alias).
 // In delete mode the script follows continuationAfterId until no eligible designs remain.
 async function main() {
   if (process.argv.includes("--debug-unclassified")) {
@@ -18,21 +18,26 @@ async function main() {
   const deleteMode = process.argv.includes("--delete");
   const mode = deleteMode ? "delete" : "dry-run";
 
-  const maxDesignsArg = process.argv.indexOf("--max-designs");
+  const maxDesignsArg = process.argv.includes("--max-wizards") ? process.argv.indexOf("--max-wizards") : process.argv.indexOf("--max-designs");
   const maxDesigns =
     maxDesignsArg >= 0 ? Number.parseInt(process.argv[maxDesignsArg + 1] ?? "", 10) : undefined;
   if (maxDesigns !== undefined && (!Number.isInteger(maxDesigns) || maxDesigns < 1)) {
-    throw new Error("--max-designs must be a positive integer");
+    throw new Error("--max-wizards must be a positive integer");
   }
 
   if (deleteMode) {
     console.warn(
-      "[ListingAssetRetention] DELETE MODE: originals, normalized PNGs and mockup renders " +
-        "of eligible designs will be permanently removed.",
+      "[ListingAssetRetention] DELETE MODE: wizard-owned originals, cached images, renders and intermediate data will be permanently removed. Successful wizards retain history/thumbnails; abandoned wizards are deleted.",
     );
   }
 
   const totals = {
+    scannedWizards: 0,
+    eligibleWizards: 0,
+    purgedWizards: 0,
+    deletedWizards: 0,
+    skippedWizards: 0,
+    retainedSharedDesigns: 0,
     scannedDesigns: 0,
     eligibleDesigns: 0,
     purgedDesigns: 0,
@@ -51,16 +56,22 @@ async function main() {
   };
   const skipReasons: Record<string, number> = {};
 
-  let afterDesignId: string | null = null;
+  let afterWizardId: string | null = null;
   let batch = 0;
   for (;;) {
     batch++;
     const result = await runListingAssetRetention({
       mode,
-      ...(maxDesigns ? { maxDesigns } : {}),
-      ...(afterDesignId ? { afterDesignId } : {}),
+      ...(maxDesigns ? { maxWizards: maxDesigns } : {}),
+      ...(afterWizardId ? { afterWizardId } : {}),
     });
     totals.scannedDesigns += result.scannedDesigns;
+    totals.scannedWizards += result.scannedWizards;
+    totals.eligibleWizards += result.eligibleWizards;
+    totals.purgedWizards += result.purgedWizards;
+    totals.deletedWizards += result.deletedWizards;
+    totals.skippedWizards += result.skippedWizards;
+    totals.retainedSharedDesigns += result.retainedSharedDesigns;
     totals.eligibleDesigns += result.eligibleDesigns;
     totals.purgedDesigns += result.purgedDesigns;
     totals.skippedDesigns += result.skippedDesigns;
@@ -79,14 +90,15 @@ async function main() {
       skipReasons[reason] = (skipReasons[reason] ?? 0) + count;
     }
     if (!result.continuationAfterId) break;
-    afterDesignId = result.continuationAfterId;
-    console.log(`batch ${batch} done; continuing after ${afterDesignId}`);
+    afterWizardId = result.continuationAfterId;
+    console.log(`batch ${batch} done; continuing after wizard ${afterWizardId}`);
   }
 
   console.log(`\n=== Listing asset retention ${mode} (${batch} batch${batch > 1 ? "es" : ""}) ===`);
-  console.log(`scanned:    ${totals.scannedDesigns}`);
-  console.log(`eligible:   ${totals.eligibleDesigns}`);
-  console.log(`skipped:    ${totals.skippedDesigns}`);
+  console.log(`scanned wizards:  ${totals.scannedWizards}`);
+  console.log(`eligible wizards: ${totals.eligibleWizards}`);
+  console.log(`skipped wizards:  ${totals.skippedWizards}`);
+  console.log(`shared designs retained: ${totals.retainedSharedDesigns}`);
   console.log(`errors:     ${totals.errors}`);
   console.log(`provider verified:     ${totals.providerVerifiedDesigns}`);
   console.log(`provider deferred:     ${totals.providerChecksDeferred}`);
@@ -94,6 +106,8 @@ async function main() {
   console.log(`abandoned candidates:  ${totals.abandonedCandidates}`);
   if (deleteMode) {
     console.log(`purged designs:        ${totals.purgedDesigns}`);
+    console.log(`purged wizards:        ${totals.purgedWizards}`);
+    console.log(`deleted wizards:       ${totals.deletedWizards}`);
     console.log(`deleted files:         ${totals.deletedFiles}`);
     console.log(`deleted bytes:         ${formatBytes(totals.deletedBytes)}`);
     console.log(`wizard drafts deleted: ${totals.draftsDeleted}`);
@@ -125,7 +139,7 @@ async function debugUnclassifiedDesignAssets() {
       ["preview", design.previewPath],
     ] as const) {
       if (!path) continue;
-      if (isDesignUploadAssetKey(path, design.id, kind)) continue;
+      if (isWizardDesignUploadKey(path, kind)) continue;
       const shape = path.replaceAll(design.id, "<id>").replace(/\.[^./]+$/, ".<ext>");
       const entry = shapes.get(`${kind} ${shape}`) ?? { count: 0, sample: path };
       entry.count++;

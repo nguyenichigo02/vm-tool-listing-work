@@ -4,7 +4,7 @@
 
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
-import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
+import { lockDesignAssetRetention, lockWizardAssetRetention } from "@/lib/assets/retention-lock";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 
@@ -105,6 +105,13 @@ async function retainListingDesignAssets(
       ].filter((designId): designId is string => Boolean(designId)),
     ),
   );
+  await lockWizardAssetRetention(tx, listing.wizardDraftId);
+  if (
+    !(await tx.wizardDraft.count({
+      where: { id: listing.wizardDraftId, assetRetentionState: "RETAINED" },
+    }))
+  )
+    return false;
   await lockDesignAssetRetention(tx, designIds);
   const designs = await tx.design.findMany({
     where: { id: { in: designIds } },

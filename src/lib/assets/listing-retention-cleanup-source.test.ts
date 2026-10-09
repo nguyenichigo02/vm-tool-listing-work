@@ -2,18 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const cleanupSource = readFileSync(
-  new URL("./listing-retention-cleanup.ts", import.meta.url),
+  new URL("./design-retention-cleanup.ts", import.meta.url),
   "utf8",
 );
-const generationSource = readFileSync(
-  new URL("../mockup/generation.ts", import.meta.url),
-  "utf8",
-);
+const generationSource = readFileSync(new URL("../mockup/generation.ts", import.meta.url), "utf8");
 
 describe("listing asset retention cleanup guards", () => {
   it("resumes PURGING designs even when the design row is no longer ACTIVE", () => {
     expect(cleanupSource).toMatch(/assetRetentionState:\s*"PURGING"/);
-    expect(cleanupSource).toMatch(/OR:\s*\[/);
+    expect(cleanupSource).toMatch(/assetPurge: \{ is: \{ sourceKeys: \{ isEmpty: false \} \} \}/);
   });
 
   it("resumes an existing purge manifest without re-checking eligibility", () => {

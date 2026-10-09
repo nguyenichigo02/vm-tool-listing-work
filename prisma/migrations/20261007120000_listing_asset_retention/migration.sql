@@ -11,7 +11,6 @@ CREATE TABLE "design_asset_purges" (
   "design_id" TEXT NOT NULL,
   "source_keys" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
   "deleted_keys" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
-  "purge_drafts" BOOLEAN NOT NULL DEFAULT FALSE,
   "lease_token" TEXT,
   "lease_expires_at" TIMESTAMP(3),
   "last_error" TEXT,

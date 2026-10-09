@@ -3,16 +3,13 @@
  * Save per-size retail price overrides to WizardDraft.priceBySizeOverride
  */
 
-import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
+import { NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { getDraftMutationGuard } from "@/lib/wizard/mutation-guard";
 
-export async function PUT(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -74,7 +71,7 @@ export async function PUT(
   }
 
   await prisma.wizardDraft.update({
-    where: { id: draftId },
+    where: { id: draftId, assetRetentionState: "RETAINED" },
     data: { priceBySizeOverride: override },
   });
 

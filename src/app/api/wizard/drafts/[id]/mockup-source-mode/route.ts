@@ -12,10 +12,7 @@ const VALID_MODES = new Set(["AUTO", "TEMPLATE_PRINTIFY", "DRAFT_CUSTOM"]);
  * Set the mockup source mode. Non-destructive: does NOT delete uploads or picks.
  * Body: { mode: "AUTO" | "TEMPLATE_PRINTIFY" | "DRAFT_CUSTOM" }
  */
-export async function PATCH(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { session, response } = await requireFeature("mockup_library");
   if (response) return response;
 
@@ -25,6 +22,7 @@ export async function PATCH(
     select: {
       id: true,
       status: true,
+      assetRetentionState: true,
       mockupSourceMode: true,
       listings: {
         select: {
@@ -36,10 +34,17 @@ export async function PATCH(
     },
   });
   if (!draft) return NextResponse.json({ error: "Draft not found" }, { status: 404 });
-  const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
+  const access = getWizardAccessState({
+    draftStatus: draft.status,
+    assetRetentionState: draft.assetRetentionState,
+    listings: draft.listings,
+  });
   if (access.state !== "EDITABLE") {
     const error = new WizardDraftLockedError(access.state);
-    return NextResponse.json({ error: error.message, code: error.code, state: error.state }, { status: 409 });
+    return NextResponse.json(
+      { error: error.message, code: error.code, state: error.state },
+      { status: 409 },
+    );
   }
 
   const body = await request.json();
@@ -55,7 +60,7 @@ export async function PATCH(
   const previousMode = draft.mockupSourceMode;
 
   await prisma.wizardDraft.update({
-    where: { id: draftId },
+    where: { id: draftId, assetRetentionState: "RETAINED" },
     data: { mockupSourceMode: mode },
   });
 

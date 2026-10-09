@@ -5,7 +5,7 @@
 
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
-import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
+import { lockDesignAssetRetention, lockWizardAssetRetention } from "@/lib/assets/retention-lock";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 
@@ -69,6 +69,15 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
         ].filter((designId): designId is string => Boolean(designId)),
       ),
     );
+    await lockWizardAssetRetention(tx, listing.wizardDraftId);
+    const retainedWizard = await tx.wizardDraft.count({
+      where: { id: listing.wizardDraftId, assetRetentionState: "RETAINED" },
+    });
+    if (!retainedWizard)
+      return NextResponse.json(
+        { error: "Wizard đã được dọn asset; không thể publish lại.", code: "WIZARD_ASSETS_PURGED" },
+        { status: 409 },
+      );
     await lockDesignAssetRetention(tx, designIds);
     const designs = await tx.design.findMany({
       where: { id: { in: designIds } },
