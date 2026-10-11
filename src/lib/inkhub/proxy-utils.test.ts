@@ -10,9 +10,7 @@ import {
 } from "./proxy-utils";
 
 test("getPublicOrigin: prefers forwarded HTTPS origin behind a proxy", () => {
-  const previousAppOrigin = process.env.APP_PUBLIC_ORIGIN;
   const previousNextOrigin = process.env.NEXT_PUBLIC_APP_URL;
-  delete process.env.APP_PUBLIC_ORIGIN;
   delete process.env.NEXT_PUBLIC_APP_URL;
   const headers = new Headers({
     "x-forwarded-host": "app.example.com",
@@ -22,40 +20,50 @@ test("getPublicOrigin: prefers forwarded HTTPS origin behind a proxy", () => {
   try {
     assert.equal(getPublicOrigin("http://internal:3000", headers), "https://app.example.com");
   } finally {
-    if (previousAppOrigin === undefined) delete process.env.APP_PUBLIC_ORIGIN;
-    else process.env.APP_PUBLIC_ORIGIN = previousAppOrigin;
     if (previousNextOrigin === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
     else process.env.NEXT_PUBLIC_APP_URL = previousNextOrigin;
   }
 });
 
 test("getPublicOrigin: upgrades non-local HTTP origin when forwarded headers are absent", () => {
-  const previousAppOrigin = process.env.APP_PUBLIC_ORIGIN;
   const previousNextOrigin = process.env.NEXT_PUBLIC_APP_URL;
-  delete process.env.APP_PUBLIC_ORIGIN;
   delete process.env.NEXT_PUBLIC_APP_URL;
 
   try {
     assert.equal(getPublicOrigin("http://app.example.com"), "https://app.example.com");
   } finally {
-    if (previousAppOrigin === undefined) delete process.env.APP_PUBLIC_ORIGIN;
-    else process.env.APP_PUBLIC_ORIGIN = previousAppOrigin;
     if (previousNextOrigin === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
     else process.env.NEXT_PUBLIC_APP_URL = previousNextOrigin;
   }
 });
 
 test("getPublicOrigin: upgrades configured non-local HTTP origin", () => {
-  const previousAppOrigin = process.env.APP_PUBLIC_ORIGIN;
   const previousNextOrigin = process.env.NEXT_PUBLIC_APP_URL;
   process.env.NEXT_PUBLIC_APP_URL = "http://app.example.com";
-  delete process.env.APP_PUBLIC_ORIGIN;
 
   try {
     assert.equal(getPublicOrigin("http://internal:3000"), "https://app.example.com");
   } finally {
-    if (previousAppOrigin === undefined) delete process.env.APP_PUBLIC_ORIGIN;
-    else process.env.APP_PUBLIC_ORIGIN = previousAppOrigin;
+    if (previousNextOrigin === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+    else process.env.NEXT_PUBLIC_APP_URL = previousNextOrigin;
+  }
+});
+
+test("getPublicOrigin: reads changed runtime URL and rewrites auth to that origin", () => {
+  const previousNextOrigin = process.env.NEXT_PUBLIC_APP_URL;
+
+  try {
+    process.env.NEXT_PUBLIC_APP_URL = "http://127.0.0.1:3000";
+    assert.equal(getPublicOrigin("http://internal:3000"), "http://127.0.0.1:3000");
+
+    process.env.NEXT_PUBLIC_APP_URL = "https://app.vmgfashion.online";
+    const origin = getPublicOrigin("http://internal:3000");
+    assert.equal(origin, "https://app.vmgfashion.online");
+    assert.equal(
+      rewriteApiUrls('fetch("https://api-inkhub-v2.grabink.co/api/auth/me")', origin),
+      'fetch("https://app.vmgfashion.online/api/inkhub-api/auth/me")',
+    );
+  } finally {
     if (previousNextOrigin === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
     else process.env.NEXT_PUBLIC_APP_URL = previousNextOrigin;
   }

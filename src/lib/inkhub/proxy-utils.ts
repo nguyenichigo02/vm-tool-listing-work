@@ -19,7 +19,9 @@ function normalizeConfiguredOrigin(value: string): string | undefined {
 }
 
 export function getPublicOrigin(requestOrigin: string, headers?: Headers): string {
-  const configuredOrigin = process.env.APP_PUBLIC_ORIGIN ?? process.env.NEXT_PUBLIC_APP_URL;
+  // Read through the runtime env object so Next.js cannot inline the CI build URL.
+  const env = process.env;
+  const configuredOrigin = env.NEXT_PUBLIC_APP_URL;
 
   if (configuredOrigin) {
     const normalizedOrigin = normalizeConfiguredOrigin(configuredOrigin);

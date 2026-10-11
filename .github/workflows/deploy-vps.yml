@@ -18,7 +18,7 @@ jobs:
       PNPM_VERSION: "10.33.0"
       DATABASE_URL: postgresql://placeholder:placeholder@127.0.0.1:5432/placeholder
       REDIS_URL: redis://127.0.0.1:6379
-      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+      NEXT_PUBLIC_APP_URL: https://app.vmgfashion.online
       AI_HUB_GATEWAY_ORIGIN: http://127.0.0.1:8215
       NEXT_TELEMETRY_DISABLED: "1"
 
