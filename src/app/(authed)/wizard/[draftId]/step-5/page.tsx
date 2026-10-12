@@ -603,8 +603,8 @@ function ActiveStep5ReviewPage() {
   const [activeDesignId, setActiveDesignId] = useState<string | null>(null);
   const [carouselIdx, setCarouselIdx] = useState(0);
   const [publishing, setPublishing] = useState(false);
-  const [retryingListingIds, setRetryingListingIds] = useState<Set<string>>(new Set());
-  const retryingListingIdsRef = useRef(new Set<string>());
+  const [retryingBatch, setRetryingBatch] = useState(false);
+  const retryingBatchRef = useRef(false);
   const [publishStateByDesignId, setPublishStateByDesignId] = useState<
     Record<string, PublishDesignState>
   >({});
@@ -1002,6 +1002,16 @@ function ActiveStep5ReviewPage() {
       !allListingsPublished &&
       !quotaBlocksPublish,
   );
+  const retryListingIds = Array.from(
+    new Set(
+      designPublishEntries
+        .filter((entry) => entry.publish.status === "ERROR" || entry.publish.syncNeedsAttention)
+        .map((entry) => entry.publish.listingId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  const canRetryAll = retryListingIds.length > 0;
+  const canSubmitPublish = !retryingBatch && (canRetryAll || canPublish);
   const publishButtonLabel = scheduledSlot
     ? `Đã hẹn publish lúc ${formatQuotaTime(scheduledSlot)}`
     : schedulePublishAt
@@ -1085,34 +1095,47 @@ function ActiveStep5ReviewPage() {
     };
   }
 
-  async function handleRetryListing(listingId: string) {
-    if (retryingListingIdsRef.current.has(listingId)) return;
-    retryingListingIdsRef.current.add(listingId);
-    setRetryingListingIds(new Set(retryingListingIdsRef.current));
+  async function handleRetryAll() {
+    if (retryingBatchRef.current || retryListingIds.length === 0) return;
+    retryingBatchRef.current = true;
+    setRetryingBatch(true);
+    const failed: string[] = [];
+    let accepted = 0;
     try {
-      const response = await fetch(`/api/listings/${listingId}/retry-printify`, { method: "POST" });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Không thể retry listing");
-      updatePublishStateByListingId(listingId, null, (current) => ({
-        ...current,
-        status: "PUBLISHING",
-        retrying: true,
-        syncNeedsAttention: false,
-        logs: [
-          {
-            stage: "RETRY",
-            message: "Đang kiểm tra Shopify trước khi thử lại...",
-            status: "pending",
-          },
-        ],
-      }));
+      for (const listingId of retryListingIds) {
+        try {
+          const response = await fetch(`/api/listings/${listingId}/retry-printify`, {
+            method: "POST",
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "Không thể retry listing");
+          accepted += 1;
+          updatePublishStateByListingId(listingId, null, (current) => ({
+            ...current,
+            status: "PUBLISHING",
+            retrying: true,
+            syncNeedsAttention: false,
+            logs: [
+              {
+                stage: "RETRY",
+                message: "Đang kiểm tra Shopify trước khi thử lại...",
+                status: "pending",
+              },
+            ],
+          }));
+        } catch (error) {
+          failed.push(error instanceof Error ? error.message : "Không thể retry listing");
+        }
+      }
+      if (accepted) toast.success(`Đã gửi retry cho ${accepted} listing.`);
+      if (failed.length) toast.error(`${failed.length} listing chưa retry được: ${failed[0]}`);
       const refresh = await fetch(`/api/wizard/drafts/${draftId}`, { cache: "no-store" });
       if (refresh.ok) hydratePublishStateFromListings((await refresh.json()).listings ?? []);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Không thể retry listing");
+      toast.error(error instanceof Error ? error.message : "Không thể tải lại trạng thái retry");
     } finally {
-      retryingListingIdsRef.current.delete(listingId);
-      setRetryingListingIds(new Set(retryingListingIdsRef.current));
+      retryingBatchRef.current = false;
+      setRetryingBatch(false);
     }
   }
 
@@ -2309,21 +2332,6 @@ function ActiveStep5ReviewPage() {
                       ))}
                     </div>
 
-                    {(entry.publish.status === "ERROR" || entry.publish.syncNeedsAttention) &&
-                      entry.publish.listingId && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          style={{ marginTop: 10 }}
-                          disabled={retryingListingIds.has(entry.publish.listingId)}
-                          onClick={() => handleRetryListing(entry.publish.listingId!)}
-                        >
-                          {retryingListingIds.has(entry.publish.listingId)
-                            ? "Đang gửi retry..."
-                            : "Retry"}
-                        </button>
-                      )}
-
                     {entry.publish.status === "SUCCESS" && entry.publish.listingId && (
                       <div style={{ marginTop: 10 }}>
                         <Link
@@ -2348,10 +2356,10 @@ function ActiveStep5ReviewPage() {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={handlePublish}
-              disabled={!canPublish}
+              onClick={canRetryAll ? handleRetryAll : handlePublish}
+              disabled={!canSubmitPublish}
               title={
-                localChecklist && !localChecklist.readyToPublish
+                !canRetryAll && localChecklist && !localChecklist.readyToPublish
                   ? "Hoàn tất checklist để Publish"
                   : undefined
               }
@@ -2360,11 +2368,15 @@ function ActiveStep5ReviewPage() {
                 padding: "12px 24px",
                 width: "100%",
                 marginTop: 14,
-                opacity: !canPublish ? 0.65 : 1,
-                cursor: !canPublish ? "not-allowed" : "pointer",
+                opacity: !canSubmitPublish ? 0.65 : 1,
+                cursor: !canSubmitPublish ? "not-allowed" : "pointer",
               }}
             >
-              {scheduledSlot || schedulePublishAt ? (
+              {retryingBatch ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : canRetryAll ? (
+                <Play size={16} />
+              ) : scheduledSlot || schedulePublishAt ? (
                 <Clock size={16} />
               ) : hasPublishingListings ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -2373,7 +2385,11 @@ function ActiveStep5ReviewPage() {
               ) : (
                 <Play size={16} />
               )}
-              {publishButtonLabel}
+              {retryingBatch
+                ? "Đang gửi retry..."
+                : canRetryAll
+                  ? `Retry tất cả (${retryListingIds.length} listing)`
+                  : publishButtonLabel}
             </button>
           </div>
         </div>
