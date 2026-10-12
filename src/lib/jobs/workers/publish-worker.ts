@@ -11,6 +11,7 @@ import {
   publishUserMessageForCode,
   ShopifyExternalPendingError,
 } from "@/lib/publish/errors";
+import { acquireListingPublishLock } from "@/lib/publish/listing-lock";
 import { MerchantAccountLockUnavailableError } from "@/lib/publish/merchant-account-lock";
 import {
   enqueuePublishExternalReconcileJob,
@@ -437,7 +438,9 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
   const worker = new Worker<PublishJobPayload>(
     PUBLISH_QUEUE_NAME,
     async (job: Job<PublishJobPayload>, token?: string) => {
+      let listingLease: Awaited<ReturnType<typeof acquireListingPublishLock>> | undefined;
       try {
+        listingLease = await acquireListingPublishLock(job.data.listingId);
         const workerInput: PublishInput = {
           listingId: job.data.listingId,
           draftId: job.data.draftId,
@@ -447,6 +450,7 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
         const options: PublishWorkerOptions = {
           retryOwner: "bullmq",
           publishAttemptId: job.data.publishAttemptId,
+          assertListingLock: () => listingLease!.throwIfLockLost(),
         };
         await assertListingDesignAssetsRetained(job.data.listingId, job.data.publishAttemptId);
         const shouldRun = await preparePublishAttemptForRun({
@@ -475,6 +479,12 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
             });
           }
           return;
+        }
+
+        if (token && !listingLease && error instanceof MerchantAccountLockUnavailableError) {
+          // A manual retry may be replacing this attempt. Do not mutate its stage rows.
+          await job.moveToDelayed(error.retryAt.getTime(), token);
+          throw new DelayedError();
         }
 
         if (
@@ -551,6 +561,8 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
           });
         }
         throw error;
+      } finally {
+        await listingLease?.release();
       }
     },
     {

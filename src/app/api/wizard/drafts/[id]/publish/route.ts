@@ -196,6 +196,12 @@ async function createPublishAttemptForListing(input: {
     printifyStatus === "SUCCEEDED"
       ? latestSucceededJobForStage(input.listing, "PRINTIFY")?.publishAttemptId
       : null;
+  const manualRepublish =
+    printifyStatus === "SUCCEEDED" &&
+    shopifyStatus !== "SUCCEEDED" &&
+    !input.listing.shopifyProductId &&
+    ["FAILED", "PARTIAL_FAILURE"].includes(input.listing.status);
+  const requestedAt = new Date().toISOString();
   const resumedFromAttemptId = shopifyResumeFromAttemptId ?? printifyResumeFromAttemptId ?? null;
 
   if (resumedFromAttemptId) {
@@ -223,6 +229,9 @@ async function createPublishAttemptForListing(input: {
         progressData: {
           selectionFingerprint: input.variantPreflight.selectionFingerprint,
           selectedVariantCount: input.variantPreflight.selectedCount,
+          ...(manualRepublish
+            ? { externalReconcile: { waitingSince: requestedAt, completedChecks: 0 } }
+            : {}),
           ...(shopifyResumeFromAttemptId
             ? { resumedFromAttemptId: shopifyResumeFromAttemptId }
             : {}),
@@ -245,6 +254,7 @@ async function createPublishAttemptForListing(input: {
           selectionFingerprint: input.variantPreflight.selectionFingerprint,
           selectedVariantCount: input.variantPreflight.selectedCount,
           enabledVariantIds: input.variantPreflight.enabledVariantIds,
+          ...(manualRepublish ? { manualRepublish: { state: "requested", requestedAt } } : {}),
           ...(printifyResumeFromAttemptId
             ? { resumedFromAttemptId: printifyResumeFromAttemptId }
             : {}),

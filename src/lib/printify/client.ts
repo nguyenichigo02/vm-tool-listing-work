@@ -82,6 +82,8 @@ export interface PrintifyProductResponse {
   variants?: PrintifyProductVariant[];
   options?: PrintifyProductOption[];
   print_areas?: PrintifyProductPrintArea[];
+  is_locked?: boolean;
+  visible?: boolean;
   external?: { id: string; handle?: string } | Array<{ id: string; handle?: string }>;
 }
 
@@ -134,6 +136,7 @@ export class PrintifyClient {
         ...options?.headers,
       },
     };
+    const startedAt = Date.now();
     const response = await fetchWithNetworkRetry(url, requestInit, {
       endpoint: path,
       method,
@@ -153,6 +156,16 @@ export class PrintifyClient {
         requestId,
       };
 
+      if (/\/(?:publish|unpublish)\.json$/.test(path)) {
+        console.error("[PrintifyClient] Publish operation failed", {
+          endpoint: path,
+          method,
+          status: response.status,
+          requestId,
+          durationMs: Date.now() - startedAt,
+          response: responseBody.slice(0, 2000),
+        });
+      }
       if (response.status === 401) {
         throw new PrintifyAuthError("Printify API key is invalid or expired.", metadata);
       }
@@ -216,7 +229,19 @@ export class PrintifyClient {
       );
     }
 
-    return (await response.json()) as T;
+    const body = await response.text();
+    const parsed = body ? JSON.parse(body) : null;
+    if (/\/(?:publish|unpublish)\.json$/.test(path)) {
+      console.log("[PrintifyClient] Publish operation response", {
+        endpoint: path,
+        method,
+        status: response.status,
+        durationMs: Date.now() - startedAt,
+        requestId: response.headers.get("x-request-id"),
+        response: body.slice(0, 2000),
+      });
+    }
+    return parsed as T;
   }
 
   /**
@@ -358,8 +383,11 @@ async function fetchWithNetworkRetry(
   init: RequestInit,
   input: PrintifyRequestHookInput,
 ): Promise<Response> {
-  const maxAttempts =
-    input.method === "GET" ? PRINTIFY_GET_NETWORK_ATTEMPTS : PRINTIFY_PRE_CONNECT_NETWORK_ATTEMPTS;
+  const maxAttempts = /\/publish\.json$/.test(input.endpoint)
+    ? 1
+    : input.method === "GET"
+      ? PRINTIFY_GET_NETWORK_ATTEMPTS
+      : PRINTIFY_PRE_CONNECT_NETWORK_ATTEMPTS;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {

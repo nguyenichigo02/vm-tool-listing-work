@@ -27,6 +27,7 @@ import {
   resolveBaseTemplatePrice,
   resolvePriceForSize,
 } from "@/lib/pricing/template-pricing";
+import { needsShopifySyncAttention, progressObject } from "@/lib/publish/manual-republish-policy";
 import { getPublishPhaseLabel } from "@/lib/publish/phases";
 import {
   formatQuotaTime,
@@ -134,6 +135,7 @@ interface PublishDesignState {
   alreadyPublished?: boolean;
   retrying?: boolean;
   waitingExternal?: boolean;
+  syncNeedsAttention?: boolean;
   scheduledFor?: string | null;
 }
 
@@ -146,7 +148,7 @@ function hasPublishedPrintify(state: PublishDesignState): boolean {
 
 function publishDisplayLabel(state: PublishDesignState): string {
   if (state.status === "SUCCESS") return "Hoàn tất";
-  if (state.status === "ERROR") return "Cần xử lý";
+  if (state.status === "ERROR" || state.syncNeedsAttention) return "Cần xử lý";
   if (state.status === "PUBLISHING") {
     return hasPublishedPrintify(state) ? "Chờ đồng bộ Shopify" : "Đang publish Printify";
   }
@@ -340,7 +342,16 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
 
   if (stage === "PRINTIFY") {
     if (status === "SUCCEEDED") {
-      return { stage: "PRINTIFY", message: "Đã publish lên Printify", status: "success" };
+      const manual = progressObject(progressObject(job.progressData).manualRepublish);
+      const message =
+        manual.state === "accepted"
+          ? "Đã gửi lại publish trên sản phẩm Printify hiện có"
+          : manual.state === "skipped_locked"
+            ? "Printify còn đang xử lý sản phẩm. Tiếp tục chờ Shopify."
+            : manual.state === "skipped_existing"
+              ? "Đã thấy sản phẩm Shopify. Tiếp tục hoàn tất đồng bộ."
+              : "Đã publish lên Printify";
+      return { stage: "PRINTIFY", message, status: "success" };
     }
     if (status === "FAILED") {
       return {
@@ -366,7 +377,9 @@ function jobToPublishLog(job: PersistedPublishJob): PublishLog | null {
     if (status === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL") {
       return {
         stage: "WAITING_EXTERNAL",
-        message: `Chờ đồng bộ Shopify.${nextRetrySuffix} Bạn có thể rời trang, hệ thống sẽ tiếp tục đồng bộ tự động.`,
+        message: needsShopifySyncAttention(job)
+          ? `Đồng bộ Shopify đã chờ hơn 30 phút. Bạn có thể bấm Retry; hệ thống vẫn tiếp tục kiểm tra sản phẩm.`
+          : `Chờ đồng bộ Shopify.${nextRetrySuffix} Bạn có thể rời trang, hệ thống sẽ tiếp tục đồng bộ tự động.`,
         status: "pending",
       };
     }
@@ -453,6 +466,7 @@ function publishStateFromPersistedListing(listing: PersistedPublishListing): Pub
       job.stage.toUpperCase() === "SHOPIFY" &&
       (job.status.toUpperCase() === "WAITING_EXTERNAL" || job.phase === "WAITING_EXTERNAL"),
   );
+  const syncNeedsAttention = jobs.some((job) => needsShopifySyncAttention(job));
   const hasFailedJob = jobs.some((job) => job.status === "FAILED");
   const scheduledJob = jobs.find(
     (job) =>
@@ -482,6 +496,7 @@ function publishStateFromPersistedListing(listing: PersistedPublishListing): Pub
     return {
       listingId: listing.id,
       status: "PUBLISHING",
+      syncNeedsAttention,
       alreadyPublished: true,
       retrying: true,
       scheduledFor: scheduledJob?.nextRetryAt ?? null,
@@ -502,6 +517,7 @@ function publishStateFromPersistedListing(listing: PersistedPublishListing): Pub
     return {
       listingId: listing.id,
       status: "PUBLISHING",
+      syncNeedsAttention,
       alreadyPublished: true,
       scheduledFor: scheduledJob?.nextRetryAt ?? null,
       logs:
@@ -587,6 +603,8 @@ function ActiveStep5ReviewPage() {
   const [activeDesignId, setActiveDesignId] = useState<string | null>(null);
   const [carouselIdx, setCarouselIdx] = useState(0);
   const [publishing, setPublishing] = useState(false);
+  const [retryingListingIds, setRetryingListingIds] = useState<Set<string>>(new Set());
+  const retryingListingIdsRef = useRef(new Set<string>());
   const [publishStateByDesignId, setPublishStateByDesignId] = useState<
     Record<string, PublishDesignState>
   >({});
@@ -967,15 +985,16 @@ function ActiveStep5ReviewPage() {
   const completedListingsCount = designPublishEntries.filter(
     (entry) => entry.publish.status === "SUCCESS",
   ).length;
-  const overallDisplayLabel = hasPublishErrors
-    ? "Cần xử lý"
-    : allListingsPublished
-      ? "Hoàn tất"
-      : waitingForShopify
-        ? "Chờ đồng bộ Shopify"
-        : hasPublishingListings
-          ? "Đang publish Printify"
-          : "Chưa publish";
+  const overallDisplayLabel =
+    hasPublishErrors || designPublishEntries.some((entry) => entry.publish.syncNeedsAttention)
+      ? "Cần xử lý"
+      : allListingsPublished
+        ? "Hoàn tất"
+        : waitingForShopify
+          ? "Chờ đồng bộ Shopify"
+          : hasPublishingListings
+            ? "Đang publish Printify"
+            : "Chưa publish";
   const canPublish = Boolean(
     localChecklist?.readyToPublish &&
       selectedDraftDesigns.length > 0 &&
@@ -1064,6 +1083,37 @@ function ActiveStep5ReviewPage() {
       ...current,
       logs: nextLogs,
     };
+  }
+
+  async function handleRetryListing(listingId: string) {
+    if (retryingListingIdsRef.current.has(listingId)) return;
+    retryingListingIdsRef.current.add(listingId);
+    setRetryingListingIds(new Set(retryingListingIdsRef.current));
+    try {
+      const response = await fetch(`/api/listings/${listingId}/retry-printify`, { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Không thể retry listing");
+      updatePublishStateByListingId(listingId, null, (current) => ({
+        ...current,
+        status: "PUBLISHING",
+        retrying: true,
+        syncNeedsAttention: false,
+        logs: [
+          {
+            stage: "RETRY",
+            message: "Đang kiểm tra Shopify trước khi thử lại...",
+            status: "pending",
+          },
+        ],
+      }));
+      const refresh = await fetch(`/api/wizard/drafts/${draftId}`, { cache: "no-store" });
+      if (refresh.ok) hydratePublishStateFromListings((await refresh.json()).listings ?? []);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Không thể retry listing");
+    } finally {
+      retryingListingIdsRef.current.delete(listingId);
+      setRetryingListingIds(new Set(retryingListingIdsRef.current));
+    }
   }
 
   async function handlePublish() {
@@ -2258,6 +2308,21 @@ function ActiveStep5ReviewPage() {
                         </div>
                       ))}
                     </div>
+
+                    {(entry.publish.status === "ERROR" || entry.publish.syncNeedsAttention) &&
+                      entry.publish.listingId && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ marginTop: 10 }}
+                          disabled={retryingListingIds.has(entry.publish.listingId)}
+                          onClick={() => handleRetryListing(entry.publish.listingId!)}
+                        >
+                          {retryingListingIds.has(entry.publish.listingId)
+                            ? "Đang gửi retry..."
+                            : "Retry"}
+                        </button>
+                      )}
 
                     {entry.publish.status === "SUCCESS" && entry.publish.listingId && (
                       <div style={{ marginTop: 10 }}>

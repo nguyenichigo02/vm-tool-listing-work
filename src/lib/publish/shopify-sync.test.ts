@@ -51,27 +51,42 @@ describe("Printify cooldown during Shopify reconciliation", () => {
       method: "GET",
     }),
     new PrintifyRateLimitError("rate limited", {
-      status: 429, endpoint, method: "GET", responseBody: "",
-      retryAfterMs: 120_000, requestId: null,
+      status: 429,
+      endpoint,
+      method: "GET",
+      responseBody: "",
+      retryAfterMs: 120_000,
+      requestId: null,
     }),
   ];
   for (const error of errors) {
     it("preserves " + error.name + " for the worker retry scheduler", async () => {
-      await assert.rejects(waitForPrintifyShopifySync({
-        listingId: "listing-1",
-        printifyRows,
-        printifyShopId: 1,
-        printifyProductId: "p1",
-        printifyClient: { getProduct: async () => { throw error; } },
-        shopifyClient: {
-          graphql: async () => { throw new Error("unexpected Shopify call"); },
-          graphqlWithMetadata: async () => { throw new Error("unexpected Shopify call"); },
-        },
-        syncWindowStartedAt: new Date().toISOString(),
-        timeoutMs: 0,
-        intervalMs: 0,
-        singleAttempt: true,
-      }), (caught) => caught === error);
+      await assert.rejects(
+        waitForPrintifyShopifySync({
+          listingId: "listing-1",
+          printifyRows,
+          printifyShopId: 1,
+          printifyProductId: "p1",
+          printifyClient: {
+            getProduct: async () => {
+              throw error;
+            },
+          },
+          shopifyClient: {
+            graphql: async () => {
+              throw new Error("unexpected Shopify call");
+            },
+            graphqlWithMetadata: async () => {
+              throw new Error("unexpected Shopify call");
+            },
+          },
+          syncWindowStartedAt: new Date().toISOString(),
+          timeoutMs: 0,
+          intervalMs: 0,
+          singleAttempt: true,
+        }),
+        (caught) => caught === error,
+      );
     });
   }
 });
@@ -90,7 +105,7 @@ describe("targeted Shopify sync policy", () => {
   it("builds an exact escaped SKU and sync-window query", () => {
     assert.equal(
       buildTargetedVariantSearchQuery("APP-XS-WHITE", "2026-08-27T08:15:40.185Z"),
-      'sku:"APP-XS-WHITE" AND updated_at:>=\'2026-08-27T08:15:40.185Z\'',
+      "sku:\"APP-XS-WHITE\" AND updated_at:>='2026-08-27T08:15:40.185Z'",
     );
     assert.equal(
       buildTargetedVariantSearchQuery('APP"XS\\WHITE', "2026-08-27T08:15:40.185Z"),
@@ -105,14 +120,8 @@ describe("targeted Shopify sync policy", () => {
     assert.equal(computeTargetedSearchJitterMs("listing-a"), jitterMs);
     assert.equal(isTargetedSearchDue(59_999 + jitterMs, 0, null, jitterMs), false);
     assert.equal(isTargetedSearchDue(60_000 + jitterMs, 0, null, jitterMs), true);
-    assert.equal(
-      isTargetedSearchDue(119_999 + jitterMs, 0, 60_000 + jitterMs, jitterMs),
-      false,
-    );
-    assert.equal(
-      isTargetedSearchDue(120_000 + jitterMs, 0, 60_000 + jitterMs, jitterMs),
-      true,
-    );
+    assert.equal(isTargetedSearchDue(119_999 + jitterMs, 0, 60_000 + jitterMs, jitterMs), false);
+    assert.equal(isTargetedSearchDue(120_000 + jitterMs, 0, 60_000 + jitterMs, jitterMs), true);
   });
 
   it("computes bounded throttle backoff from available capacity", () => {
@@ -144,10 +153,7 @@ describe("targeted Shopify sync policy", () => {
     const calls: Array<Record<string, unknown> | undefined> = [];
     const queries: string[] = [];
     const client = {
-      graphqlWithMetadata: async <T>(
-        query: string,
-        variables?: Record<string, unknown>,
-      ) => {
+      graphqlWithMetadata: async <T>(query: string, variables?: Record<string, unknown>) => {
         queries.push(query);
         calls.push(variables);
         return {
@@ -179,9 +185,12 @@ describe("targeted Shopify sync policy", () => {
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0], {
       first: 3,
-      query: 'sku:"APP-XS-WHITE" AND updated_at:>=\'2026-08-27T08:15:40.185Z\'',
+      query: "sku:\"APP-XS-WHITE\" AND updated_at:>='2026-08-27T08:15:40.185Z'",
     });
-    assert.match(queries[0], /products\(first: \$first, query: \$query, sortKey: UPDATED_AT, reverse: true\)/);
+    assert.match(
+      queries[0],
+      /products\(first: \$first, query: \$query, sortKey: UPDATED_AT, reverse: true\)/,
+    );
   });
 
   it("caps targeted discovery at three ranked product IDs", async () => {
@@ -211,11 +220,7 @@ describe("targeted Shopify sync policy", () => {
 
     assert.deepEqual(
       result.products.map((product) => product.id),
-      [
-        "gid://shopify/Product/3",
-        "gid://shopify/Product/2",
-        "gid://shopify/Product/1",
-      ],
+      ["gid://shopify/Product/3", "gid://shopify/Product/2", "gid://shopify/Product/1"],
     );
   });
 
@@ -242,9 +247,7 @@ describe("targeted Shopify sync policy", () => {
         syncWindowStartedAt: "2026-08-27T08:15:40.185Z",
       }),
       (error: unknown) =>
-        error instanceof ShopifyApiError &&
-        error.code === "THROTTLED" &&
-        error.cost === cost,
+        error instanceof ShopifyApiError && error.code === "THROTTLED" && error.cost === cost,
     );
   });
 });
@@ -344,10 +347,7 @@ describe("selectShopifyProductCandidate", () => {
   it("rejects duplicate or empty SKU sets", () => {
     assert.equal(
       selectShopifyProductCandidate(
-        [
-          ...printifyRows,
-          { ...printifyRows[0] },
-        ],
+        [...printifyRows, { ...printifyRows[0] }],
         [
           {
             id: "gid://shopify/ProductVariant/1",
@@ -535,9 +535,7 @@ describe("Printify external Shopify sync", () => {
     assert.ok(graphqlVariables.length <= 10);
     assert.ok(graphqlVariables.every((value) => value?.first === 3));
     assert.ok(
-      graphqlVariables.every(
-        (value) => typeof value?.query === "string" && value.query.length > 0,
-      ),
+      graphqlVariables.every((value) => typeof value?.query === "string" && value.query.length > 0),
     );
   });
 
@@ -850,21 +848,22 @@ describe("Printify external Shopify sync", () => {
           getProduct: async () => ({ external: [], variants: [] }) as any,
         },
         shopifyClient: {
-          graphql: async <T>(_query: string, variables?: Record<string, unknown>) => ({
-            product: {
-              id: String(variables?.id),
-              title: "Product",
-              updatedAt: "2026-08-27T08:15:45Z",
-              variants: {
-                nodes: printifyRows.map((row, index) => ({
-                  id: `${String(variables?.id)}-variant-${index}`,
-                  sku: row.sku,
-                  selectedOptions: [],
-                })),
-                pageInfo: { hasNextPage: false, endCursor: null },
+          graphql: async <T>(_query: string, variables?: Record<string, unknown>) =>
+            ({
+              product: {
+                id: String(variables?.id),
+                title: "Product",
+                updatedAt: "2026-08-27T08:15:45Z",
+                variants: {
+                  nodes: printifyRows.map((row, index) => ({
+                    id: `${String(variables?.id)}-variant-${index}`,
+                    sku: row.sku,
+                    selectedOptions: [],
+                  })),
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
               },
-            },
-          }) as T,
+            }) as T,
           graphqlWithMetadata: async <T>() =>
             ({
               data: {
@@ -1249,5 +1248,57 @@ describe("Printify external Shopify sync", () => {
       { shopifyProductId: "gid://shopify/Product/10", source: "printify_external" },
     ]);
     assert.deepEqual(foundAtFetchCounts, [3]);
+  });
+});
+
+describe("strict discovery before manual Printify republish", () => {
+  function input() {
+    return {
+      listingId: "manual-retry",
+      printifyRows,
+      printifyShopId: 1,
+      printifyProductId: "existing",
+      syncWindowStartedAt: new Date(0).toISOString(),
+      timeoutMs: 0,
+      intervalMs: 0,
+      singleAttempt: true,
+      strictDiscovery: true,
+      printifyClient: { getProduct: async () => ({ id: "existing", external: [] }) as any },
+      shopifyClient: {
+        graphql: async <T>() => ({ product: null }) as T,
+        graphqlWithMetadata: async <T>() => ({
+          data: { products: { nodes: [] } } as T,
+          cost: null,
+        }),
+      },
+    };
+  }
+  it("propagates a failed Printify read instead of authorizing republish", async () => {
+    const args = input();
+    args.printifyClient.getProduct = async () => {
+      throw new Error("Printify unavailable");
+    };
+    await assert.rejects(waitForPrintifyShopifySync(args), /Printify unavailable/);
+  });
+  it("propagates a failed Shopify search instead of returning ordinary sync timeout", async () => {
+    const args = input();
+    args.shopifyClient.graphqlWithMetadata = async () => {
+      throw new Error("search unavailable");
+    };
+    await assert.rejects(waitForPrintifyShopifySync(args), /search unavailable/);
+  });
+  it("always executes a single check even if the clock advances beyond timeout zero", async () => {
+    const args = input();
+    let clock = 0;
+    let reads = 0;
+    args.printifyClient.getProduct = async () => {
+      reads++;
+      return { id: "existing", external: [] } as any;
+    };
+    await assert.rejects(
+      waitForPrintifyShopifySync({ ...args, now: () => ++clock }),
+      ShopifySyncTimeoutError,
+    );
+    assert.equal(reads, 1);
   });
 });

@@ -243,9 +243,15 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
   );
   const channelSource = source.slice(channelFunctionStart, channelFunctionEnd);
 
-  it("publishes through Printify publishProduct before Shopify sync", () => {
-    const publishIndex = source.indexOf("await printifyClient.publishProduct(");
-    const syncIndex = source.indexOf("await waitForPrintifyShopifySync(");
+  it("publishes a fresh Printify product before the final Shopify sync", () => {
+    const freshPath = channelSource.slice(
+      channelSource.indexOf(
+        "if (!resumeExistingPrintify) {",
+        channelSource.indexOf("printifyRows = extractEnabled"),
+      ),
+    );
+    const publishIndex = freshPath.indexOf("await printifyClient.publishProduct(");
+    const syncIndex = freshPath.indexOf("await waitForPrintifyShopifySync(");
     assert.ok(publishIndex > -1, "Printify publishProduct should be called");
     assert.ok(syncIndex > -1, "Shopify sync should be called");
     assert.ok(publishIndex < syncIndex, "Printify publish must happen before Shopify sync");
@@ -286,7 +292,7 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
     );
   });
 
-  it("does not issue Printify writes when retrying an existing Printify product", () => {
+  it("keeps automatic reconciliation read-only and confines republish to an explicit request", () => {
     assert.match(
       channelSource,
       /const publishInput = resumeExistingPrintify\s*\n?\s*\?\s*null\s*:/,

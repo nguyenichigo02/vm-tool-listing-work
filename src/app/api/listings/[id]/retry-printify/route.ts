@@ -8,7 +8,13 @@ import { lockDesignAssetRetention, lockWizardAssetRetention } from "@/lib/assets
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 
+import { acquireListingPublishLock } from "@/lib/publish/listing-lock";
+import { needsShopifySyncAttention } from "@/lib/publish/manual-republish-policy";
+import { MerchantAccountLockUnavailableError } from "@/lib/publish/merchant-account-lock";
+import { resolvePublishStrategy } from "@/lib/publish/strategy";
+
 type RetryListing = {
+  store: Parameters<typeof resolvePublishStrategy>[0];
   id: string;
   tenantId: string;
   status: string;
@@ -27,31 +33,13 @@ type RetryListing = {
     stage: "SHOPIFY" | "PRINTIFY";
     status: string;
     publishAttemptId: string | null;
+    progressData: Prisma.JsonValue | null;
   }>;
 };
 
 function nextAttemptNo(listing: RetryListing): number {
   if (listing.publishAttempts.length === 0) return 1;
   return Math.max(...listing.publishAttempts.map((attempt) => attempt.attemptNo)) + 1;
-}
-
-function retryStatusError(listing: RetryListing): NextResponse | null {
-  if (["PARTIAL_FAILURE", "FAILED"].includes(listing.status)) return null;
-  return NextResponse.json(
-    {
-      error: `Listing status is ${listing.status}. Retry only allowed for PARTIAL_FAILURE or FAILED.`,
-    },
-    { status: 400 },
-  );
-}
-
-function alreadyRunningResponse(listing: RetryListing): NextResponse | null {
-  if (!listing.activePublishAttemptId) return null;
-  return NextResponse.json({
-    ok: true,
-    status: "already_running",
-    publishAttemptId: listing.activePublishAttemptId,
-  });
 }
 
 function shouldCarryForwardStage(input: {
@@ -123,113 +111,6 @@ async function retainListingDesignAssets(
   );
 }
 
-async function retryPreconditionError(
-  tx: Prisma.TransactionClient,
-  listing: RetryListing,
-): Promise<NextResponse | null> {
-  const statusError = retryStatusError(listing);
-  if (statusError) return statusError;
-  if (!listing.wizardDraftId) {
-    return NextResponse.json({ error: "Draft not found" }, { status: 400 });
-  }
-  if (!(await retainListingDesignAssets(tx, listing))) {
-    return NextResponse.json(
-      {
-        error: "Design đã được dọn asset; không thể publish lại.",
-        code: "DESIGN_ASSETS_PURGED",
-      },
-      { status: 409 },
-    );
-  }
-  return null;
-}
-
-async function enqueueListingRetry(
-  tx: Prisma.TransactionClient,
-  listing: RetryListing,
-  tenantId: string,
-): Promise<NextResponse> {
-  if (!listing.wizardDraftId) {
-    return NextResponse.json({ error: "Draft not found" }, { status: 400 });
-  }
-  const shopifyStatus = shouldCarryForwardStage({ listing, stage: "SHOPIFY" })
-    ? "SUCCEEDED"
-    : "PENDING";
-  const printifyStatus = shouldCarryForwardStage({ listing, stage: "PRINTIFY" })
-    ? "SUCCEEDED"
-    : "PENDING";
-  const shopifyResumeFromAttemptId =
-    shopifyStatus === "SUCCEEDED"
-      ? latestSucceededJobForStage(listing, "SHOPIFY")?.publishAttemptId
-      : null;
-  const printifyResumeFromAttemptId =
-    printifyStatus === "SUCCEEDED"
-      ? latestSucceededJobForStage(listing, "PRINTIFY")?.publishAttemptId
-      : null;
-  const resumeFromAttemptId = shopifyResumeFromAttemptId ?? printifyResumeFromAttemptId ?? null;
-  const attempt = await tx.publishAttempt.create({
-    data: {
-      listingId: listing.id,
-      tenantId,
-      attemptNo: nextAttemptNo(listing),
-      status: "PENDING",
-      baselineListingStatus: listing.status,
-      resumeFromAttemptId,
-    },
-  });
-
-  await tx.publishJob.createMany({
-    data: [
-      {
-        listingId: listing.id,
-        publishAttemptId: attempt.id,
-        idempotencyKey: `${listing.id}:${attempt.id}:SHOPIFY`,
-        stage: "SHOPIFY",
-        status: shopifyStatus,
-        completedAt: shopifyStatus === "SUCCEEDED" ? new Date() : null,
-        progressData: shopifyResumeFromAttemptId
-          ? { resumedFromAttemptId: shopifyResumeFromAttemptId }
-          : Prisma.DbNull,
-      },
-      {
-        listingId: listing.id,
-        publishAttemptId: attempt.id,
-        idempotencyKey: `${listing.id}:${attempt.id}:PRINTIFY`,
-        stage: "PRINTIFY",
-        status: printifyStatus,
-        completedAt: printifyStatus === "SUCCEEDED" ? new Date() : null,
-        progressData: printifyResumeFromAttemptId
-          ? { resumedFromAttemptId: printifyResumeFromAttemptId }
-          : Prisma.DbNull,
-      },
-    ],
-  });
-
-  await tx.publishOutbox.create({
-    data: {
-      listingId: listing.id,
-      draftId: listing.wizardDraftId,
-      tenantId,
-      publishAttemptId: attempt.id,
-    },
-  });
-  await tx.listing.update({
-    where: { id: listing.id },
-    data: {
-      status: "PUBLISHING",
-      activePublishAttemptId: attempt.id,
-    },
-  });
-
-  return NextResponse.json({
-    ok: true,
-    status:
-      shopifyStatus === "SUCCEEDED" || printifyStatus === "SUCCEEDED" ? "resuming" : "retrying",
-    publishAttemptId: attempt.id,
-    resumedFromAttemptId: resumeFromAttemptId,
-  });
-}
-
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await validateSession();
   if (!session) {
@@ -238,40 +119,208 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
 
   const { id } = await params;
 
-  const result = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw(
-      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${session.tenantId}), hashtext(${id}))`,
+  let lease: Awaited<ReturnType<typeof acquireListingPublishLock>>;
+  try {
+    lease = await acquireListingPublishLock(id);
+  } catch (error) {
+    if (!(error instanceof MerchantAccountLockUnavailableError)) throw error;
+    return NextResponse.json(
+      { error: "Listing đang được xử lý. Vui lòng thử lại sau." },
+      { status: 409 },
     );
+  }
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw(
+        Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${session.tenantId}), hashtext(${id}))`,
+      );
 
-    const listing = (await tx.listing.findFirst({
-      where: { id, tenantId: session.tenantId },
-      include: {
-        wizardDraftDesign: { select: { designId: true } },
-        wizardDraftDesignPair: {
-          select: {
-            lightDesign: { select: { designId: true } },
-            darkDesign: { select: { designId: true } },
+      const listing = (await tx.listing.findFirst({
+        where: { id, tenantId: session.tenantId },
+        include: {
+          store: { include: { printifyShop: true } },
+          wizardDraftDesign: { select: { designId: true } },
+          wizardDraftDesignPair: {
+            select: {
+              lightDesign: { select: { designId: true } },
+              darkDesign: { select: { designId: true } },
+            },
+          },
+
+          publishAttempts: { select: { id: true, attemptNo: true } },
+          publishJobs: {
+            select: { stage: true, status: true, publishAttemptId: true, progressData: true },
+            orderBy: { createdAt: "desc" },
           },
         },
-        publishAttempts: { select: { id: true, attemptNo: true } },
-        publishJobs: {
-          select: { stage: true, status: true, publishAttemptId: true },
-          orderBy: { createdAt: "desc" },
+      })) as RetryListing | null;
+
+      if (!listing) {
+        return { response: NextResponse.json({ error: "Listing not found" }, { status: 404 }) };
+      }
+
+      const currentJobs = listing.publishJobs.filter(
+        (job) => job.publishAttemptId === listing.activePublishAttemptId,
+      );
+      const canReplaceWaitingAttempt =
+        listing.status === "PUBLISHING" &&
+        Boolean(listing.printifyProductId) &&
+        resolvePublishStrategy(listing.store) === "PRINTIFY_SHOPIFY_CHANNEL" &&
+        currentJobs.some((job) => job.stage === "PRINTIFY" && job.status === "SUCCEEDED") &&
+        currentJobs.some((job) => needsShopifySyncAttention(job));
+
+      if (listing.activePublishAttemptId && !canReplaceWaitingAttempt) {
+        return {
+          response: NextResponse.json({
+            ok: true,
+            status: "already_running",
+            publishAttemptId: listing.activePublishAttemptId,
+          }),
+        };
+      }
+      if (!["PARTIAL_FAILURE", "FAILED"].includes(listing.status) && !canReplaceWaitingAttempt) {
+        return {
+          response: NextResponse.json(
+            { error: "Listing chưa đủ điều kiện retry." },
+            { status: 400 },
+          ),
+        };
+      }
+      if (!listing.wizardDraftId) {
+        return { response: NextResponse.json({ error: "Draft not found" }, { status: 400 }) };
+      }
+      if (!(await retainListingDesignAssets(tx, listing))) {
+        return {
+          response: NextResponse.json(
+            {
+              error: "Design đã được dọn asset; không thể publish lại.",
+              code: "DESIGN_ASSETS_PURGED",
+            },
+            { status: 409 },
+          ),
+        };
+      }
+      if (canReplaceWaitingAttempt && listing.activePublishAttemptId) {
+        await tx.publishJob.updateMany({
+          where: {
+            publishAttemptId: listing.activePublishAttemptId,
+            status: { not: "SUCCEEDED" },
+          },
+          data: {
+            status: "FAILED",
+            lastErrorCode: "SHOPIFY_SYNC_TIMEOUT",
+            lastError: "Đã thay bằng lượt retry thủ công.",
+            nextRetryAt: null,
+            completedAt: new Date(),
+          },
+        });
+        await tx.publishAttempt.update({
+          where: { id: listing.activePublishAttemptId },
+          data: { status: "FAILED", completedAt: new Date() },
+        });
+      }
+
+      const shopifyStatus = shouldCarryForwardStage({ listing, stage: "SHOPIFY" })
+        ? "SUCCEEDED"
+        : "PENDING";
+      const printifyStatus = shouldCarryForwardStage({ listing, stage: "PRINTIFY" })
+        ? "SUCCEEDED"
+        : "PENDING";
+      const shopifyResumeFromAttemptId =
+        shopifyStatus === "SUCCEEDED"
+          ? latestSucceededJobForStage(listing, "SHOPIFY")?.publishAttemptId
+          : null;
+      const printifyResumeFromAttemptId =
+        printifyStatus === "SUCCEEDED"
+          ? latestSucceededJobForStage(listing, "PRINTIFY")?.publishAttemptId
+          : null;
+      const manualRepublish =
+        printifyStatus === "SUCCEEDED" &&
+        shopifyStatus !== "SUCCEEDED" &&
+        !listing.shopifyProductId &&
+        resolvePublishStrategy(listing.store) === "PRINTIFY_SHOPIFY_CHANNEL";
+      const requestedAt = new Date().toISOString();
+      const resumeFromAttemptId = shopifyResumeFromAttemptId ?? printifyResumeFromAttemptId ?? null;
+      const attempt = await tx.publishAttempt.create({
+        data: {
+          listingId: listing.id,
+          tenantId: session.tenantId,
+          attemptNo: nextAttemptNo(listing),
+          status: "PENDING",
+          baselineListingStatus: listing.status,
+          resumeFromAttemptId,
         },
-      },
-    })) as RetryListing | null;
+      });
 
-    if (!listing) {
-      return { response: NextResponse.json({ error: "Listing not found" }, { status: 404 }) };
-    }
+      await tx.publishJob.createMany({
+        data: [
+          {
+            listingId: listing.id,
+            publishAttemptId: attempt.id,
+            idempotencyKey: `${listing.id}:${attempt.id}:SHOPIFY`,
+            stage: "SHOPIFY",
+            status: shopifyStatus,
+            completedAt: shopifyStatus === "SUCCEEDED" ? new Date() : null,
+            progressData: manualRepublish
+              ? { externalReconcile: { waitingSince: requestedAt, completedChecks: 0 } }
+              : shopifyResumeFromAttemptId
+                ? { resumedFromAttemptId: shopifyResumeFromAttemptId }
+                : Prisma.DbNull,
+          },
+          {
+            listingId: listing.id,
+            publishAttemptId: attempt.id,
+            idempotencyKey: `${listing.id}:${attempt.id}:PRINTIFY`,
+            stage: "PRINTIFY",
+            status: printifyStatus,
+            completedAt: printifyStatus === "SUCCEEDED" ? new Date() : null,
+            progressData:
+              printifyResumeFromAttemptId || manualRepublish
+                ? {
+                    ...(printifyResumeFromAttemptId
+                      ? { resumedFromAttemptId: printifyResumeFromAttemptId }
+                      : {}),
+                    ...(manualRepublish
+                      ? { manualRepublish: { state: "requested", requestedAt } }
+                      : {}),
+                  }
+                : Prisma.DbNull,
+          },
+        ],
+      });
 
-    const preconditionError = await retryPreconditionError(tx, listing);
-    if (preconditionError) return { response: preconditionError };
+      await tx.publishOutbox.create({
+        data: {
+          listingId: listing.id,
+          draftId: listing.wizardDraftId,
+          tenantId: session.tenantId,
+          publishAttemptId: attempt.id,
+        },
+      });
 
-    const activeAttemptResponse = alreadyRunningResponse(listing);
-    if (activeAttemptResponse) return { response: activeAttemptResponse };
-    return { response: await enqueueListingRetry(tx, listing, session.tenantId) };
-  });
+      await tx.listing.update({
+        where: { id: listing.id },
+        data: {
+          status: "PUBLISHING",
+          activePublishAttemptId: attempt.id,
+        },
+      });
 
-  return result.response;
+      return {
+        response: NextResponse.json({
+          ok: true,
+          status:
+            shopifyStatus === "SUCCEEDED" || printifyStatus === "SUCCEEDED"
+              ? "resuming"
+              : "retrying",
+          publishAttemptId: attempt.id,
+          resumedFromAttemptId: resumeFromAttemptId,
+        }),
+      };
+    });
+
+    return result.response;
+  } finally {
+    await lease.release();
+  }
 }

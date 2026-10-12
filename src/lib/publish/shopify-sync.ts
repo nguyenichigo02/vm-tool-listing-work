@@ -1,11 +1,7 @@
 import { type PrintifyProductResponse, PrintifyRateLimitError } from "@/lib/printify/client";
 import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import type { EnabledPrintifyVariantMatrixRow } from "@/lib/printify/product-matrix";
-import type {
-  ShopifyClient,
-  ShopifyGraphqlCost,
-  ShopifyGraphqlResult,
-} from "@/lib/shopify/client";
+import type { ShopifyClient, ShopifyGraphqlCost, ShopifyGraphqlResult } from "@/lib/shopify/client";
 import { ShopifyApiError } from "@/lib/shopify/client";
 
 export type ShopifyVariantCandidate = {
@@ -32,25 +28,19 @@ export type ShopifySyncMatch = {
   >;
 };
 
-export type ShopifySyncDiscoveryMode =
-  | "none"
-  | "existing_id"
-  | "external_id"
-  | "targeted_sku";
+export type ShopifySyncDiscoveryMode = "none" | "existing_id" | "external_id" | "targeted_sku";
 
 export type ShopifySyncPollSnapshot = {
   elapsedMs: number;
   externalCount: number;
   candidateCount: number;
   bestOverlap: number;
-  bestCandidate:
-    | {
-        shopifyProductId: string;
-        title: string;
-        updatedAt: string | null;
-        matchedSkuCount: number;
-      }
-    | null;
+  bestCandidate: {
+    shopifyProductId: string;
+    title: string;
+    updatedAt: string | null;
+    matchedSkuCount: number;
+  } | null;
   shopifyDiscoveryMode: ShopifySyncDiscoveryMode;
   shopifyRequestCount: number;
   targetedSearchCount: number;
@@ -62,9 +52,7 @@ export type ShopifySyncPollSnapshot = {
   throttleBackoffMs: number;
 };
 
-export function selectSentinelSku(
-  printifyRows: EnabledPrintifyVariantMatrixRow[],
-): string | null {
+export function selectSentinelSku(printifyRows: EnabledPrintifyVariantMatrixRow[]): string | null {
   for (const row of printifyRows) {
     const sku = row.sku.trim();
     if (sku) return sku;
@@ -72,10 +60,7 @@ export function selectSentinelSku(
   return null;
 }
 
-export function buildTargetedVariantSearchQuery(
-  sku: string,
-  syncWindowStartedAt: string,
-): string {
+export function buildTargetedVariantSearchQuery(sku: string, syncWindowStartedAt: string): string {
   const escapedSku = sku.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   const escapedSyncWindow = syncWindowStartedAt.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   return `sku:"${escapedSku}" AND updated_at:>='${escapedSyncWindow}'`;
@@ -102,9 +87,7 @@ export function isTargetedSearchDue(
   return true;
 }
 
-export function computeThrottleBackoffMs(
-  cost: ShopifyGraphqlCost | null | undefined,
-): number {
+export function computeThrottleBackoffMs(cost: ShopifyGraphqlCost | null | undefined): number {
   if (!cost) return 0;
   const { requestedQueryCost } = cost;
   const { currentlyAvailable, restoreRate } = cost.throttleStatus;
@@ -259,13 +242,15 @@ export async function fetchRecentShopifyVariantCandidates(input: {
   let after: string | null = null;
 
   for (let page = 0; page < maxPages; page += 1) {
-    const data: ShopifyProductVariantsResponse = await input.client.graphql<
-      ShopifyProductVariantsResponse
-    >(PRODUCT_VARIANTS_FOR_PRINTIFY_SYNC_QUERY, {
-      first: 100,
-      after,
-      query: queryText,
-    });
+    const data: ShopifyProductVariantsResponse =
+      await input.client.graphql<ShopifyProductVariantsResponse>(
+        PRODUCT_VARIANTS_FOR_PRINTIFY_SYNC_QUERY,
+        {
+          first: 100,
+          after,
+          query: queryText,
+        },
+      );
 
     out.push(...data.productVariants.nodes);
     if (!data.productVariants.pageInfo.hasNextPage) break;
@@ -301,14 +286,12 @@ export async function fetchTargetedShopifyProductCandidates(input: {
     if (!productsById.has(product.id)) productsById.set(product.id, product);
   }
 
-  const products = [...productsById.values()]
-    .slice(0, 3)
-    .sort((left, right) => {
-      const leftTitleMatch = input.listingTitle && left.title === input.listingTitle;
-      const rightTitleMatch = input.listingTitle && right.title === input.listingTitle;
-      if (leftTitleMatch !== rightTitleMatch) return leftTitleMatch ? -1 : 1;
-      return (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "");
-    });
+  const products = [...productsById.values()].slice(0, 3).sort((left, right) => {
+    const leftTitleMatch = input.listingTitle && left.title === input.listingTitle;
+    const rightTitleMatch = input.listingTitle && right.title === input.listingTitle;
+    if (leftTitleMatch !== rightTitleMatch) return leftTitleMatch ? -1 : 1;
+    return (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "");
+  });
 
   return {
     products,
@@ -364,6 +347,8 @@ export async function waitForPrintifyShopifySync(input: {
   targetedSearchIntervalMs?: number;
   externalValidationIntervalMs?: number;
   singleAttempt?: boolean;
+  /** A failed read must never authorize a manual publish write. */
+  strictDiscovery?: boolean;
   log?: (message: string, data?: Record<string, unknown>) => void;
   onPoll?: (snapshot: ShopifySyncPollSnapshot) => Promise<void> | void;
   onShopifyProductFound?: (product: {
@@ -477,7 +462,7 @@ export async function waitForPrintifyShopifySync(input: {
     return match;
   };
 
-  while (now() - startedAt <= input.timeoutMs) {
+  while (input.singleAttempt || now() - startedAt <= input.timeoutMs) {
     shopifyDiscoveryMode = "none";
     try {
       if (input.existingShopifyProductId) {
@@ -526,6 +511,9 @@ export async function waitForPrintifyShopifySync(input: {
       }
 
       const sentinelSku = selectSentinelSku(input.printifyRows);
+      if (input.strictDiscovery && !sentinelSku) {
+        throw new Error("Cannot safely discover Shopify without an enabled SKU");
+      }
       const currentTime = now();
       const targetedSearchDue =
         sentinelSku !== null &&
@@ -561,17 +549,11 @@ export async function waitForPrintifyShopifySync(input: {
           const exactMatches: ShopifySyncMatch[] = [];
           const verifiedCandidates: ShopifyVariantCandidate[] = [];
           for (const candidateProductId of candidateProductIds) {
-            const product = await fetchShopifyProductById(
-              trackedShopifyClient,
-              candidateProductId,
-            );
+            const product = await fetchShopifyProductById(trackedShopifyClient, candidateProductId);
             if (!product) continue;
             const productCandidates = productVariantsToCandidates(product);
             verifiedCandidates.push(...productCandidates);
-            const match = selectShopifyProductCandidate(
-              input.printifyRows,
-              productCandidates,
-            );
+            const match = selectShopifyProductCandidate(input.printifyRows, productCandidates);
             if (match) exactMatches.push(match);
           }
           lastBestOverlap = bestSkuOverlap(input.printifyRows, verifiedCandidates);
@@ -602,6 +584,7 @@ export async function waitForPrintifyShopifySync(input: {
             });
           }
         } catch (err) {
+          if (input.strictDiscovery) throw err;
           if (err instanceof ShopifyApiError && err.code === "THROTTLED") {
             applyThrottleBackoff(err);
           }
@@ -630,15 +613,14 @@ export async function waitForPrintifyShopifySync(input: {
         targetedSearchCount,
         externalValidationCount,
         lastTargetedSearchAt:
-          lastTargetedSearchAtMs === null
-            ? null
-            : toPollIso(lastTargetedSearchAtMs - startedAt),
+          lastTargetedSearchAtMs === null ? null : toPollIso(lastTargetedSearchAtMs - startedAt),
         nextTargetedSearchAt: nextTargetedSearchAt(),
         requestedQueryCost,
         currentlyAvailable,
         throttleBackoffMs: Math.max(0, targetedBackoffUntilMs - now()),
       });
     } catch (err) {
+      if (input.strictDiscovery) throw err;
       if (err instanceof PrintifyCooldownActiveError || err instanceof PrintifyRateLimitError) {
         throw err;
       }
@@ -820,8 +802,7 @@ function summarizeBestCandidate(
     if (
       !best ||
       matchedSkuCount > best.matchedSkuCount ||
-      (matchedSkuCount === best.matchedSkuCount &&
-        (entry.updatedAt ?? "") > (best.updatedAt ?? ""))
+      (matchedSkuCount === best.matchedSkuCount && (entry.updatedAt ?? "") > (best.updatedAt ?? ""))
     ) {
       best = {
         shopifyProductId: entry.id,

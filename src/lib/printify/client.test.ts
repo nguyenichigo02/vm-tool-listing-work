@@ -176,3 +176,48 @@ test("PrintifyClient preserves the exact provider validation reason", async () =
     globalThis.fetch = originalFetch;
   }
 });
+
+test("publish never automatically retries even a connect timeout", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls++;
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }),
+    });
+  }) as typeof fetch;
+  try {
+    await assert.rejects(
+      new PrintifyClient("token").publishProduct(1, "existing", {
+        title: true,
+        description: true,
+        images: false,
+        variants: true,
+        tags: true,
+      }),
+      /fetch failed/,
+    );
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("publish accepts an empty successful response without treating it as failure", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+  try {
+    assert.equal(
+      await new PrintifyClient("token").publishProduct(1, "existing", {
+        title: true,
+        description: true,
+        images: false,
+        variants: true,
+        tags: true,
+      }),
+      null,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

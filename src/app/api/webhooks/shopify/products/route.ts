@@ -19,7 +19,15 @@ export async function POST(request: Request) {
 
   if (result.topic === "products/create") {
     try {
-      await promoteWaitingExternalReconcileForStore(result.storeId);
+      const promoted = await promoteWaitingExternalReconcileForStore(result.storeId);
+      console.log("[Webhook/products] Verified Shopify product event", {
+        storeId: result.storeId,
+        shopDomain: result.shopDomain,
+        topic: result.topic,
+        webhookId: request.headers.get("x-shopify-webhook-id"),
+        receivedAt: new Date().toISOString(),
+        promotedReconcileJobs: promoted,
+      });
     } catch (error) {
       console.error("[Webhook/products] Failed to promote reconcile jobs", {
         storeId: result.storeId,
