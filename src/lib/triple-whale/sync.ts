@@ -61,12 +61,10 @@ export async function syncStoreRange(input: {
   const requests: Array<{
     startDate: string;
     endDate: string;
-    localDate?: string;
   }> = [];
 
-  // Completed days retain the provider's calendar dates. Triple Whale's
-  // trailing endpoints use the next available period, so yesterday and today
-  // are fetched separately and remapped to tenant-local reporting dates below.
+  // Provider periods are reporting calendar dates. Keep trailing days separate
+  // so their hourly charts are aggregated correctly, but never shift their dates.
   if (input.from <= dayBeforeYesterday) {
     requests.push({
       startDate: input.from,
@@ -74,11 +72,10 @@ export async function syncStoreRange(input: {
     });
   }
   if (input.from <= yesterday && input.to >= yesterday) {
-    requests.push({ startDate: today, endDate: today, localDate: yesterday });
+    requests.push({ startDate: yesterday, endDate: yesterday });
   }
   if (input.from <= today && input.to >= today) {
-    const apiDate = shiftCalendarDate(today, 1);
-    requests.push({ startDate: apiDate, endDate: apiDate, localDate: today });
+    requests.push({ startDate: today, endDate: today });
   }
 
   const requestGate = new TripleWhaleRequestGate();
@@ -92,12 +89,7 @@ export async function syncStoreRange(input: {
         todayHour: TRIPLE_WHALE_FULL_DAY_HOUR,
         requestGate,
       });
-      let recordsForDatabase = records;
-      if (request.localDate) {
-        const localDate = request.localDate;
-        recordsForDatabase = records.map((record) => ({ ...record, date: localDate }));
-      }
-      await upsertDailyRecords(input.credentialId, recordsForDatabase);
+      await upsertDailyRecords(input.credentialId, records);
     }
   } finally {
     requestGate.close();

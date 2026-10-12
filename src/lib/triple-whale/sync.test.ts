@@ -72,11 +72,11 @@ describe("Triple Whale explicit range sync", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it("requests the provider current-day date and stores it under the tenant local date", async () => {
+  it("requests Today using its exact GMT-7 calendar date without fetching tomorrow", async () => {
     vi.setSystemTime(new Date("2026-08-10T07:36:00.000Z"));
     fetchSummaryData.mockResolvedValueOnce([
       {
-        date: "2026-08-11",
+        date: "2026-08-10",
         orderRevenue: 37.43,
         netProfit: 0,
         netMargin: 0,
@@ -99,8 +99,8 @@ describe("Triple Whale explicit range sync", () => {
 
     expect(fetchSummaryData).toHaveBeenCalledWith(
       expect.objectContaining({
-        startDate: "2026-08-11",
-        endDate: "2026-08-11",
+        startDate: "2026-08-10",
+        endDate: "2026-08-10",
         todayHour: 25,
       }),
     );
@@ -116,12 +116,12 @@ describe("Triple Whale explicit range sync", () => {
     );
   });
 
-  it("refreshes yesterday from the provider today period before refreshing today", async () => {
+  it("refreshes yesterday and today using their own provider dates", async () => {
     vi.setSystemTime(new Date("2026-08-10T08:00:00.000Z"));
     fetchSummaryData
       .mockResolvedValueOnce([
         {
-          date: "2026-08-10",
+          date: "2026-08-09",
           orderRevenue: 1710.46,
           netProfit: 608,
           netMargin: 608 / 1710.46,
@@ -135,7 +135,7 @@ describe("Triple Whale explicit range sync", () => {
       ])
       .mockResolvedValueOnce([
         {
-          date: "2026-08-11",
+          date: "2026-08-10",
           orderRevenue: 116.98,
           netProfit: 0,
           netMargin: 0,
@@ -152,11 +152,11 @@ describe("Triple Whale explicit range sync", () => {
 
     expect(fetchSummaryData).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ startDate: "2026-08-10", endDate: "2026-08-10", todayHour: 25 }),
+      expect.objectContaining({ startDate: "2026-08-09", endDate: "2026-08-09", todayHour: 25 }),
     );
     expect(fetchSummaryData).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ startDate: "2026-08-11", endDate: "2026-08-11", todayHour: 25 }),
+      expect.objectContaining({ startDate: "2026-08-10", endDate: "2026-08-10", todayHour: 25 }),
     );
     expect(upsert).toHaveBeenNthCalledWith(
       1,
@@ -194,6 +194,45 @@ describe("Triple Whale explicit range sync", () => {
     );
   });
 
+  it("does not turn Oct 11 Today in GMT-7 into the Oct 12 UTC date", async () => {
+    vi.setSystemTime(new Date("2026-10-12T03:17:00.000Z"));
+    findUnique.mockResolvedValueOnce({
+      id: "shop",
+      apiKeyEncrypted: Buffer.from("encrypted"),
+      shopDomain: "a.myshopify.com",
+      tenant: { twTimezone: "Etc/GMT+7" },
+    });
+    fetchSummaryData.mockImplementation(async ({ startDate }) => [
+      {
+        date: startDate,
+        orderRevenue: startDate === "2026-10-11" ? 5745.86 : 7056.4,
+        netProfit: 0,
+        netMargin: 0,
+        orders: startDate === "2026-10-11" ? 67 : 87,
+        paymentGateways: 0,
+        shipping: 0,
+        blendedAdSpend: 0,
+        cogs: 0,
+        totalCost: 0,
+      },
+    ]);
+    await syncStoreRange({ credentialId: "shop", from: "2026-10-10", to: "2026-10-11" });
+    expect(fetchSummaryData.mock.calls.map(([request]) => request.startDate)).toEqual([
+      "2026-10-10",
+      "2026-10-11",
+    ]);
+    expect(
+      upsert.mock.calls.map(([write]) => [
+        write.create.date.toISOString().slice(0, 10),
+        write.create.orderRevenue,
+        write.create.orders,
+      ]),
+    ).toEqual([
+      ["2026-10-10", 7056.4, 87],
+      ["2026-10-11", 5745.86, 67],
+    ]);
+  });
+
   it("moves the scheduled cursor back one local day to reconcile yesterday", async () => {
     vi.setSystemTime(new Date("2026-08-10T08:00:00.000Z"));
     const credential = {
@@ -225,11 +264,11 @@ describe("Triple Whale explicit range sync", () => {
 
     expect(fetchSummaryData).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ startDate: "2026-08-10", endDate: "2026-08-10" }),
+      expect.objectContaining({ startDate: "2026-08-09", endDate: "2026-08-09" }),
     );
     expect(fetchSummaryData).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ startDate: "2026-08-11", endDate: "2026-08-11" }),
+      expect.objectContaining({ startDate: "2026-08-10", endDate: "2026-08-10" }),
     );
     expect(update).toHaveBeenCalledWith(
       expect.objectContaining({
