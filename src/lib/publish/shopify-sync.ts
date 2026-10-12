@@ -1,6 +1,6 @@
 import { type PrintifyProductResponse, PrintifyRateLimitError } from "@/lib/printify/client";
-import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import type { EnabledPrintifyVariantMatrixRow } from "@/lib/printify/product-matrix";
+import { PrintifyCooldownActiveError } from "@/lib/printify/request-gate";
 import type { ShopifyClient, ShopifyGraphqlCost, ShopifyGraphqlResult } from "@/lib/shopify/client";
 import { ShopifyApiError } from "@/lib/shopify/client";
 
@@ -331,7 +331,9 @@ export async function waitForShopifyProductSync(input: {
 }
 
 export async function waitForPrintifyShopifySync(input: {
+  draftId?: string;
   listingId: string;
+  publishAttemptId?: string | null;
   printifyRows: EnabledPrintifyVariantMatrixRow[];
   printifyShopId: number;
   printifyProductId: string;
@@ -379,6 +381,8 @@ export async function waitForPrintifyShopifySync(input: {
   let targetedBackoffUntilMs = 0;
   let requestedQueryCost: number | null = null;
   let currentlyAvailable: number | null = null;
+  let lastPrintifyReadbackKey: string | null = null;
+  let lastPrintifyReadbackLogAtMs: number | null = null;
   const lastExternalValidationAt = new Map<string, number>();
 
   const trackedShopifyClient: Pick<ShopifyClient, "graphql" | "graphqlWithMetadata"> = {
@@ -484,6 +488,36 @@ export async function waitForPrintifyShopifySync(input: {
         input.printifyProductId,
       );
       const externalIds = extractExternalProductIds(printifyProduct);
+      const printifyReadback = {
+        isLocked: printifyProduct.is_locked ?? null,
+        visible: printifyProduct.visible ?? null,
+        externalProductIds: externalIds,
+        variantCount: printifyProduct.variants?.length ?? 0,
+        enabledVariantCount:
+          printifyProduct.variants?.filter((variant) => variant.is_enabled).length ?? 0,
+        printAreaCount: printifyProduct.print_areas?.length ?? 0,
+      };
+      const readbackKey = JSON.stringify(printifyReadback);
+      const readbackObservedAt = now();
+      if (
+        input.log &&
+        (readbackKey !== lastPrintifyReadbackKey ||
+          lastPrintifyReadbackLogAtMs === null ||
+          readbackObservedAt - lastPrintifyReadbackLogAtMs >= 60_000)
+      ) {
+        input.log("[PublishWorker] Printify product state readback", {
+          draftId: input.draftId,
+          listingId: input.listingId,
+          publishAttemptId: input.publishAttemptId,
+          printifyShopId: input.printifyShopId,
+          printifyProductId: input.printifyProductId,
+          observedAt: new Date().toISOString(),
+          elapsedMs: readbackObservedAt - startedAt,
+          ...printifyReadback,
+        });
+        lastPrintifyReadbackKey = readbackKey;
+        lastPrintifyReadbackLogAtMs = readbackObservedAt;
+      }
       lastExternalCount = externalIds.length;
       const externalIdsKey = externalIds.join(",");
       if (externalIdsKey !== lastExternalIdsKey) {

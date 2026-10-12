@@ -3,8 +3,8 @@
  * Per-store: looks up store by domain → decrypts clientSecret → verifies HMAC
  */
 
-import { prisma } from "@/lib/db";
 import { decrypt } from "@/lib/crypto/envelope";
+import { prisma } from "@/lib/db";
 import { verifyWebhookHmac } from "@/lib/shopify/oauth";
 
 interface WebhookVerifyResult {
@@ -13,6 +13,8 @@ interface WebhookVerifyResult {
   tenantId?: string;
   topic?: string;
   shopDomain?: string;
+  externalId?: string;
+  variantSkus?: string[];
 }
 
 /**
@@ -39,6 +41,17 @@ export async function verifyAndLogWebhook(
   }
 
   const externalId = String(payload.id || "unknown");
+  const variantSkus = Array.isArray(payload.variants)
+    ? [
+        ...new Set(
+          payload.variants.flatMap((variant) => {
+            if (!variant || typeof variant !== "object" || Array.isArray(variant)) return [];
+            const sku = (variant as Record<string, unknown>).sku;
+            return typeof sku === "string" && sku.trim() ? [sku.trim()] : [];
+          }),
+        ),
+      ]
+    : [];
 
   // Lookup store by domain
   const store = await prisma.store.findFirst({
@@ -90,5 +103,7 @@ export async function verifyAndLogWebhook(
     tenantId: store.tenantId,
     topic,
     shopDomain,
+    externalId,
+    variantSkus,
   };
 }

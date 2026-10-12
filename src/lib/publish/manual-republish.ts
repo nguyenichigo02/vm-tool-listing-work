@@ -20,6 +20,7 @@ export async function republishExistingPrintify(input: {
     return;
   }
   const sentAt = new Date().toISOString();
+  const requestStartedAt = Date.now();
   await input.persist({ state: "sending", productId: input.productId, sentAt });
   let response: unknown;
   try {
@@ -31,6 +32,7 @@ export async function republishExistingPrintify(input: {
       productId: input.productId,
       sentAt,
       finishedAt: new Date().toISOString(),
+      durationMs: Date.now() - requestStartedAt,
       error: error instanceof Error ? error.message.slice(0, 2000) : "Unknown publish error",
       status: typeof metadata.status === "number" ? metadata.status : null,
       requestId: typeof metadata.requestId === "string" ? metadata.requestId : null,
@@ -46,6 +48,7 @@ export async function republishExistingPrintify(input: {
     productId: input.productId,
     sentAt,
     finishedAt: new Date().toISOString(),
+    durationMs: Date.now() - requestStartedAt,
     response: JSON.stringify(response ?? null).slice(0, 2000),
   });
 }

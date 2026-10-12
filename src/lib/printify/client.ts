@@ -126,6 +126,9 @@ export class PrintifyClient {
   private async request<T>(path: string, options?: RequestInit): Promise<T> {
     const url = `${PRINTIFY_BASE_URL}${path}`;
     const method = (options?.method ?? "GET").toUpperCase();
+    const isProductWrite =
+      (method === "POST" || method === "PUT") &&
+      /^\/shops\/\d+\/products(?:\/[^/]+)?\.json$/.test(path);
     await this.hooks.beforeRequest?.({ endpoint: path, method });
     const requestInit = {
       ...options,
@@ -164,6 +167,15 @@ export class PrintifyClient {
           requestId,
           durationMs: Date.now() - startedAt,
           response: responseBody.slice(0, 2000),
+        });
+      }
+      if (isProductWrite) {
+        console.error("[PrintifyClient] Product write failed", {
+          endpoint: path,
+          method,
+          status: response.status,
+          requestId,
+          durationMs: Date.now() - startedAt,
         });
       }
       if (response.status === 401) {
@@ -231,6 +243,16 @@ export class PrintifyClient {
 
     const body = await response.text();
     const parsed = body ? JSON.parse(body) : null;
+    if (isProductWrite) {
+      console.log("[PrintifyClient] Product write response", {
+        endpoint: path,
+        method,
+        status: response.status,
+        durationMs: Date.now() - startedAt,
+        requestId: response.headers.get("x-request-id"),
+        productId: readObjectValue(parsed, "id"),
+      });
+    }
     if (/\/(?:publish|unpublish)\.json$/.test(path)) {
       console.log("[PrintifyClient] Publish operation response", {
         endpoint: path,

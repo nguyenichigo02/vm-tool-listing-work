@@ -302,6 +302,11 @@ export async function createOrUpdatePrintifyProduct(input: {
   client: PrintifyClient;
   shopId: number;
   productId?: string | null;
+  logContext?: {
+    draftId?: string;
+    listingId?: string;
+    publishAttemptId?: string | null;
+  };
   blueprintId: number;
   printProviderId: number;
   variantIds: number[];
@@ -398,8 +403,13 @@ export async function createOrUpdatePrintifyProduct(input: {
   }
 
   // Debug log — dump payload summary before sending to Printify
-  const payloadVariants = (payload.variants as Array<{ id: number; is_enabled: boolean }>) ?? [];
-  const printAreas = (payload.print_areas as Array<{ variant_ids: number[] }>) ?? [];
+  const payloadVariants =
+    (payload.variants as Array<{ id: number; is_enabled: boolean; sku?: string }>) ?? [];
+  const printAreas =
+    (payload.print_areas as Array<{
+      variant_ids: number[];
+      placeholders?: Array<{ position?: string; images?: Array<{ id?: string }> }>;
+    }>) ?? [];
   const enabledCount = payloadVariants.filter((v) => v.is_enabled).length;
   const disabledCount = payloadVariants.length - enabledCount;
   const printAreaVariantIds = printAreas.flatMap((pa) => pa.variant_ids);
@@ -414,29 +424,41 @@ export async function createOrUpdatePrintifyProduct(input: {
     payloadVariants.filter((variant) => variant.is_enabled).map((variant) => variant.id),
   );
 
-  console.log(
-    `[Printify] ${input.productId ? "PUT" : "POST"} payload debug:`,
-    JSON.stringify(
-      {
-        shopId: input.shopId,
-        productId: input.productId ?? "NEW",
-        blueprintId: payload.blueprint_id,
-        printProviderId: payload.print_provider_id,
-        totalVariants: payloadVariants.length,
-        enabledVariants: enabledCount,
-        disabledVariants: disabledCount,
-        printAreaVariantIdCount: printAreaVariantIds.length,
-        variantIdsNotInPrintArea,
-        printAreaIdsNotInVariants,
-        placeholders: printAreas.map((pa) =>
-          (pa as any).placeholders?.map((ph: any) => ph.position),
-        ),
-        visibleMockupCount: payload.visible_mockups?.length ?? 0,
-      },
-      null,
-      2,
-    ),
-  );
+  const payloadSummary = {
+    shopId: input.shopId,
+    requestedProductId: input.productId ?? null,
+    blueprintId: payload.blueprint_id,
+    printProviderId: payload.print_provider_id,
+    totalVariants: payloadVariants.length,
+    enabledVariants: enabledCount,
+    disabledVariants: disabledCount,
+    variantIds: payloadVariants.map((variant) => variant.id),
+    enabledVariantIds: payloadVariants.filter((variant) => variant.is_enabled).map((v) => v.id),
+    enabledSkus: payloadVariants
+      .filter((variant) => variant.is_enabled && variant.sku)
+      .map((variant) => ({ variantId: variant.id, sku: variant.sku })),
+    printAreaCount: printAreas.length,
+    printAreaVariantIdCount: printAreaVariantIds.length,
+    variantIdsNotInPrintArea,
+    printAreaIdsNotInVariants,
+    printAreas: printAreas.map((area) => ({
+      variantIds: area.variant_ids,
+      placeholders: (area.placeholders ?? []).map((placeholder) => ({
+        position: placeholder.position ?? null,
+        imageIds: (placeholder.images ?? []).map((image) => image.id).filter(Boolean),
+      })),
+    })),
+    visibleMockupCount: payload.visible_mockups?.length ?? 0,
+    salesChannelCollectionCount: Array.isArray(
+      (payload.sales_channel_properties as { collections?: unknown[] } | undefined)?.collections,
+    )
+      ? (payload.sales_channel_properties as { collections: unknown[] }).collections.length
+      : 0,
+  };
+  console.log("[Printify] Product payload prepared", {
+    ...input.logContext,
+    ...payloadSummary,
+  });
 
   let product: PrintifyProductResponse;
   if (input.productId) {
@@ -486,11 +508,27 @@ export async function createOrUpdatePrintifyProduct(input: {
           shopId: input.shopId,
         },
       );
+      console.log("[Printify] Product write starting", {
+        ...input.logContext,
+        operation: "create",
+        ...payloadSummary,
+      });
       product = await input.client.createProduct(input.shopId, payload);
     } else {
+      console.log("[Printify] Product write starting", {
+        ...input.logContext,
+        operation: "update",
+        productId: input.productId,
+        ...payloadSummary,
+      });
       product = await input.client.updateProduct(input.shopId, input.productId, payload);
     }
   } else {
+    console.log("[Printify] Product write starting", {
+      ...input.logContext,
+      operation: "create",
+      ...payloadSummary,
+    });
     product = await input.client.createProduct(input.shopId, payload);
   }
 

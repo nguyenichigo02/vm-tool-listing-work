@@ -68,13 +68,13 @@ import {
   publishUserMessageForCode,
   ShopifyExternalPendingError,
 } from "@/lib/publish/errors";
+import { republishExistingPrintify } from "@/lib/publish/manual-republish";
+import { progressObject, requestedManualRepublish } from "@/lib/publish/manual-republish-policy";
 import {
   acquireMerchantAccountLock,
   MerchantAccountLockLostError,
   MerchantAccountLockUnavailableError,
 } from "@/lib/publish/merchant-account-lock";
-import { progressObject, requestedManualRepublish } from "@/lib/publish/manual-republish-policy";
-import { republishExistingPrintify } from "@/lib/publish/manual-republish";
 import { PUBLISH_PHASE_LABELS, type ShopifyPublishPhase } from "@/lib/publish/phases";
 import { buildPairedPrintifyImageGroups } from "@/lib/publish/variant-groups";
 import { ShopifyAuthError, ShopifyClient } from "@/lib/shopify/client";
@@ -1769,6 +1769,7 @@ async function runPrintifyShopifyChannelPublish(input: {
                   client: printifyClient,
                   shopId: externalShopId,
                   productId: productIdForAttempt,
+                  logContext: { draftId: draft.id, listingId, publishAttemptId },
                   blueprintId: publishInput.blueprintId,
                   printProviderId: publishInput.printProviderId,
                   variantIds: publishInput.variantIds,
@@ -1817,6 +1818,7 @@ async function runPrintifyShopifyChannelPublish(input: {
                       client: printifyClient,
                       shopId: externalShopId,
                       productId: candidate.id,
+                      logContext: { draftId: draft.id, listingId, publishAttemptId },
                       blueprintId: publishInput.blueprintId,
                       printProviderId: publishInput.printProviderId,
                       variantIds: publishInput.variantIds,
@@ -1911,6 +1913,32 @@ async function runPrintifyShopifyChannelPublish(input: {
           });
         }
 
+        const printifyExternalIds = printifyProduct.external
+          ? (Array.isArray(printifyProduct.external)
+              ? printifyProduct.external
+              : [printifyProduct.external]
+            )
+              .map((entry) => entry?.id?.trim())
+              .filter((id): id is string => Boolean(id))
+          : [];
+        console.log("[PublishWorker] Printify product ready for publish", {
+          draftId: draft.id,
+          listingId,
+          publishAttemptId,
+          printifyShopId: externalShopId,
+          printifyProductId: printifyProduct.id,
+          blueprintId: printifyProduct.blueprint_id,
+          printProviderId: printifyProduct.print_provider_id,
+          isLocked: printifyProduct.is_locked ?? null,
+          visible: printifyProduct.visible ?? null,
+          externalProductIds: printifyExternalIds,
+          variantCount: printifyProduct.variants?.length ?? 0,
+          enabledVariantCount:
+            printifyProduct.variants?.filter((variant) => variant.is_enabled).length ?? 0,
+          printAreaCount: printifyProduct.print_areas?.length ?? 0,
+          imageCount: printifyProduct.images?.length ?? 0,
+        });
+
         printifyRows = extractEnabledPrintifyVariantMatrix(printifyProduct);
         if (manualRepublishRequested) {
           const rows = printifyRows;
@@ -1921,21 +1949,35 @@ async function runPrintifyShopifyChannelPublish(input: {
                 externalShopId,
                 printifyProductResult!.productId,
               );
-              return (
-                current.is_locked !== false ||
-                Boolean(
-                  current.external &&
-                    (Array.isArray(current.external)
-                      ? current.external.length
-                      : current.external.id),
-                )
-              );
+              const externalProductIds = current.external
+                ? (Array.isArray(current.external) ? current.external : [current.external])
+                    .map((entry) => entry?.id?.trim())
+                    .filter((id): id is string => Boolean(id))
+                : [];
+              const isLocked = current.is_locked !== false || externalProductIds.length > 0;
+              console.log("[PublishWorker] Manual Printify republish product preflight", {
+                draftId: draft.id,
+                listingId,
+                publishAttemptId,
+                printifyShopId: externalShopId,
+                printifyProductId: printifyProductResult!.productId,
+                printifyIsLocked: current.is_locked ?? null,
+                manualRepublishBlocked: isLocked,
+                visible: current.visible ?? null,
+                externalProductIds,
+                variantCount: current.variants?.length ?? 0,
+                enabledVariantCount:
+                  current.variants?.filter((variant) => variant.is_enabled).length ?? 0,
+              });
+              return isLocked;
             },
             discoverShopify: async () => {
               let hasCandidate = false;
               try {
                 await waitForPrintifyShopifySync({
+                  draftId: draft.id,
                   listingId,
+                  publishAttemptId,
                   printifyClient,
                   printifyShopId: externalShopId,
                   printifyProductId: printifyProductResult!.productId,
@@ -1953,8 +1995,10 @@ async function runPrintifyShopifyChannelPublish(input: {
                   onPoll: async (snapshot) => {
                     hasCandidate ||= snapshot.candidateCount > 0 || snapshot.externalCount > 0;
                     console.log("[PublishWorker] Manual republish Shopify preflight", {
+                      draftId: draft.id,
                       listingId,
                       publishAttemptId,
+                      printifyShopId: externalShopId,
                       ...snapshot,
                     });
                   },
@@ -1975,8 +2019,10 @@ async function runPrintifyShopifyChannelPublish(input: {
             },
             persist: async (audit) => {
               console.log("[PublishWorker] Manual Printify republish", {
+                draftId: draft.id,
                 listingId,
                 publishAttemptId,
+                printifyShopId: externalShopId,
                 ...audit,
               });
               await prisma.publishJob.update({
@@ -1995,18 +2041,27 @@ async function runPrintifyShopifyChannelPublish(input: {
               assertListingLock?.();
               assertLock();
               await markFirstExternalWriteStarted(publishAttemptId);
+              const publishPayload = {
+                title: true,
+                description: true,
+                images: false,
+                variants: true,
+                tags: true,
+                keyFeatures: true,
+                shipping_template: true,
+              };
+              console.log("[PublishWorker] Sending manual Printify publish", {
+                draftId: draft.id,
+                listingId,
+                publishAttemptId,
+                printifyShopId: externalShopId,
+                printifyProductId: printifyProductResult!.productId,
+                payload: publishPayload,
+              });
               return printifyClient.publishProduct(
                 externalShopId,
                 printifyProductResult!.productId,
-                {
-                  title: true,
-                  description: true,
-                  images: false,
-                  variants: true,
-                  tags: true,
-                  keyFeatures: true,
-                  shipping_template: true,
-                },
+                publishPayload,
               );
             },
           });
@@ -2014,18 +2069,27 @@ async function runPrintifyShopifyChannelPublish(input: {
         if (!resumeExistingPrintify) {
           assertLock();
           await markFirstExternalWriteStarted(publishAttemptId);
+          const publishPayload = {
+            title: true,
+            description: true,
+            images: false,
+            variants: true,
+            tags: true,
+            keyFeatures: true,
+            shipping_template: true,
+          };
+          console.log("[PublishWorker] Sending Printify publish", {
+            draftId: draft.id,
+            listingId,
+            publishAttemptId,
+            printifyShopId: externalShopId,
+            printifyProductId: printifyProductResult.productId,
+            payload: publishPayload,
+          });
           const publishResponse = await printifyClient.publishProduct(
             externalShopId,
             printifyProductResult.productId,
-            {
-              title: true,
-              description: true,
-              images: false,
-              variants: true,
-              tags: true,
-              keyFeatures: true,
-              shipping_template: true,
-            },
+            publishPayload,
           );
           const printifyPublish = {
             acceptedAt: new Date().toISOString(),
@@ -2033,8 +2097,10 @@ async function runPrintifyShopifyChannelPublish(input: {
             response: JSON.stringify(publishResponse ?? null).slice(0, 2000),
           };
           console.log("[PublishWorker] Printify publish accepted", {
+            draftId: draft.id,
             listingId,
             publishAttemptId,
+            printifyShopId: externalShopId,
             ...printifyPublish,
           });
           await prisma.publishJob.update({
@@ -2168,7 +2234,9 @@ async function runPrintifyShopifyChannelPublish(input: {
     let latestShopifySyncProgress: Prisma.InputJsonObject | null = null;
     try {
       syncMatch = await waitForPrintifyShopifySync({
+        draftId: draft.id,
         listingId,
+        publishAttemptId,
         printifyClient,
         printifyShopId: externalShopId,
         printifyProductId: resolvedPrintifyProductResult.productId,
@@ -2220,7 +2288,14 @@ async function runPrintifyShopifyChannelPublish(input: {
             emitEvent,
           });
         },
-        log: (message, data) => console.log(message, { listingId, ...data }),
+        log: (message, data) =>
+          console.log(message, {
+            draftId: draft.id,
+            listingId,
+            publishAttemptId,
+            printifyShopId: externalShopId,
+            ...data,
+          }),
       });
     } catch (err) {
       rethrowIfPublishRetryControl(err);
@@ -3107,6 +3182,7 @@ async function publishExistingPrintifyDraftProduct(input: {
   const commonPayload = {
     client,
     shopId: externalShopId,
+    logContext: { draftId: input.draftId },
     blueprintId: input.blueprintId,
     printProviderId: input.printProviderId,
     variantIds: input.variantIds,
