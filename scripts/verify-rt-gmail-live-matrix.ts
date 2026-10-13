@@ -23,7 +23,7 @@ const OPTIONAL_MULTI_MAILBOX_ENV = [
   "GMAIL_TEST_APP_PASSWORD_B",
 ] as const;
 
-export const LIVE_MATRIX_TEMPLATE_PATH = "docs/reports/2026-06-24-rt-gmail-live-matrix.md";
+export const LIVE_MATRIX_TEMPLATE_PATH = "docs/rt-gmail-live-matrix.md";
 const ACCEPTANCE_MATRIX_HEADING = "## Acceptance matrix";
 const RESILIENCE_MATRIX_HEADING = "## Resilience matrix";
 
@@ -361,7 +361,7 @@ async function main() {
     }
     process.stdout.write(`${JSON.stringify({
       status: "MANUAL_LAB_REQUIRED",
-      reason: "The full matrix includes destructive dependency-failure and worker-kill scenarios. Use the checklist output to drive a disposable Gmail/RT lab run and record sanitized evidence in docs/reports/2026-06-24-rt-getmail-mailbox-verification.md.",
+      reason: "The full matrix includes destructive dependency-failure and worker-kill scenarios. Use the checklist output to drive a disposable Gmail/RT lab run and record sanitized evidence in docs/rt-gmail-mailbox-verification.md.",
       next: "Run Gates A/B/C/D first, then execute each listed acceptance/resilience case against disposable infrastructure.",
       cases: {
         acceptance: ACCEPTANCE_MATRIX.map((item) => item.id),

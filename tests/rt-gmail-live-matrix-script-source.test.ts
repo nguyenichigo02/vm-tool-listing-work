@@ -64,7 +64,7 @@ describe("RT Gmail live matrix verifier source contract", () => {
     const source = readFileSync(scriptPath, "utf8");
 
     expect(source).toContain("LIVE_MATRIX_TEMPLATE_PATH");
-    expect(source).toContain("docs/reports/2026-06-24-rt-gmail-live-matrix.md");
+    expect(source).toContain("docs/rt-gmail-live-matrix.md");
     expect(source).toContain("writeTemplate");
     expect(source).toContain("sanitizeEvidence");
     expect(source).toContain("mkdirSync(dirname(outputPath)");
