@@ -23,6 +23,7 @@ import {
   retentionCutoff,
 } from "./retention-policy";
 import { assertSafeExistingPath, unlinkSafeStorageKey } from "./retention-storage";
+import { runUnusedDesignRetention } from "./unused-design-retention-cleanup";
 import {
   classifyWizardRetention,
   isWizardDesignUploadKey,
@@ -67,6 +68,11 @@ export type ListingAssetRetentionRunResult = {
   deletedWizards: number;
   skippedWizards: number;
   retainedSharedDesigns: number;
+  scannedUnusedDesigns: number;
+  eligibleUnusedDesigns: number;
+  purgedUnusedDesigns: number;
+  skippedUnusedDesigns: number;
+  unusedDesignContinuationAfterId: string | null;
   scannedDesigns: number;
   eligibleDesigns: number;
   purgedDesigns: number;
@@ -280,6 +286,8 @@ export async function runListingAssetRetention(input: {
   maxWizards?: number;
   maxDesigns?: number;
   afterWizardId?: string | null;
+  afterUnusedDesignId?: string | null;
+  unusedDesignsOnly?: boolean;
 }): Promise<ListingAssetRetentionRunResult> {
   const cutoff = retentionCutoff(
     input.now ?? new Date(),
@@ -309,6 +317,11 @@ export async function runListingAssetRetention(input: {
     deletedWizards: 0,
     skippedWizards: 0,
     retainedSharedDesigns: 0,
+    scannedUnusedDesigns: 0,
+    eligibleUnusedDesigns: 0,
+    purgedUnusedDesigns: 0,
+    skippedUnusedDesigns: 0,
+    unusedDesignContinuationAfterId: null,
     scannedDesigns: 0,
     eligibleDesigns: 0,
     purgedDesigns: 0,
@@ -329,9 +342,14 @@ export async function runListingAssetRetention(input: {
   };
   // Complete only persisted pre-upgrade manifests; never select new design candidates.
   if (
-    await prisma.designAssetPurge.count({
-      where: { design: { assetRetentionState: "PURGING" }, sourceKeys: { isEmpty: false } },
-    })
+    !input.unusedDesignsOnly &&
+    (await prisma.designAssetPurge.count({
+      where: {
+        track: "legacy",
+        design: { assetRetentionState: "PURGING" },
+        sourceKeys: { isEmpty: false },
+      },
+    }))
   ) {
     const legacy = await resumeLegacyDesignPurges({ mode: input.mode, maxDesigns: budget });
     result.deletedFiles += legacy.deletedFiles;
@@ -340,7 +358,7 @@ export async function runListingAssetRetention(input: {
   }
   let cursor = input.afterWizardId ?? undefined;
   let candidates = 0;
-  for (;;) {
+  while (!input.unusedDesignsOnly) {
     const batch = await prisma.wizardDraft.findMany({
       where: {
         assetRetentionState: { in: ["RETAINED", "PURGING"] },
@@ -431,6 +449,30 @@ export async function runListingAssetRetention(input: {
       cursor = wizard.id;
     }
     if (result.continuationAfterId) break;
+  }
+  if (!result.continuationAfterId) {
+    const unused = await runUnusedDesignRetention({
+      mode: input.mode,
+      cutoff,
+      maxDesigns: budget,
+      afterDesignId: input.afterUnusedDesignId,
+    });
+    result.scannedUnusedDesigns = unused.scanned;
+    result.eligibleUnusedDesigns = unused.eligible;
+    result.purgedUnusedDesigns = unused.purged;
+    result.skippedUnusedDesigns = unused.skipped;
+    result.unusedDesignContinuationAfterId = unused.continuationAfterId;
+    result.scannedDesigns += unused.scanned;
+    result.eligibleDesigns += unused.eligible;
+    result.purgedDesigns += unused.purged;
+    result.skippedDesigns += unused.skipped;
+    result.deletedFiles += unused.deletedFiles;
+    result.deletedBytes += unused.deletedBytes;
+    result.estimatedBytesToDelete += unused.estimatedBytesToDelete;
+    result.errors += unused.errors;
+    if (input.mode === "delete") result.deleteCandidates += unused.eligible;
+    for (const [reason, count] of Object.entries(unused.skipReasons))
+      result.skipReasons[reason] = (result.skipReasons[reason] ?? 0) + count;
   }
   console.info("[ListingAssetRetention] Wizard run finished", result);
   return result;

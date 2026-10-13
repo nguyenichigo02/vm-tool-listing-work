@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   db: {} as Record<string, any>,
   events: [] as string[],
   verify: vi.fn(async () => null as string | null),
+  unused: vi.fn(),
   unlink: vi.fn(async (key: string) => {
     mocks.events.push(`unlink:${key}`);
     return 100;
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 vi.mock("@/lib/db", () => ({ prisma: mocks.db }));
+vi.mock("./unused-design-retention-cleanup", () => ({ runUnusedDesignRetention: mocks.unused }));
 vi.mock("@/lib/storage/local-disk", () => ({ getStorage: () => mocks.storage }));
 vi.mock("node:fs/promises", () => ({ rename: vi.fn(async () => undefined) }));
 vi.mock("./retention-lock", () => ({
@@ -222,6 +224,18 @@ beforeEach(() => {
     return 100;
   });
   mocks.verify.mockResolvedValue(null);
+  mocks.unused.mockResolvedValue({
+    scanned: 0,
+    eligible: 0,
+    purged: 0,
+    skipped: 0,
+    deletedFiles: 0,
+    deletedBytes: 0,
+    estimatedBytesToDelete: 0,
+    errors: 0,
+    skipReasons: {},
+    continuationAfterId: null,
+  });
 });
 
 describe("wizard cleanup lifecycle", () => {
@@ -318,6 +332,7 @@ describe("wizard cleanup lifecycle", () => {
     const first = await runListingAssetRetention({ mode: "dry-run", now, maxWizards: 1 });
     expect(first.scannedWizards).toBe(1);
     expect(first.continuationAfterId).toBe("a");
+    expect(mocks.unused).not.toHaveBeenCalled();
     const next = await runListingAssetRetention({
       mode: "dry-run",
       now,
@@ -326,5 +341,40 @@ describe("wizard cleanup lifecycle", () => {
     });
     expect(next.scannedWizards).toBe(1);
     expect(next.continuationAfterId).toBeNull();
+    expect(mocks.unused).toHaveBeenCalledOnce();
+  });
+  it("continues unused designs without rescanning wizards and includes their totals", async () => {
+    database([sample()]);
+    mocks.unused.mockResolvedValue({
+      scanned: 2,
+      eligible: 1,
+      purged: 1,
+      skipped: 1,
+      deletedFiles: 3,
+      deletedBytes: 300,
+      estimatedBytesToDelete: 0,
+      errors: 0,
+      skipReasons: { SHARED_ASSET_REFERENCE: 1 },
+      continuationAfterId: "design-b",
+    });
+    const result = await runListingAssetRetention({
+      mode: "delete",
+      now,
+      unusedDesignsOnly: true,
+      afterUnusedDesignId: "design-a",
+    });
+    expect(mocks.db.wizardDraft.findMany).not.toHaveBeenCalled();
+    expect(mocks.unused).toHaveBeenCalledWith(
+      expect.objectContaining({ afterDesignId: "design-a" }),
+    );
+    expect(result).toMatchObject({
+      scannedWizards: 0,
+      scannedUnusedDesigns: 2,
+      purgedUnusedDesigns: 1,
+      purgedDesigns: 1,
+      deletedBytes: 300,
+      unusedDesignContinuationAfterId: "design-b",
+      continuationAfterId: null,
+    });
   });
 });
