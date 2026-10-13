@@ -220,7 +220,7 @@ export async function resumeLegacyDesignPurges(input: {
     const batch = await prisma.design.findMany({
       where: {
         assetRetentionState: "PURGING",
-        assetPurge: { is: { sourceKeys: { isEmpty: false } } },
+        assetPurge: { is: { track: "legacy", sourceKeys: { isEmpty: false } } },
         ...(cursor ? { id: { gt: cursor } } : {}),
       },
       orderBy: { id: "asc" },
@@ -915,6 +915,7 @@ async function claimDesignPurge(input: {
     if (!freshDesign || freshDesign.assetRetentionState === "PURGED") return false;
 
     const existing = await tx.designAssetPurge.findUnique({ where: { designId } });
+    if (existing && existing.track !== "legacy") return false;
     if (existing?.leaseExpiresAt && existing.leaseExpiresAt > input.now) return false;
 
     // A persisted manifest means a previous run already committed to this purge;

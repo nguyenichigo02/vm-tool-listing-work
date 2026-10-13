@@ -31,6 +31,10 @@ export async function startListingAssetRetentionWorker(): Promise<Worker> {
         process.env.LISTING_ASSET_RETENTION_DELETE_ENABLED === "true" ? "delete" : "dry-run";
       const result = await runListingAssetRetention({
         mode,
+        unusedDesignsOnly: job.data.unusedDesignsOnly === true,
+        ...(typeof job.data.afterUnusedDesignId === "string"
+          ? { afterUnusedDesignId: job.data.afterUnusedDesignId }
+          : {}),
         ...(typeof job.data.afterWizardId === "string"
           ? { afterWizardId: job.data.afterWizardId }
           : {}),
@@ -39,6 +43,12 @@ export async function startListingAssetRetentionWorker(): Promise<Worker> {
         await getListingAssetRetentionQueue().add(
           "listing-asset-retention-continuation",
           { afterWizardId: result.continuationAfterId },
+          { delay: 5_000, attempts: 1, removeOnComplete: 50, removeOnFail: 50 },
+        );
+      } else if (result.unusedDesignContinuationAfterId) {
+        await getListingAssetRetentionQueue().add(
+          "listing-asset-retention-continuation",
+          { unusedDesignsOnly: true, afterUnusedDesignId: result.unusedDesignContinuationAfterId },
           { delay: 5_000, attempts: 1, removeOnComplete: 50, removeOnFail: 50 },
         );
       }

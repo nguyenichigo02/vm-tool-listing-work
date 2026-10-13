@@ -590,6 +590,7 @@ enum DesignAssetRetentionState {
 
 model DesignAssetPurge {
   designId       String    @id @map("design_id")
+  track          String    @default("legacy")
   sourceKeys     String[]  @default([]) @map("source_keys")
   deletedKeys    String[]  @default([]) @map("deleted_keys")
   purgeDrafts    Boolean   @default(false) @map("purge_drafts")

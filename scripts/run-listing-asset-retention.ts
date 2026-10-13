@@ -27,7 +27,7 @@ async function main() {
 
   if (deleteMode) {
     console.warn(
-      "[ListingAssetRetention] DELETE MODE: wizard-owned originals, cached images, renders and intermediate data will be permanently removed. Successful wizards retain history/thumbnails; abandoned wizards are deleted.",
+      "[ListingAssetRetention] DELETE MODE: wizard-owned originals, cached images, renders and intermediate data will be permanently removed. Successful wizards retain history/thumbnails; abandoned wizards are deleted. Unused designs idle for more than 7 days are permanently removed with their original/preview/normalized files.",
     );
   }
 
@@ -38,6 +38,10 @@ async function main() {
     deletedWizards: 0,
     skippedWizards: 0,
     retainedSharedDesigns: 0,
+    scannedUnusedDesigns: 0,
+    eligibleUnusedDesigns: 0,
+    purgedUnusedDesigns: 0,
+    skippedUnusedDesigns: 0,
     scannedDesigns: 0,
     eligibleDesigns: 0,
     purgedDesigns: 0,
@@ -57,6 +61,7 @@ async function main() {
   const skipReasons: Record<string, number> = {};
 
   let afterWizardId: string | null = null;
+  let afterUnusedDesignId: string | null = null;
   let batch = 0;
   for (;;) {
     batch++;
@@ -64,6 +69,7 @@ async function main() {
       mode,
       ...(maxDesigns ? { maxWizards: maxDesigns } : {}),
       ...(afterWizardId ? { afterWizardId } : {}),
+      ...(afterUnusedDesignId ? { afterUnusedDesignId, unusedDesignsOnly: true } : {}),
     });
     totals.scannedDesigns += result.scannedDesigns;
     totals.scannedWizards += result.scannedWizards;
@@ -72,6 +78,10 @@ async function main() {
     totals.deletedWizards += result.deletedWizards;
     totals.skippedWizards += result.skippedWizards;
     totals.retainedSharedDesigns += result.retainedSharedDesigns;
+    totals.scannedUnusedDesigns += result.scannedUnusedDesigns;
+    totals.eligibleUnusedDesigns += result.eligibleUnusedDesigns;
+    totals.purgedUnusedDesigns += result.purgedUnusedDesigns;
+    totals.skippedUnusedDesigns += result.skippedUnusedDesigns;
     totals.eligibleDesigns += result.eligibleDesigns;
     totals.purgedDesigns += result.purgedDesigns;
     totals.skippedDesigns += result.skippedDesigns;
@@ -89,9 +99,10 @@ async function main() {
     for (const [reason, count] of Object.entries(result.skipReasons)) {
       skipReasons[reason] = (skipReasons[reason] ?? 0) + count;
     }
-    if (!result.continuationAfterId) break;
+    if (!result.continuationAfterId && !result.unusedDesignContinuationAfterId) break;
     afterWizardId = result.continuationAfterId;
-    console.log(`batch ${batch} done; continuing after wizard ${afterWizardId}`);
+    afterUnusedDesignId = result.unusedDesignContinuationAfterId;
+    console.log(`batch ${batch} done; continuing after ${afterWizardId ? `wizard ${afterWizardId}` : `unused design ${afterUnusedDesignId}`}`);
   }
 
   console.log(`\n=== Listing asset retention ${mode} (${batch} batch${batch > 1 ? "es" : ""}) ===`);
@@ -99,6 +110,9 @@ async function main() {
   console.log(`eligible wizards: ${totals.eligibleWizards}`);
   console.log(`skipped wizards:  ${totals.skippedWizards}`);
   console.log(`shared designs retained: ${totals.retainedSharedDesigns}`);
+  console.log(`unused designs scanned:  ${totals.scannedUnusedDesigns}`);
+  console.log(`unused designs eligible: ${totals.eligibleUnusedDesigns}`);
+  console.log(`unused designs skipped:  ${totals.skippedUnusedDesigns}`);
   console.log(`errors:     ${totals.errors}`);
   console.log(`provider verified:     ${totals.providerVerifiedDesigns}`);
   console.log(`provider deferred:     ${totals.providerChecksDeferred}`);
@@ -106,6 +120,7 @@ async function main() {
   console.log(`abandoned candidates:  ${totals.abandonedCandidates}`);
   if (deleteMode) {
     console.log(`purged designs:        ${totals.purgedDesigns}`);
+    console.log(`unused designs purged: ${totals.purgedUnusedDesigns}`);
     console.log(`purged wizards:        ${totals.purgedWizards}`);
     console.log(`deleted wizards:       ${totals.deletedWizards}`);
     console.log(`deleted files:         ${totals.deletedFiles}`);

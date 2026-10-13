@@ -10,7 +10,9 @@ const generationSource = readFileSync(new URL("../mockup/generation.ts", import.
 describe("listing asset retention cleanup guards", () => {
   it("resumes PURGING designs even when the design row is no longer ACTIVE", () => {
     expect(cleanupSource).toMatch(/assetRetentionState:\s*"PURGING"/);
-    expect(cleanupSource).toMatch(/assetPurge: \{ is: \{ sourceKeys: \{ isEmpty: false \} \} \}/);
+    expect(cleanupSource).toMatch(
+      /assetPurge:\s*\{\s*is:\s*\{\s*track: "legacy",\s*sourceKeys:\s*\{\s*isEmpty: false\s*\}/,
+    );
   });
 
   it("resumes an existing purge manifest without re-checking eligibility", () => {
@@ -69,7 +71,9 @@ describe("listing asset retention cleanup guards", () => {
   });
 
   it("wipes the abandoned design's thumbnails instead of rebuilding them", () => {
-    expect(cleanupSource).toMatch(/input\.track === "abandoned"\s*\?\s*new Map<string, string>\(\)/);
+    expect(cleanupSource).toMatch(
+      /input\.track === "abandoned"\s*\?\s*new Map<string, string>\(\)/,
+    );
     expect(cleanupSource).toMatch(/listDesignThumbnailKeys\(design\.id\)/);
     expect(cleanupSource).toMatch(/thumbnailsPendingDelete = draftsDeferred === 0/);
   });
