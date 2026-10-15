@@ -1,5 +1,6 @@
 import type { ShopifyPublishPhase } from "@/lib/publish/phases";
 import type { ShopifyClient } from "@/lib/shopify/client";
+import { orderApparelSizes } from "./apparel-size-order";
 
 import {
   orderOptionValuesByPrimary,
@@ -67,7 +68,6 @@ type SemanticOptions = {
 };
 
 const TEMP_SIZE_OPTION_NAME = "__mockupai_size_tmp__";
-const APPAREL_SIZE_ORDER = ["XXS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "6XL"];
 
 export async function repairAndVerifyShopifyPostSync(input: {
   client: ShopifyGraphqlClient;
@@ -704,29 +704,11 @@ function orderValuesByPrimary(values: string[], primary: string | null): string[
   return orderOptionValuesByPrimary(values, primary);
 }
 
-function orderSizeValues(values: string[]): string[] {
-  const unique = uniqueInOrder(values);
-  const rankBySize = new Map(APPAREL_SIZE_ORDER.map((size, index) => [normalize(size), index]));
-  return [...unique].sort((a, b) => {
-    const rankA = rankBySize.get(normalize(a)) ?? Number.MAX_SAFE_INTEGER;
-    const rankB = rankBySize.get(normalize(b)) ?? Number.MAX_SAFE_INTEGER;
-    if (rankA !== rankB) return rankA - rankB;
-    return a.localeCompare(b);
-  });
-}
-
 export function resolveActualOrderedSizes(
-  configuredSizes: string[],
+  _configuredSizes: string[],
   actualSizes: string[],
 ): string[] {
-  const uniqueActual = uniqueInOrder(actualSizes);
-  const actualByKey = new Map(uniqueActual.map((size) => [normalize(size), size]));
-  const configuredKeys = new Set(configuredSizes.map(normalize));
-  const configuredActual = configuredSizes
-    .map((size) => actualByKey.get(normalize(size)))
-    .filter((size): size is string => Boolean(size));
-  const remainingActual = uniqueActual.filter((size) => !configuredKeys.has(normalize(size)));
-  return uniqueInOrder([...configuredActual, ...orderSizeValues(remainingActual)]);
+  return orderApparelSizes(actualSizes);
 }
 
 function uniqueInOrder(values: string[]): string[] {
