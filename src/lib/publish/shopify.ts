@@ -14,6 +14,7 @@ import { basename, extname } from "node:path";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import type { ShopifyClient } from "@/lib/shopify/client";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
+import { orderApparelSizes } from "./apparel-size-order";
 
 export type ShopifyMockupImage =
   | { kind: "local"; path: string; colorName?: string }
@@ -264,13 +265,11 @@ async function createProductWithSet(
   // Variant matrix: prefer the full desired list (Color + Size + SKU + price)
   // when provided by the worker, otherwise fall back to colors-only.
   const variantInputs = input.variants && input.variants.length > 0 ? input.variants : null;
-  const sizesInOrder: string[] = [];
-  if (variantInputs) {
-    for (const v of variantInputs) {
-      const size = normalizeSize(v.size);
-      if (size && !sizesInOrder.includes(size)) sizesInOrder.push(size);
-    }
-  }
+  const sizesInOrder = orderApparelSizes(
+    (variantInputs ?? [])
+      .map((variant) => normalizeSize(variant.size))
+      .filter((size): size is string => size !== null),
+  );
   // Only expose a Size option when every variant carries a size (consistent matrix).
   const hasSizes =
     variantInputs != null &&
