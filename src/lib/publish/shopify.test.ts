@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
+  buildMockupAlt,
   buildProductTags,
   normalizeProductType,
   orderOptionValuesByPrimary,
   reorderProductOptionsByPrimaryColor,
   resolveProductCollectionIds,
   updateProductCategory,
+  uploadProductImages,
 } from "./shopify";
 
 describe("normalizeProductType", () => {
@@ -520,5 +522,38 @@ describe("updateProductCategory", () => {
       null,
     );
     assert.equal(calls.length, 0);
+  });
+});
+
+describe("mockup alt text", () => {
+  it("builds `<title> - <color>` and trims both parts", () => {
+    assert.equal(
+      buildMockupAlt("  Crocheting Day T-shirt ", " Heather Navy "),
+      "Crocheting Day T-shirt - Heather Navy",
+    );
+  });
+
+  it("sends the alt with every uploaded image so media can be told apart from Printify's", async () => {
+    let sent: Array<Record<string, unknown>> = [];
+    const client = {
+      graphql: async (_query: string, variables: Record<string, unknown>) => {
+        sent = variables.media as Array<Record<string, unknown>>;
+        return {
+          productCreateMedia: { media: [{ id: "m1" }, { id: "m2" }], mediaUserErrors: [] },
+        };
+      },
+    };
+
+    const uploaded = await uploadProductImages(client as never, "gid://shopify/Product/1", [
+      { kind: "remote", url: "https://cdn.example/a.webp", colorName: "Black", alt: "Tee - Black" },
+      { kind: "remote", url: "https://cdn.example/b.webp", colorName: "Forest" },
+    ]);
+
+    assert.equal(sent[0].alt, "Tee - Black");
+    assert.equal("alt" in sent[1], false, "no alt key when the caller gave none");
+    assert.deepEqual(
+      uploaded.map((m) => m.mediaId),
+      ["m1", "m2"],
+    );
   });
 });
