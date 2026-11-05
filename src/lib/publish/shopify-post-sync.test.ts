@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { resolveActualOrderedSizes } from "./shopify-post-sync";
+import {
+  assertShopifyVariantMedia,
+  findOwnedMediaByColor,
+  resolveActualOrderedSizes,
+} from "./shopify-post-sync";
 
 describe("resolveActualOrderedSizes", () => {
   it("orders the sizes actually present in Printify using apparel order", () => {
@@ -88,5 +92,76 @@ describe("Shopify post-sync repair source contract", () => {
       verifyCallIndex > verifyingIndex,
       "final gallery assertion should run after VERIFYING",
     );
+  });
+});
+
+describe("media ownership (Printify images must not count as ours)", () => {
+  const title = "A Needle in a Hay Skein. T-shirt";
+  const printifyMedia = { id: "prt-black", alt: "" };
+  const ourBlack = { id: "our-black", alt: `${title} - Black` };
+
+  it("ignores Printify media even when it is attached to the variant", () => {
+    const owned = findOwnedMediaByColor(
+      { media: { nodes: [printifyMedia] } },
+      ["Black", "Forest"],
+      title,
+    );
+    assert.equal(owned.size, 0, "empty-alt Printify media is not ours, so ours gets uploaded");
+  });
+
+  it("recognises our media by exact alt, ignoring case and spacing", () => {
+    const owned = findOwnedMediaByColor(
+      {
+        media: {
+          nodes: [printifyMedia, { id: "our-black", alt: ` ${title.toUpperCase()} - black ` }],
+        },
+      },
+      ["Black", "Forest"],
+      title,
+    );
+    assert.equal(owned.get("black"), "our-black");
+    assert.equal(owned.has("forest"), false);
+  });
+
+  it("does not match media written for a different product title", () => {
+    const owned = findOwnedMediaByColor(
+      { media: { nodes: [{ id: "x", alt: "Other Tee - Black" }] } },
+      ["Black"],
+      title,
+    );
+    assert.equal(owned.size, 0);
+  });
+
+  const expected = new Map([["SKU-1", { sku: "SKU-1", colorName: "Black", size: "M" }]]);
+  const productWith = (media: { id: string; alt: string }) =>
+    ({
+      id: "p",
+      options: [],
+      media: { nodes: [media] },
+      variants: {
+        nodes: [
+          {
+            id: "v1",
+            sku: "SKU-1",
+            selectedOptions: [
+              { name: "Color", value: "Black" },
+              { name: "Size", value: "M" },
+            ],
+            media: { nodes: [media] },
+          },
+        ],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      },
+    }) as never;
+
+  it("verify fails when a variant still points at Printify media", () => {
+    assert.throws(
+      () => assertShopifyVariantMedia(productWith(printifyMedia), expected, title),
+      /not MockupAI's for color Black/,
+    );
+  });
+
+  it("verify passes when the variant points at our media", () => {
+    assert.doesNotThrow(() => assertShopifyVariantMedia(productWith(ourBlack), expected, title));
   });
 });

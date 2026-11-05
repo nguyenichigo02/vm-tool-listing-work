@@ -82,6 +82,7 @@ import { sseChannels } from "@/lib/sse/channel";
 import { getStorage } from "@/lib/storage/local-disk";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 import { publishToPrintify } from "./printify";
+import { unpublishPrintifyUntilUnlinked } from "./printify-unpublish-until-unlinked";
 import {
   attachProductToManualCollections,
   publishToAllChannels,
@@ -933,6 +934,7 @@ export async function runPublishWorker(
           await repairAndVerifyShopifyPostSync({
             client: directShopifyClient,
             productId: shopifyResult.shopifyProductId,
+            productTitle: listing.title,
             printifyRows: expectedRows,
             mockupImages: orderedMockupImages,
             primaryColorName,
@@ -2406,6 +2408,7 @@ async function runPrintifyShopifyChannelPublish(input: {
       await repairAndVerifyShopifyPostSync({
         client: shopifyClient,
         productId: syncMatch.shopifyProductId,
+        productTitle: listing.title,
         printifyRows: resolvedPrintifyRows,
         mockupImages: orderedMockupImages,
         primaryColorName,
@@ -2476,10 +2479,16 @@ async function runPrintifyShopifyChannelPublish(input: {
 
     if (store.printifyShop?.unpublishAfterShopifySync) {
       try {
-        await printifyClient.unpublishProduct(
-          externalShopId,
-          resolvedPrintifyProductResult.productId,
-        );
+        const unpublish = await unpublishPrintifyUntilUnlinked({
+          client: printifyClient,
+          shopId: externalShopId,
+          productId: resolvedPrintifyProductResult.productId,
+        });
+        if (!unpublish.unlinked) {
+          throw new Error(
+            `Printify product still linked to Shopify after ${unpublish.attempts} unpublish attempts`,
+          );
+        }
         emitEvent("publish.printify.unpublished", {
           printifyProductId: resolvedPrintifyProductResult.productId,
           shopifyProductId: syncMatch.shopifyProductId,

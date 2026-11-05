@@ -313,7 +313,7 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
   it("keeps the Printify request gate open through sync and closes it once in finally", () => {
     const closeCalls = channelSource.match(/closePrintifyClient\(\)/g) ?? [];
     const syncIndex = channelSource.indexOf("await waitForPrintifyShopifySync(");
-    const unpublishIndex = channelSource.indexOf("await printifyClient.unpublishProduct(");
+    const unpublishIndex = channelSource.indexOf("await unpublishPrintifyUntilUnlinked(");
     const closeIndex = channelSource.lastIndexOf("closePrintifyClient()");
 
     assert.equal(closeCalls.length, 1);
@@ -501,7 +501,7 @@ describe("runPrintifyShopifyChannelPublish invariants", () => {
 
   it("optionally unpublishes Printify after Shopify sync while keeping Shopify active", () => {
     const mappingIndex = source.indexOf("await persistPrintifyShopifyVariantMapping(");
-    const unpublishIndex = source.indexOf("await printifyClient.unpublishProduct(", mappingIndex);
+    const unpublishIndex = source.indexOf("await unpublishPrintifyUntilUnlinked(", mappingIndex);
     const activeUpdateIndex = source.indexOf(
       'data: { status: "ACTIVE", publishedAt: new Date() }',
       unpublishIndex,

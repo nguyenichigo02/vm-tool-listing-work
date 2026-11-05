@@ -3,6 +3,7 @@ import type { ShopifyClient } from "@/lib/shopify/client";
 import { orderApparelSizes } from "./apparel-size-order";
 
 import {
+  buildMockupAlt,
   orderOptionValuesByPrimary,
   reorderPrimaryMedia,
   type ShopifyMockupImage,
@@ -72,6 +73,7 @@ const TEMP_SIZE_OPTION_NAME = "__mockupai_size_tmp__";
 export async function repairAndVerifyShopifyPostSync(input: {
   client: ShopifyGraphqlClient;
   productId: string;
+  productTitle: string; // drives the alt text that marks our media (see buildMockupAlt)
   printifyRows: ExpectedShopifyVariantRow[];
   mockupImages: ShopifyMockupImage[];
   primaryColorName: string | null;
@@ -111,6 +113,7 @@ export async function repairAndVerifyShopifyPostSync(input: {
     client: input.client,
     product,
     productId: input.productId,
+    productTitle: input.productTitle,
     mockupImages: input.mockupImages,
     targets: input.printifyRows.map((row) => {
       const variant = product.variants.nodes.find((node) => node.sku?.trim() === row.sku);
@@ -127,7 +130,7 @@ export async function repairAndVerifyShopifyPostSync(input: {
   });
 
   product = await fetchShopifyPostSyncProduct(input.client, input.productId);
-  assertShopifyVariantMedia(product, expectedBySku);
+  assertShopifyVariantMedia(product, expectedBySku, input.productTitle);
   await input.onPhaseChange?.("REORDERING_GALLERY");
   const reorderedGallery = await reorderShopifyMediaGallery({
     client: input.client,
@@ -430,6 +433,7 @@ async function syncShopifyVariantMedia(input: {
   client: ShopifyGraphqlClient;
   product: ShopifyPostSyncProduct;
   productId: string;
+  productTitle: string;
   mockupImages: ShopifyMockupImage[];
   targets: ShopifyMediaVariantTarget[];
   primaryColorName: string | null;
@@ -438,16 +442,25 @@ async function syncShopifyVariantMedia(input: {
   attachedVariantCount: number;
   primaryMediaId: string | null;
 }> {
-  const mediaByColor = mapExistingMediaByColor(input.product, input.targets);
+  const mediaByColor = findOwnedMediaByColor(
+    input.product,
+    input.targets.map((target) => target.colorName),
+    input.productTitle,
+  );
   const missingColors = uniqueInOrder(input.targets.map((target) => target.colorName)).filter(
     (colorName) => !mediaByColor.has(normalize(colorName)),
   );
 
   let uploadedMediaCount = 0;
   if (missingColors.length > 0) {
-    const uploads = input.mockupImages.filter((image) =>
-      image.colorName ? missingColors.some((color) => sameValue(color, image.colorName!)) : false,
-    );
+    const uploads = input.mockupImages
+      .filter((image) =>
+        image.colorName ? missingColors.some((color) => sameValue(color, image.colorName!)) : false,
+      )
+      .map((image) => ({
+        ...image,
+        alt: buildMockupAlt(input.productTitle, image.colorName ?? ""),
+      }));
     const uploaded = await uploadProductImages(
       input.client as ShopifyClient,
       input.productId,
@@ -595,29 +608,22 @@ function mediaIdByColorFromVariants(product: ShopifyPostSyncProduct): Map<string
   return out;
 }
 
-function mapExistingMediaByColor(
-  product: ShopifyPostSyncProduct,
-  targets: ShopifyMediaVariantTarget[],
+/**
+ * Our media per color, identified by the exact alt written at upload (see buildMockupAlt).
+ * Media already attached to a variant is not trusted on its own: Printify attaches its own
+ * images to variants too, and those must not count as ours.
+ */
+export function findOwnedMediaByColor(
+  product: { media: { nodes: ShopifyProductMediaNode[] } },
+  colorNames: string[],
+  productTitle: string,
 ): Map<string, string> {
-  const colorByVariantId = new Map(
-    targets.map((target) => [target.shopifyVariantId, target.colorName]),
-  );
   const out = new Map<string, string>();
-
-  for (const variant of product.variants.nodes) {
-    const colorName = colorByVariantId.get(variant.id);
-    if (!colorName) continue;
-    const mediaId = variant.media?.nodes?.[0]?.id;
-    if (mediaId) out.set(normalize(colorName), mediaId);
+  for (const color of colorNames) {
+    const alt = normalize(buildMockupAlt(productTitle, color));
+    const media = product.media.nodes.find((node) => normalize(node.alt ?? "") === alt);
+    if (media) out.set(normalize(color), media.id);
   }
-
-  for (const media of product.media.nodes) {
-    const markerColor = extractMockupAiColor(media.alt);
-    if (markerColor && !out.has(normalize(markerColor))) {
-      out.set(normalize(markerColor), media.id);
-    }
-  }
-
   return out;
 }
 
@@ -649,9 +655,10 @@ function assertShopifyOptions(
   }
 }
 
-function assertShopifyVariantMedia(
+export function assertShopifyVariantMedia(
   product: ShopifyPostSyncProduct,
   expectedBySku: Map<string, ExpectedShopifyVariantRow>,
+  productTitle: string,
 ): void {
   const mediaByColor = new Map<string, string>();
   for (const variant of product.variants.nodes) {
@@ -672,6 +679,12 @@ function assertShopifyVariantMedia(
     }
     const mediaId = variant.media?.nodes?.[0]?.id ?? null;
     if (!mediaId) throw new Error(`Shopify variant ${sku} has no media`);
+    const variantAlt = normalize(variant.media?.nodes?.[0]?.alt ?? "");
+    if (variantAlt !== normalize(buildMockupAlt(productTitle, expected.colorName))) {
+      throw new Error(
+        `Shopify variant ${sku} uses media that is not MockupAI's for color ${expected.colorName}`,
+      );
+    }
     const priorMedia = mediaByColor.get(normalize(expected.colorName));
     if (priorMedia && priorMedia !== mediaId) {
       throw new Error(`Shopify color ${expected.colorName} maps to multiple media IDs`);
@@ -735,11 +748,6 @@ function sameValue(a: string | null | undefined, b: string | null | undefined): 
 
 function normalize(value: string): string {
   return value.trim().toLowerCase();
-}
-
-function extractMockupAiColor(alt: string | null | undefined): string | null {
-  const match = alt?.match(/^MockupAI color:\s*(.+)$/i);
-  return match?.[1]?.trim() || null;
 }
 
 function assertNoUserErrors(

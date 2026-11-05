@@ -17,8 +17,16 @@ import { normalizeOrganizationCollections } from "@/lib/wizard/product-organizat
 import { orderApparelSizes } from "./apparel-size-order";
 
 export type ShopifyMockupImage =
-  | { kind: "local"; path: string; colorName?: string }
-  | { kind: "remote"; url: string; colorName?: string };
+  | { kind: "local"; path: string; colorName?: string; alt?: string }
+  | { kind: "remote"; url: string; colorName?: string; alt?: string };
+
+/**
+ * Alt text we write on every mockup we upload. Printify's own images have an empty alt, so an
+ * exact match on this string is how post-sync tells our media apart from Printify's.
+ */
+export function buildMockupAlt(productTitle: string, colorName: string): string {
+  return `${productTitle.trim()} - ${colorName.trim()}`;
+}
 
 export interface ShopifyVariantInput {
   colorName: string;
@@ -389,7 +397,7 @@ export async function uploadProductImages(
 ): Promise<Array<{ mediaId: string; colorName?: string }>> {
   if (mockupImages.length === 0) return [];
 
-  const mediaSources: Array<{ originalSource: string; colorName?: string }> = [];
+  const mediaSources: Array<{ originalSource: string; colorName?: string; alt?: string }> = [];
   const localImages = mockupImages.filter(
     (image): image is Extract<ShopifyMockupImage, { kind: "local" }> => image.kind === "local",
   );
@@ -399,6 +407,7 @@ export async function uploadProductImages(
       mediaSources.push({
         originalSource: image.url,
         colorName: image.colorName,
+        alt: image.alt,
       });
     }
   }
@@ -424,6 +433,7 @@ export async function uploadProductImages(
     media: mediaSources.map((source) => ({
       originalSource: source.originalSource,
       mediaContentType: "IMAGE",
+      ...(source.alt ? { alt: source.alt } : {}),
     })),
   })) as {
     productCreateMedia: {
@@ -494,7 +504,7 @@ function detectImageMime(buffer: Buffer, filePath: string): { mime: string; ext:
 async function stageLocalProductImages(
   client: ShopifyClient,
   localImages: Array<Extract<ShopifyMockupImage, { kind: "local" }>>,
-): Promise<Array<{ originalSource: string; colorName?: string }>> {
+): Promise<Array<{ originalSource: string; colorName?: string; alt?: string }>> {
   // Step 1: Read all file buffers first to detect actual MIME types
   const fileData = await Promise.all(
     localImages.map(async (img) => {
@@ -560,6 +570,7 @@ async function stageLocalProductImages(
   return targets.map((target, index) => ({
     originalSource: target.resourceUrl,
     colorName: localImages[index].colorName,
+    alt: localImages[index].alt,
   }));
 }
 
