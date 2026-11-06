@@ -585,6 +585,85 @@ test("createOrUpdatePrintifyProduct removes stale IDs from paired image groups",
   ]);
 });
 
+test("createOrUpdatePrintifyProduct parks catalog variants added after grouping on the default design", async () => {
+  let createdPayload: Record<string, unknown> | null = null;
+  const client = {
+    getBlueprintVariants: async () => ({
+      variants: [
+        [11, "White"],
+        [21, "Black"],
+        [31, "Heather Navy"],
+      ].map(([id, color]) => ({
+        id,
+        title: `${color} / S`,
+        options: { color },
+        placeholders: [{ position: "front", width: 2681, height: 3051 }],
+      })),
+    }),
+    createProduct: async (_shopId: number, payload: Record<string, unknown>) => {
+      createdPayload = payload;
+      return { id: "product", title: "Product", images: [] };
+    },
+    getProduct: async () => ({ id: "product", title: "Product", images: [] }),
+  } as unknown as PrintifyClient;
+
+  const result = await createOrUpdatePrintifyProduct({
+    client,
+    shopId: 1,
+    blueprintId: 12,
+    printProviderId: 99,
+    variantIds: [11, 21],
+    imageId: "",
+    imageGroups: [
+      { imageId: "light-image", variantIds: [11] },
+      { imageId: "dark-image", variantIds: [21] },
+    ],
+    defaultImageId: "dark-image",
+    placementData: frontPlacementData,
+    title: "Paired tee",
+    description: "Paired tee",
+  });
+
+  assert.ok(createdPayload);
+  const payload = createdPayload as { variants: Array<{ id: number; is_enabled: boolean }> };
+  assert.equal(payload.variants.find((variant) => variant.id === 31)?.is_enabled, false);
+  assert.deepEqual(result.imageGroups, [
+    { imageId: "light-image", variantIds: [11] },
+    { imageId: "dark-image", variantIds: [21, 31] },
+  ]);
+});
+
+test("createOrUpdatePrintifyProduct still rejects a selected variant outside every image group", async () => {
+  const client = {
+    getBlueprintVariants: async () => ({
+      variants: [11, 21, 31].map((id) => ({
+        id,
+        placeholders: [{ position: "front", width: 2681, height: 3051 }],
+      })),
+    }),
+    createProduct: async () => assert.fail("must not create"),
+  } as unknown as PrintifyClient;
+
+  await assert.rejects(
+    createOrUpdatePrintifyProduct({
+      client,
+      shopId: 1,
+      blueprintId: 12,
+      printProviderId: 99,
+      variantIds: [11, 21, 31],
+      imageId: "",
+      imageGroups: [
+        { imageId: "light-image", variantIds: [11] },
+        { imageId: "dark-image", variantIds: [21] },
+      ],
+      placementData: frontPlacementData,
+      title: "Paired tee",
+      description: "Paired tee",
+    }),
+    /missing live catalog variants: 31\./,
+  );
+});
+
 test("getAndVerifyPrintifyProductImageGroups rejects a variant returned with the wrong design", async () => {
   const client = {
     getProduct: async () => ({
