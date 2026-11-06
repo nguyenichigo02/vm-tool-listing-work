@@ -373,6 +373,8 @@ export async function createOrUpdatePrintifyProduct(input: {
   const imageGroups = reconcileImageGroupsWithLiveCatalog(
     input.imageGroups,
     catalogPlacementVariants.map((variant) => variant.id),
+    fullVariants.filter((variant) => variant.is_enabled).map((variant) => variant.id),
+    input.defaultImageId,
   );
 
   const payloadInput = {
@@ -743,6 +745,8 @@ function buildPrintifyPrintAreaUpdatePayload(
 function reconcileImageGroupsWithLiveCatalog(
   imageGroups: Array<{ imageId: string; variantIds: number[] }> | undefined,
   catalogVariantIds: number[],
+  enabledVariantIds: number[],
+  defaultImageId?: string | null,
 ): Array<{ imageId: string; variantIds: number[] }> | undefined {
   if (!imageGroups?.length) return undefined;
 
@@ -767,13 +771,23 @@ function reconcileImageGroupsWithLiveCatalog(
     );
   }
 
+  const enabledSet = new Set(enabledVariantIds);
   const unassignedVariantIds = catalogVariantIds.filter(
     (variantId) => !assignedVariantIds.has(variantId),
   );
-  if (unassignedVariantIds.length > 0) {
+  const unassignedEnabled = unassignedVariantIds.filter((variantId) => enabledSet.has(variantId));
+  if (unassignedEnabled.length > 0) {
     throw new PrintifyPlaceholderValidationError(
-      `Printify image groups are missing live catalog variants: ${unassignedVariantIds.join(", ")}.`,
+      `Printify image groups are missing live catalog variants: ${unassignedEnabled.join(", ")}.`,
     );
+  }
+
+  // Printify adds catalog variants before our cached color groups learn about them. Those are
+  // disabled on the product, so park them on the default design like the post-create repair does.
+  if (unassignedVariantIds.length > 0 && reconciledGroups.length > 0) {
+    const target =
+      reconciledGroups.find((group) => group.imageId === defaultImageId) ?? reconciledGroups[0];
+    target.variantIds = [...target.variantIds, ...unassignedVariantIds];
   }
 
   return reconciledGroups;
