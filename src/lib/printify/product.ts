@@ -693,7 +693,11 @@ export async function repairPrintifyProductVariantAssignments(input: {
   const repairPayload = {
     ...input.basePayload,
     variants: buildPrintifyVariantUpdatePayload(product),
-    print_areas: buildPrintifyPrintAreaUpdatePayload(repairedPrintAreas),
+    // Echo back only our uploads: Printify adds layers (e.g. a neck text_layer.svg) whose ids it rejects on PUT with code 8253.
+    print_areas: buildPrintifyPrintAreaUpdatePayload(
+      repairedPrintAreas,
+      new Set([input.defaultImageId, ...input.expectedImageGroups.map((group) => group.imageId)]),
+    ),
   };
   const repairedProduct = await input.client.updateProduct(
     input.shopId,
@@ -722,15 +726,20 @@ function buildPrintifyVariantUpdatePayload(
 
 function buildPrintifyPrintAreaUpdatePayload(
   printAreas: NonNullable<PrintifyProductResponse["print_areas"]>,
+  ownImageIds: Set<string>,
 ): Array<Record<string, unknown>> {
   return printAreas
     .map((printArea) => ({
       variant_ids: printArea.variant_ids ?? [],
       placeholders: (printArea.placeholders ?? [])
-        .filter((placeholder) => (placeholder.images ?? []).length > 0)
+        .map((placeholder) => ({
+          ...placeholder,
+          images: (placeholder.images ?? []).filter((image) => ownImageIds.has(image.id)),
+        }))
+        .filter((placeholder) => placeholder.images.length > 0)
         .map((placeholder) => ({
           position: placeholder.position,
-          images: (placeholder.images ?? []).map((image) => ({
+          images: placeholder.images.map((image) => ({
             id: image.id,
             ...(typeof image.x === "number" ? { x: image.x } : {}),
             ...(typeof image.y === "number" ? { y: image.y } : {}),
