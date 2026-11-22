@@ -395,7 +395,11 @@ test("repairPrintifyProductVariantAssignments moves provider-added variants to d
       },
       {
         variant_ids: [11, 999],
-        placeholders: [{ position: "front", images: [{ id: "light-image" }] }],
+        placeholders: [
+          { position: "front", images: [{ id: "light-image" }] },
+          // Printify-injected neck text layer; echoing it back fails with code 8253.
+          { position: "neck", images: [{ id: "printify-text-layer" }] },
+        ],
       },
     ],
   };
@@ -434,6 +438,12 @@ test("repairPrintifyProductVariantAssignments moves provider-added variants to d
       (area) => area.variant_ids,
     ),
     [[12, 999], [11]],
+  );
+  assert.deepEqual(
+    (
+      updatedPayload as { print_areas: Array<{ placeholders: Array<{ position: string }> }> }
+    ).print_areas.map((area) => area.placeholders.map((placeholder) => placeholder.position)),
+    [["front"], ["front"]],
   );
   assert.deepEqual(
     (updatedPayload as { variants: Array<{ id: number }> }).variants.map((variant) => variant.id),
