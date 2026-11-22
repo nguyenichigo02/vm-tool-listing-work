@@ -576,7 +576,15 @@ export function assertPrintifyProductImageGroups(
     expectedImageByVariantId,
   );
 
+  // Printify reshuffles disabled variants into the default area on its own; they are not sold, so only enabled ones must match.
+  const disabledVariantIds = new Set(
+    (product.variants ?? [])
+      .filter((variant) => variant.is_enabled === false)
+      .map((variant) => variant.id),
+  );
+
   for (const [variantId, expectedImageId] of expectedImageByVariantId) {
+    if (disabledVariantIds.has(variantId)) continue;
     const actualImageIds = getSortedImageIds(actualImageIdsByVariantId.get(variantId));
     if (!actualImageIdsByVariantId.has(variantId)) {
       throw new PrintifyPlaceholderValidationError(
@@ -613,13 +621,15 @@ function collectActualPrintifyImageIdsByVariantId(
   product: PrintifyProductResponse,
   expectedImageByVariantId: Map<number, string>,
 ): Map<number, Set<string>> {
+  // Ignore layers Printify adds itself (e.g. a neck text_layer.svg); only our uploads count.
+  const ownImageIds = new Set(expectedImageByVariantId.values());
   const actualImageIdsByVariantId = new Map<number, Set<string>>();
   for (const printArea of product.print_areas ?? []) {
     const imageIds = new Set(
       (printArea.placeholders ?? [])
         .flatMap((placeholder) => placeholder.images ?? [])
         .map((image) => image.id)
-        .filter(Boolean),
+        .filter((imageId) => ownImageIds.has(imageId)),
     );
     for (const variantId of printArea.variant_ids ?? []) {
       if (!expectedImageByVariantId.has(variantId)) continue;

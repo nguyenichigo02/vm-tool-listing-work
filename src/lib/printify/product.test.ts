@@ -709,6 +709,61 @@ test("getAndVerifyPrintifyProductImageGroups rejects a variant returned with the
   );
 });
 
+test("getAndVerifyPrintifyProductImageGroups ignores Printify-added layers and disabled variants Printify moved", async () => {
+  const product = {
+    id: "product-1",
+    title: "Paired product",
+    blueprint_id: 49,
+    print_provider_id: 39,
+    variants: [
+      { id: 11, is_enabled: true },
+      { id: 21, is_enabled: true },
+      { id: 22, is_enabled: false },
+    ],
+    print_areas: [
+      {
+        // Printify parked disabled variant 22 on the default design.
+        variant_ids: [11, 22],
+        placeholders: [
+          { position: "front", images: [{ id: "light-image" }] },
+          { position: "neck", images: [{ id: "printify-text-layer" }] },
+        ],
+      },
+      {
+        variant_ids: [21],
+        placeholders: [
+          { position: "front", images: [{ id: "dark-image" }] },
+          { position: "neck", images: [{ id: "printify-text-layer" }] },
+        ],
+      },
+    ],
+  };
+  const client = { getProduct: async () => product } as unknown as PrintifyClient;
+  const expectedImageGroups = [
+    { imageId: "light-image", variantIds: [11] },
+    { imageId: "dark-image", variantIds: [21, 22] },
+  ];
+
+  await getAndVerifyPrintifyProductImageGroups({
+    client,
+    shopId: 1,
+    productId: "product-1",
+    expectedImageGroups,
+  });
+
+  // An enabled variant on the wrong design must still fail.
+  product.variants[2].is_enabled = true;
+  await assert.rejects(
+    getAndVerifyPrintifyProductImageGroups({
+      client,
+      shopId: 1,
+      productId: "product-1",
+      expectedImageGroups,
+    }),
+    /variant 22 expected image dark-image but Printify returned light-image\./,
+  );
+});
+
 test("getAndVerifyPrintifyProductImageGroups accepts native-position splits with exact design mapping", async () => {
   const product = {
     id: "product-1",
