@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
+import { markLarkRecordListed } from "@/lib/auto-queue/lark-trello";
 import {
   applyBatchColorChange,
   computeMaxColorsForSizes,
@@ -168,6 +169,21 @@ export async function POST(request: Request) {
       },
     });
     createdDraftIds.push(draft.id);
+
+    // Sync status back to Lark Base ("Cần list" -> "Đã list") when linked
+    const larkAppId = process.env.LARK_APP_ID?.trim();
+    const larkAppSecret = process.env.LARK_APP_SECRET?.trim();
+    if (item.larkRecordId && config.larkWikiToken && config.larkTableId && larkAppId && larkAppSecret) {
+      await markLarkRecordListed({
+        wikiToken: config.larkWikiToken,
+        tableId: config.larkTableId,
+        recordId: item.larkRecordId,
+        appId: larkAppId,
+        appSecret: larkAppSecret,
+      }).catch((err) => {
+        console.warn("[AutoQueue] Lark status write-back failed:", err);
+      });
+    }
   }
 
   const reqInfo = getRequestInfo(request);

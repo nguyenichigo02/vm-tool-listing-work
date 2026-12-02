@@ -50,6 +50,8 @@ interface AutoQueueConfigDto {
   storeId: string;
   sheetName: string;
   sheetUrl: string | null;
+  larkWikiToken: string | null;
+  larkTableId: string | null;
   publishMode: "draft_batch" | "auto_active_gated";
   defaultTemplateId: string | null;
   blockPrintifyMockups: boolean;
@@ -144,6 +146,7 @@ export default function AutoQueueClient() {
   const [batchColorOpen, setBatchColorOpen] = useState(false);
   const [batchColorMode, setBatchColorMode] = useState<BatchColorMode>("replace");
   const [batchPickedColors, setBatchPickedColors] = useState<string[]>([]);
+  const [larkTableInput, setLarkTableInput] = useState("");
 
   // Winner expansion selection
   const [winnerPicks, setWinnerPicks] = useState<Record<string, string[]>>({});
@@ -157,6 +160,7 @@ export default function AutoQueueClient() {
       const json: AutoQueuePayload = await res.json();
       setData(json);
       if (json.activeStoreId) setStoreId(json.activeStoreId);
+      setLarkTableInput(json.config?.larkTableId ?? "");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi tải Auto Queue");
     } finally {
@@ -237,6 +241,50 @@ export default function AutoQueueClient() {
       await fetchQueue(storeId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi cập nhật");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveLarkTable() {
+    if (!storeId) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storeId,
+          larkTableId: larkTableInput.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error("Không lưu được Lark Table ID");
+      toast.success("Đã lưu Lark Table ID cho store");
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi lưu cấu hình Lark");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncFromLark() {
+    if (!storeId) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue/sync-lark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, limit: 20 }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Sync Lark thất bại");
+      toast.success(
+        `Lark Base: tìm thấy ${json.foundPending} dòng "Cần list", đã nạp ${json.importedCount} mẫu mới${json.errors?.length ? ` (${json.errors.length} cảnh báo)` : ""}`,
+      );
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi Sync Lark Base");
     } finally {
       setBusy(false);
     }
@@ -405,6 +453,16 @@ export default function AutoQueueClient() {
           <button
             type="button"
             disabled={busy || !storeId}
+            onClick={() => void handleSyncFromLark()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-3.5 py-2 text-sm font-semibold text-emerald-700 disabled:opacity-50"
+          >
+            <Zap size={15} />
+            <span>Sync từ Lark Base</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy || !storeId}
             onClick={() => void handleEnqueueDesigns()}
             className="btn-primary flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
           >
@@ -427,6 +485,23 @@ export default function AutoQueueClient() {
             <span className="rounded-full bg-[var(--bg-tertiary)] px-2.5 py-1 font-medium">
               Min DPI: {data.config.minDpi} · Min lãi: ${data.config.minMarginUsd}
             </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={larkTableInput}
+                onChange={(e) => setLarkTableInput(e.target.value)}
+                placeholder="Lark Table ID (VD: tblF3JYgvfbvzQQW)"
+                className="w-48 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveLarkTable()}
+                className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs font-semibold hover:bg-[var(--bg-tertiary)]"
+              >
+                Lưu Table ID
+              </button>
+            </div>
           </div>
 
           <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg-tertiary)] p-1 text-xs font-semibold">

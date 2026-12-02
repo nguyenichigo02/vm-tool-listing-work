@@ -1704,8 +1704,10 @@ model AutoQueueConfig {
   id                   String    @id @default(cuid())
   tenantId             String    @map("tenant_id")
   storeId              String    @map("store_id")
-  sheetName            String    @default("VMG_POD_Listing_Master") @map("sheet_name")
+  sheetName            String    @default("Tracking Listing Mẫu SPF") @map("sheet_name")
   sheetUrl             String?   @map("sheet_url")
+  larkWikiToken        String?   @default("Hxh1wAq8wisr75k7WuSjaRSQpwg") @map("lark_wiki_token")
+  larkTableId          String?   @map("lark_table_id")
   publishMode          String    @default("draft_batch") @map("publish_mode") // 'draft_batch' | 'auto_active_gated'
   defaultTemplateId    String?   @map("default_template_id")
   blockPrintifyMockups Boolean   @default(true) @map("block_printify_mockups")
@@ -1733,6 +1735,8 @@ model AutoQueueItem {
   wizardDraftId        String?         @map("wizard_draft_id")
   publishedListingId   String?         @map("published_listing_id")
   sheetRowKey          String          @map("sheet_row_key")
+  larkRecordId         String?         @map("lark_record_id")
+  trelloCardUrl        String?         @map("trello_card_url")
   status               AutoQueueStatus @default(READY_DRAFT)
   title                String
   descriptionHtml      String          @default("") @map("description_html")
