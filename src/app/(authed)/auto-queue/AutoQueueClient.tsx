@@ -1,0 +1,1263 @@
+"use client";
+
+import {
+  AlertTriangle,
+  Ban,
+  Check,
+  CheckSquare,
+  Edit3,
+  ExternalLink,
+  Layers,
+  Loader2,
+  Palette,
+  Rocket,
+  Search,
+  ShieldCheck,
+  TrendingUp,
+  Wand2,
+  X,
+  Zap,
+} from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import type { AutoQueueGates, BatchColorMode, ColorTone } from "@/lib/auto-queue/preflight";
+import { computeMaxColorsForSizes } from "@/lib/auto-queue/preflight";
+
+interface StoreSummary {
+  id: string;
+  name: string;
+  shopifyDomain: string;
+  defaultPriceUsd: number;
+}
+
+interface StoreColorItem {
+  id: string;
+  name: string;
+  hex: string;
+  tone: ColorTone;
+}
+
+interface TemplateSummary {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  selectedSizes: string[];
+}
+
+interface AutoQueueConfigDto {
+  id: string;
+  storeId: string;
+  sheetName: string;
+  sheetUrl: string | null;
+  publishMode: "draft_batch" | "auto_active_gated";
+  defaultTemplateId: string | null;
+  blockPrintifyMockups: boolean;
+  autoTrimWhitespace: boolean;
+  minDpi: number;
+  minMarginUsd: number;
+  trademarkBlacklist: string[];
+  lastSyncedAt: string | null;
+}
+
+interface QueueItemDto {
+  id: string;
+  storeId: string;
+  designId: string;
+  templateId: string | null;
+  wizardDraftId: string | null;
+  publishedListingId: string | null;
+  sheetRowKey: string;
+  status: "READY_DRAFT" | "FLAGGED" | "BLOCKED" | "APPROVED" | "REJECTED";
+  title: string;
+  selectedColors: string[];
+  retailPriceUsd: number;
+  costPriceUsd: number;
+  autoTrimmed: boolean;
+  blockPrintifyMockups: boolean;
+  gates: AutoQueueGates;
+  issueType: string | null;
+  flaggedKeyword: string | null;
+  issueMessage: string | null;
+  design: {
+    id: string;
+    name: string;
+    previewPath: string | null;
+    storagePath: string;
+    width: number;
+    height: number;
+    dpi: number | null;
+  };
+}
+
+interface WinnerDto {
+  listingId: string;
+  title: string;
+  designId: string;
+  templateId: string | null;
+  printifyProductId: string | null;
+  ordersCount: number;
+  priceUsd: number;
+  existingTemplateIds: string[];
+  availableTemplates: Array<{ id: string; name: string }>;
+}
+
+interface AutoQueuePayload {
+  stores: StoreSummary[];
+  activeStoreId: string | null;
+  config: AutoQueueConfigDto | null;
+  items: QueueItemDto[];
+  storeColors: StoreColorItem[];
+  templates: TemplateSummary[];
+  winners: WinnerDto[];
+}
+
+export default function AutoQueueClient() {
+  const [data, setData] = useState<AutoQueuePayload | null>(null);
+  const [storeId, setStoreId] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<"review" | "winners">("review");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [search, setSearch] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  // Modals
+  const [editingItem, setEditingItem] = useState<QueueItemDto | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editPrice, setEditPrice] = useState("32.99");
+  const [editColors, setEditColors] = useState<string[]>([]);
+  const [toneFilter, setToneFilter] = useState<"all" | "light" | "dark">("all");
+
+  const [batchColorOpen, setBatchColorOpen] = useState(false);
+  const [batchColorMode, setBatchColorMode] = useState<BatchColorMode>("replace");
+  const [batchPickedColors, setBatchPickedColors] = useState<string[]>([]);
+
+  // Winner expansion selection
+  const [winnerPicks, setWinnerPicks] = useState<Record<string, string[]>>({});
+
+  const fetchQueue = useCallback(async (targetStoreId?: string) => {
+    setLoading(true);
+    try {
+      const qs = targetStoreId ? `?storeId=${encodeURIComponent(targetStoreId)}` : "";
+      const res = await fetch(`/api/auto-queue${qs}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("Không tải được dữ liệu Auto Queue");
+      const json: AutoQueuePayload = await res.json();
+      setData(json);
+      if (json.activeStoreId) setStoreId(json.activeStoreId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi tải Auto Queue");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchQueue();
+  }, [fetchQueue]);
+
+  const colorByName = useMemo(() => {
+    const map = new Map<string, StoreColorItem>();
+    for (const c of data?.storeColors ?? []) map.set(c.name, c);
+    return map;
+  }, [data?.storeColors]);
+
+  const templateById = useMemo(() => {
+    const map = new Map<string, TemplateSummary>();
+    for (const t of data?.templates ?? []) map.set(t.id, t);
+    return map;
+  }, [data?.templates]);
+
+  const items = data?.items ?? [];
+  const readyItems = useMemo(() => items.filter((i) => i.status === "READY_DRAFT"), [items]);
+  const needsFixItems = useMemo(
+    () => items.filter((i) => i.status === "FLAGGED" || i.status === "BLOCKED"),
+    [items],
+  );
+  const approvedItems = useMemo(() => items.filter((i) => i.status === "APPROVED"), [items]);
+  const winners = data?.winners ?? [];
+  const scalableWinners = useMemo(
+    () => winners.filter((w) => w.availableTemplates.length > 0),
+    [winners],
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      if (statusFilter === "READY_DRAFT" && item.status !== "READY_DRAFT") return false;
+      if (statusFilter === "NEEDS_FIX" && item.status !== "FLAGGED" && item.status !== "BLOCKED")
+        return false;
+      if (statusFilter === "APPROVED" && item.status !== "APPROVED") return false;
+      if (statusFilter === "REJECTED" && item.status !== "REJECTED") return false;
+      if (q) {
+        const hit =
+          item.title.toLowerCase().includes(q) ||
+          item.sheetRowKey.toLowerCase().includes(q) ||
+          item.design.name.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [items, search, statusFilter]);
+
+  const selectedReadyIds = useMemo(
+    () => [...selectedIds].filter((id) => readyItems.some((r) => r.id === id)),
+    [selectedIds, readyItems],
+  );
+
+  async function handleModeChange(mode: "draft_batch" | "auto_active_gated") {
+    if (!storeId) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, publishMode: mode }),
+      });
+      if (!res.ok) throw new Error("Không cập nhật được chế độ");
+      toast.success(
+        mode === "draft_batch"
+          ? "Chế độ an toàn: Đẩy tất cả vào Draft chờ duyệt lô"
+          : "Đã bật Confidence Gate: Pass 100% có thể Auto-Active",
+      );
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi cập nhật");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleEnqueueDesigns() {
+    if (!storeId) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue/enqueue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, mode: "sync_unused_designs", limit: 6 }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Không nạp được design");
+      if (json.enqueuedCount === 0) {
+        toast.info("Không có design mới nào chưa đưa vào hàng đợi");
+      } else {
+        toast.success(
+          `Đã nạp ${json.enqueuedCount} design (${json.readyCount} Pass 100%, ${json.flaggedCount} cờ vàng, ${json.blockedCount} bị chặn)`,
+        );
+      }
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi nạp hàng đợi");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSinglePatch(
+    itemId: string,
+    payload: Record<string, unknown>,
+    successMsg: string,
+  ) {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/auto-queue/${itemId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Cập nhật thất bại");
+      toast.success(successMsg);
+      setEditingItem(null);
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi cập nhật");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBatchAction(
+    action: "approve" | "reject" | "update_colors",
+    ids: string[],
+    extra?: { colorMode?: BatchColorMode; colors?: string[] },
+  ) {
+    if (!storeId || ids.length === 0) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, action, itemIds: ids, ...extra }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Thao tác hàng loạt thất bại");
+
+      if (action === "approve") {
+        toast.success(`Đã duyệt ${json.approvedCount} mẫu sang Wizard Draft sẵn sàng publish!`);
+      } else if (action === "reject") {
+        toast.success(`Đã từ chối ${json.updatedCount} mẫu`);
+      } else {
+        toast.success(`Đã cập nhật bộ màu cho ${json.updatedCount} mẫu!`);
+        setBatchColorOpen(false);
+      }
+      setSelectedIds(new Set());
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi thao tác");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCloneWinner(listingId: string) {
+    const targetTemplateIds = winnerPicks[listingId] ?? [];
+    if (targetTemplateIds.length === 0) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue/clone-winner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceListingId: listingId, targetTemplateIds }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Không clone được Winner");
+      toast.success(`Đã clone Winner sang ${json.clonedCount} catalog vào Auto Queue!`);
+      setWinnerPicks((prev) => ({ ...prev, [listingId]: [] }));
+      setActiveTab("review");
+      setStatusFilter("READY_DRAFT");
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi clone Winner");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openEditModal(item: QueueItemDto) {
+    setEditingItem(item);
+    setEditTitle(item.title);
+    setEditPrice(item.retailPriceUsd.toFixed(2));
+    setEditColors([...item.selectedColors]);
+    setToneFilter("all");
+  }
+
+  function openBatchColors() {
+    setBatchColorMode("replace");
+    setBatchPickedColors((data?.storeColors ?? []).slice(0, 6).map((c) => c.name));
+    setToneFilter("all");
+    setBatchColorOpen(true);
+  }
+
+  const maxColorsForEdit = editingItem
+    ? computeMaxColorsForSizes(
+        (editingItem.templateId ? templateById.get(editingItem.templateId)?.selectedSizes.length : 8) || 8,
+      )
+    : 12;
+
+  const filteredPalette = useMemo(
+    () => (data?.storeColors ?? []).filter((c) => toneFilter === "all" || c.tone === toneFilter),
+    [data?.storeColors, toneFilter],
+  );
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Auto Queue &amp; Batch Review</h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Google Sheet / Designs → Auto T-shirt (Chặn mockup Printify) → Duyệt lô &amp; Scale Winner
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] px-3 py-2 text-sm font-medium"
+            value={storeId}
+            onChange={(e) => {
+              setSelectedIds(new Set());
+              void fetchQueue(e.target.value);
+            }}
+          >
+            {(data?.stores ?? []).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.shopifyDomain})
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={busy || !storeId}
+            onClick={() => void handleEnqueueDesigns()}
+            className="btn-primary flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
+          >
+            {busy ? <Loader2 size={16} className="animate-spin" /> : <Zap size={16} />}
+            <span>Nạp Designs mới vào Queue</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Control Bar */}
+      {data?.config && (
+        <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 font-semibold text-emerald-700">
+              <ShieldCheck size={14} /> Chặn mockup tự gen Printify (images: false)
+            </span>
+            <span className="rounded-full bg-[var(--bg-tertiary)] px-2.5 py-1 font-medium">
+              Sheet: {data.config.sheetName}
+            </span>
+            <span className="rounded-full bg-[var(--bg-tertiary)] px-2.5 py-1 font-medium">
+              Min DPI: {data.config.minDpi} · Min lãi: ${data.config.minMarginUsd}
+            </span>
+          </div>
+
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg-tertiary)] p-1 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => void handleModeChange("draft_batch")}
+              className={`rounded-md px-3 py-1.5 transition ${
+                data.config.publishMode === "draft_batch"
+                  ? "bg-[var(--bg-primary)] shadow-sm"
+                  : "text-[var(--text-secondary)]"
+              }`}
+            >
+              Shopify DRAFT + Duyệt lô
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleModeChange("auto_active_gated")}
+              className={`rounded-md px-3 py-1.5 transition ${
+                data.config.publishMode === "auto_active_gated"
+                  ? "bg-[var(--bg-primary)] shadow-sm"
+                  : "text-[var(--text-secondary)]"
+              }`}
+            >
+              Confidence Gate → Auto-Active
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab("review");
+            setStatusFilter(statusFilter === "READY_DRAFT" ? "ALL" : "READY_DRAFT");
+          }}
+          className="card p-4 text-left transition hover:border-emerald-500/60"
+        >
+          <div className="text-xs font-medium text-[var(--text-secondary)]">Sẵn sàng duyệt (Draft)</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-600">{readyItems.length}</div>
+          <div className="text-xs text-[var(--text-secondary)]">Pass 100% Pre-flight</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab("review");
+            setStatusFilter(statusFilter === "NEEDS_FIX" ? "ALL" : "NEEDS_FIX");
+          }}
+          className="card p-4 text-left transition hover:border-amber-500/60"
+        >
+          <div className="text-xs font-medium text-[var(--text-secondary)]">Cờ vàng / Bị chặn</div>
+          <div className="mt-1 text-2xl font-bold text-amber-600">{needsFixItems.length}</div>
+          <div className="text-xs text-[var(--text-secondary)]">Trademark, Low DPI, Màu</div>
+        </button>
+
+        <div className="card p-4">
+          <div className="text-xs font-medium text-[var(--text-secondary)]">Đã duyệt sang Publish</div>
+          <div className="mt-1 text-2xl font-bold">{approvedItems.length}</div>
+          <div className="text-xs text-[var(--text-secondary)]">Đã tạo Wizard Draft</div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("winners")}
+          className="card p-4 text-left transition hover:border-emerald-500/60"
+        >
+          <div className="text-xs font-medium text-[var(--text-secondary)]">Winner sẵn sàng Scale</div>
+          <div className="mt-1 text-2xl font-bold">{scalableWinners.length}</div>
+          <div className="text-xs text-[var(--text-secondary)]">Clone sang catalog khác</div>
+        </button>
+      </div>
+
+      {/* Main Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab("review")}
+          className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
+            activeTab === "review"
+              ? "bg-neutral-900 text-white"
+              : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
+          }`}
+        >
+          <Layers size={15} /> Hàng đợi duyệt lô ({items.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("winners")}
+          className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
+            activeTab === "winners"
+              ? "bg-neutral-900 text-white"
+              : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
+          }`}
+        >
+          <TrendingUp size={15} /> Mở rộng Winner ({scalableWinners.length})
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="card flex items-center justify-center gap-2 p-12 text-sm text-[var(--text-secondary)]">
+          <Loader2 size={18} className="animate-spin" /> Đang tải Auto Queue...
+        </div>
+      ) : activeTab === "review" ? (
+        <div className="space-y-4">
+          {/* Search & Filters */}
+          <div className="card flex flex-wrap items-center justify-between gap-3 p-3">
+            <div className="relative min-w-[220px] flex-1">
+              <Search
+                size={15}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--text-secondary)]"
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Tìm mã Sheet (DES-...), tên design, tiêu đề..."
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 pr-3 pl-9 text-sm"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 text-xs font-semibold">
+              {[
+                { key: "ALL", label: `Tất cả (${items.length})` },
+                { key: "READY_DRAFT", label: `Sẵn sàng (${readyItems.length})` },
+                { key: "NEEDS_FIX", label: `Cần xử lý (${needsFixItems.length})` },
+                { key: "APPROVED", label: `Đã duyệt (${approvedItems.length})` },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setStatusFilter(f.key)}
+                  className={`rounded-full border px-3 py-1 ${
+                    statusFilter === f.key
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                      : "border-[var(--border)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Batch Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={readyItems.length === 0}
+                onClick={() => setSelectedIds(new Set(readyItems.map((i) => i.id)))}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+              >
+                <CheckSquare size={14} /> Chọn tất cả Pass 100% ({readyItems.length})
+              </button>
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:underline"
+                >
+                  Bỏ chọn ({selectedIds.size})
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.size > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={openBatchColors}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <Palette size={14} /> Đổi bộ màu ({selectedIds.size})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleBatchAction("reject", [...selectedIds])}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    <Ban size={14} /> Từ chối ({selectedIds.size})
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={busy || selectedReadyIds.length === 0}
+                onClick={() => void handleBatchAction("approve", selectedReadyIds)}
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+              >
+                <Rocket size={14} /> Approve &amp; Đẩy Publish ({selectedReadyIds.length})
+              </button>
+            </div>
+          </div>
+
+          {/* Grid */}
+          {filteredItems.length === 0 ? (
+            <div className="card p-10 text-center text-sm text-[var(--text-secondary)]">
+              Chưa có mẫu nào trong bộ lọc này. Bấm <strong>Nạp Designs mới vào Queue</strong> để đưa design vào hàng đợi duyệt lô.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {filteredItems.map((item) => {
+                const isSelected = selectedIds.has(item.id);
+                const isEditable = item.status !== "APPROVED" && item.status !== "REJECTED";
+                const tpl = item.templateId ? templateById.get(item.templateId) : null;
+                const sizeCount = tpl?.selectedSizes.length || 8;
+                const margin = (item.retailPriceUsd - item.costPriceUsd).toFixed(2);
+                const thumbKey = item.design.previewPath || item.design.storagePath;
+                const gates = item.gates || {
+                  dpi: "pass",
+                  trim: "pass",
+                  trademark: "pass",
+                  pair: "pass",
+                  mockup: "pass",
+                };
+
+                return (
+                  <article
+                    key={item.id}
+                    className={`card flex flex-col overflow-hidden ${
+                      isSelected ? "ring-2 ring-emerald-500" : ""
+                    }`}
+                  >
+                    {/* Card Top */}
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3.5 py-2.5">
+                      <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                        <input
+                          type="checkbox"
+                          disabled={!isEditable}
+                          checked={isSelected}
+                          onChange={(e) => {
+                            const next = new Set(selectedIds);
+                            if (e.target.checked) next.add(item.id);
+                            else next.delete(item.id);
+                            setSelectedIds(next);
+                          }}
+                        />
+                        <code className="rounded bg-[var(--bg-tertiary)] px-1.5 py-0.5">
+                          {item.sheetRowKey}
+                        </code>
+                      </label>
+
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          item.status === "READY_DRAFT"
+                            ? "bg-emerald-500/15 text-emerald-700"
+                            : item.status === "FLAGGED"
+                              ? "bg-amber-500/15 text-amber-700"
+                              : item.status === "BLOCKED"
+                                ? "bg-red-500/15 text-red-700"
+                                : "bg-[var(--bg-tertiary)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {item.status === "READY_DRAFT"
+                          ? "Shopify Draft · Pass 100%"
+                          : item.status === "FLAGGED"
+                            ? "Cờ vàng"
+                            : item.status === "BLOCKED"
+                              ? "Bị chặn"
+                              : item.status === "APPROVED"
+                                ? "Đã duyệt"
+                                : "Đã từ chối"}
+                      </span>
+                    </div>
+
+                    {/* Visual & Colors */}
+                    <div className="p-3.5 pb-2">
+                      <div className="relative flex aspect-square max-h-52 w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-tertiary)] p-3">
+                        <img
+                          src={`/api/files/${thumbKey}`}
+                          alt={item.design.name}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                        <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-neutral-900/80 px-2 py-0.5 text-[10px] font-bold text-lime-300">
+                          <ShieldCheck size={11} /> Tool Mockup
+                        </span>
+                        {item.autoTrimmed && (
+                          <span className="absolute top-2 right-2 rounded-md bg-neutral-900/75 px-2 py-0.5 text-[10px] font-bold text-white">
+                            Auto-Trim
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                        {item.selectedColors.slice(0, 10).map((cName) => {
+                          const meta = colorByName.get(cName);
+                          return (
+                            <span
+                              key={cName}
+                              title={cName}
+                              className="h-4 w-4 rounded-full border border-black/20"
+                              style={{ backgroundColor: meta?.hex || "#9ca3af" }}
+                            />
+                          );
+                        })}
+                        {item.selectedColors.length > 10 && (
+                          <span className="text-[11px] font-bold text-[var(--text-secondary)]">
+                            +{item.selectedColors.length - 10}
+                          </span>
+                        )}
+                        {isEditable && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="rounded-full border border-dashed border-emerald-600 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-500/20"
+                          >
+                            + Màu
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Body */}
+                    <div className="flex flex-1 flex-col gap-2 px-3.5 pb-3">
+                      <h3 className="line-clamp-2 text-sm font-bold leading-snug" title={item.title}>
+                        {item.title}
+                      </h3>
+                      <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                        <span>
+                          {tpl?.name || "T-shirt"} · {item.selectedColors.length} màu ·{" "}
+                          {item.selectedColors.length * sizeCount} var
+                        </span>
+                        <span className="font-bold text-emerald-600">Lãi +${margin}</span>
+                      </div>
+
+                      {/* Pre-flight Gate Chips */}
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          { label: item.design.dpi ? `${item.design.dpi} DPI` : "DPI", st: gates.dpi },
+                          { label: "Auto-Trim", st: gates.trim },
+                          { label: "Trademark", st: gates.trademark },
+                          { label: "Màu/Sáng-Tối", st: gates.pair },
+                          { label: "0 ảnh Printify", st: gates.mockup },
+                        ].map((g) => (
+                          <span
+                            key={g.label}
+                            className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-bold ${
+                              g.st === "pass"
+                                ? "bg-emerald-500/10 text-emerald-700"
+                                : g.st === "warn"
+                                  ? "bg-amber-500/15 text-amber-700"
+                                  : "bg-red-500/15 text-red-700"
+                            }`}
+                          >
+                            {g.st === "pass" ? "✓" : g.st === "warn" ? "!" : "✕"} {g.label}
+                          </span>
+                        ))}
+                      </div>
+
+                      {item.issueMessage && (item.status === "FLAGGED" || item.status === "BLOCKED") && (
+                        <div
+                          className={`rounded-lg border p-2.5 text-xs ${
+                            item.status === "BLOCKED"
+                              ? "border-red-300 bg-red-50 text-red-800"
+                              : "border-amber-300 bg-amber-50 text-amber-900"
+                          }`}
+                        >
+                          <div className="flex items-start gap-1.5">
+                            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                            <span>{item.issueMessage}</span>
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {item.issueType === "trademark" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleSinglePatch(
+                                    item.id,
+                                    { action: "fix_trademark" },
+                                    "Đã xóa từ khóa bản quyền & re-check!",
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                              >
+                                <Wand2 size={12} /> Xóa từ cấm &amp; Re-check
+                              </button>
+                            )}
+                            {item.issueType === "missing_dark_pair" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleSinglePatch(
+                                    item.id,
+                                    { action: "fix_light_colors" },
+                                    "Đã lọc giữ màu áo sáng!",
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                              >
+                                <Palette size={12} /> Lọc giữ áo sáng
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Footer */}
+                    <div className="flex items-center gap-1.5 border-t border-[var(--border)] bg-[var(--bg-secondary)] px-3.5 py-2.5">
+                      {item.status === "READY_DRAFT" ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleBatchAction("approve", [item.id])}
+                            className="btn-primary flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-semibold"
+                          >
+                            <Check size={14} /> Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-1.5"
+                            title="Sửa tiêu đề, giá & bộ màu"
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleSinglePatch(item.id, { action: "reject" }, "Đã từ chối mẫu")
+                            }
+                            className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-1.5"
+                            title="Từ chối"
+                          >
+                            <Ban size={14} />
+                          </button>
+                        </>
+                      ) : item.status === "APPROVED" && item.wizardDraftId ? (
+                        <Link
+                          href={`/wizard/${item.wizardDraftId}/step-5`}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
+                        >
+                          <ExternalLink size={13} /> Mở Wizard Review (Step 5)
+                        </Link>
+                      ) : item.status === "REJECTED" ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleSinglePatch(item.id, { action: "restore" }, "Đã khôi phục mẫu")
+                          }
+                          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
+                        >
+                          Khôi phục
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
+                          >
+                            <Edit3 size={13} /> Sửa mẫu / Màu
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleSinglePatch(item.id, { action: "reject" }, "Đã từ chối mẫu")
+                            }
+                            className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-1.5"
+                          >
+                            <Ban size={14} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* TAB 2: Winner Expansion */
+        <div className="space-y-3">
+          {winners.length === 0 ? (
+            <div className="card p-10 text-center text-sm text-[var(--text-secondary)]">
+              Chưa có listing T-shirt nào đang Active trong store này để mở rộng.
+            </div>
+          ) : (
+            winners.map((w) => {
+              const picked = winnerPicks[w.listingId] ?? [];
+              return (
+                <div
+                  key={w.listingId}
+                  className="card flex flex-wrap items-center justify-between gap-4 p-4"
+                >
+                  <div className="min-w-[240px] flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-700">
+                        {w.ordersCount} đơn
+                      </span>
+                      {w.printifyProductId && (
+                        <span className="text-[var(--text-secondary)]">
+                          Printify #{w.printifyProductId}
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-bold">{w.title}</div>
+
+                    {w.availableTemplates.length === 0 ? (
+                      <div className="text-xs font-semibold text-emerald-600">
+                        ✓ Đã mở rộng hết các catalog có sẵn trong store.
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                          Chọn catalog mở rộng:
+                        </span>
+                        {w.availableTemplates.map((tpl) => {
+                          const checked = picked.includes(tpl.id);
+                          return (
+                            <label
+                              key={tpl.id}
+                              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                                checked
+                                  ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                                  : "border-[var(--border)] bg-[var(--bg-secondary)]"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...picked, tpl.id]
+                                    : picked.filter((x) => x !== tpl.id);
+                                  setWinnerPicks((prev) => ({ ...prev, [w.listingId]: next }));
+                                }}
+                              />
+                              <span>{tpl.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busy || picked.length === 0}
+                    onClick={() => void handleCloneWinner(w.listingId)}
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Zap size={14} /> Clone Winner ({picked.length})
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* Modal: Edit Item & Customize Colors */}
+      {editingItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="card max-h-[90vh] w-full max-w-3xl overflow-y-auto p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-lg font-bold">
+                Sửa mẫu &amp; Tùy chỉnh bộ màu — {editingItem.sheetRowKey}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="rounded-lg p-1 hover:bg-[var(--bg-tertiary)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold">Tiêu đề sản phẩm (SEO)</label>
+                <input
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Giá bán lẻ (USD)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={editPrice}
+                  onChange={(e) => setEditPrice(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Color Picker Section */}
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] p-3.5">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold">
+                  Bộ màu áo ({editColors.length}/{maxColorsForEdit} màu · tối đa 100 variants Printify)
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditColors(
+                        (data?.storeColors ?? [])
+                          .filter((c) => c.tone === "light")
+                          .slice(0, maxColorsForEdit)
+                          .map((c) => c.name),
+                      )
+                    }
+                    className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1 font-semibold"
+                  >
+                    Chỉ áo sáng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditColors(
+                        (data?.storeColors ?? [])
+                          .filter((c) => c.tone === "dark")
+                          .slice(0, maxColorsForEdit)
+                          .map((c) => c.name),
+                      )
+                    }
+                    className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1 font-semibold"
+                  >
+                    Chỉ áo tối
+                  </button>
+                </div>
+              </div>
+
+              {/* Selected chips */}
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                {editColors.map((name) => {
+                  const meta = colorByName.get(name);
+                  return (
+                    <span
+                      key={name}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-[var(--bg-primary)] px-2.5 py-1 text-xs font-semibold"
+                    >
+                      <span
+                        className="h-3 w-3 rounded-full border border-black/20"
+                        style={{ backgroundColor: meta?.hex || "#9ca3af" }}
+                      />
+                      <span>{name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setEditColors((prev) => prev.filter((c) => c !== name))}
+                        className="ml-0.5 text-[var(--text-secondary)] hover:text-red-600"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+
+              {/* Palette */}
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-semibold text-[var(--text-secondary)]">
+                  Thêm / bỏ màu từ bảng màu của Store:
+                </span>
+                <div className="flex gap-1">
+                  {(["all", "light", "dark"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setToneFilter(t)}
+                      className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                        toneFilter === t
+                          ? "bg-emerald-500/15 text-emerald-700"
+                          : "text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      {t === "all" ? "Tất cả" : t === "light" ? "Áo sáng" : "Áo tối"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
+                {filteredPalette.map((c) => {
+                  const active = editColors.includes(c.name);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        if (active) {
+                          setEditColors((prev) => prev.filter((x) => x !== c.name));
+                        } else {
+                          if (editColors.length >= maxColorsForEdit) {
+                            toast.error(`Tối đa ${maxColorsForEdit} màu (giới hạn 100 variants Printify)`);
+                            return;
+                          }
+                          setEditColors((prev) => [...prev, c.name]);
+                        }
+                      }}
+                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold ${
+                        active
+                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-800"
+                          : "border-[var(--border)] bg-[var(--bg-primary)]"
+                      }`}
+                    >
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/20"
+                        style={{ backgroundColor: c.hex }}
+                      />
+                      <span className="truncate">{c.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="rounded-lg border border-[var(--border)] px-4 py-2 text-sm font-medium"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={busy || !editTitle.trim() || editColors.length === 0}
+                onClick={() =>
+                  void handleSinglePatch(
+                    editingItem.id,
+                    {
+                      action: "update",
+                      title: editTitle.trim(),
+                      retailPriceUsd: Number.parseFloat(editPrice) || 32.99,
+                      selectedColors: editColors,
+                    },
+                    `Đã lưu (${editColors.length} màu)!`,
+                  )
+                }
+                className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
+              >
+                Lưu thay đổi ({editColors.length} màu)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Batch Color Update */}
+      {batchColorOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="card max-h-[90vh] w-full max-w-2xl overflow-y-auto p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-lg font-bold">Đổi bộ màu hàng loạt ({selectedIds.size} mẫu)</h2>
+              <button
+                type="button"
+                onClick={() => setBatchColorOpen(false)}
+                className="rounded-lg p-1 hover:bg-[var(--bg-tertiary)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="mb-3 inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg-tertiary)] p-1 text-xs font-semibold">
+              {[
+                { key: "replace" as const, label: "Thay toàn bộ bộ màu" },
+                { key: "add" as const, label: "Thêm màu" },
+                { key: "remove" as const, label: "Bỏ màu" },
+              ].map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => setBatchColorMode(m.key)}
+                  className={`rounded-md px-3 py-1.5 ${
+                    batchColorMode === m.key
+                      ? "bg-[var(--bg-primary)] shadow-sm"
+                      : "text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
+              {(data?.storeColors ?? []).map((c) => {
+                const active = batchPickedColors.includes(c.name);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() =>
+                      setBatchPickedColors((prev) =>
+                        active ? prev.filter((x) => x !== c.name) : [...prev, c.name],
+                      )
+                    }
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold ${
+                      active
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-800"
+                        : "border-[var(--border)] bg-[var(--bg-primary)]"
+                    }`}
+                  >
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/20"
+                      style={{ backgroundColor: c.hex }}
+                    />
+                    <span className="truncate">{c.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBatchColorOpen(false)}
+                className="rounded-lg border border-[var(--border)] px-4 py-2 text-sm font-medium"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={busy || batchPickedColors.length === 0}
+                onClick={() =>
+                  void handleBatchAction("update_colors", [...selectedIds], {
+                    colorMode: batchColorMode,
+                    colors: batchPickedColors,
+                  })
+                }
+                className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
+              >
+                Áp dụng cho {selectedIds.size} mẫu
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

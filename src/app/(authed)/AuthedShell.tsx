@@ -20,6 +20,7 @@ import {
   Users,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -44,6 +45,7 @@ const NAV_ITEMS: NavItemConfig[] = [
   { label: "Designs", href: "/designs", icon: <Palette size={18} />, feature: "designs" },
   { label: "Mockups", href: "/mockups", icon: <Image size={18} />, feature: "mockup_library" },
   { label: "Wizard", href: "/wizard", icon: <Wand2 size={18} />, feature: "wizard" },
+  { label: "Auto Queue", href: "/auto-queue", icon: <Zap size={18} />, feature: "wizard" },
   { label: "Listings", href: "/listings", icon: <ShoppingBag size={18} />, feature: "listings" },
   {
     label: "Auto Fulfill",

@@ -1,0 +1,121 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireFeature } from "@/lib/auth/guards";
+import {
+  computeMaxColorsForSizes,
+  evaluatePreflightGates,
+  filterLightColors,
+  sanitizeTrademarkTitle,
+} from "@/lib/auto-queue/preflight";
+import {
+  getOrCreateAutoQueueConfig,
+  getStoreColorToneMap,
+} from "@/lib/auto-queue/service";
+import { prisma } from "@/lib/db";
+
+const patchItemSchema = z.object({
+  action: z
+    .enum(["update", "fix_trademark", "fix_light_colors", "recheck", "reject", "restore"])
+    .default("update"),
+  title: z.string().min(1).max(255).optional(),
+  retailPriceUsd: z.number().positive().max(1000).optional(),
+  selectedColors: z.array(z.string().min(1)).min(1).max(24).optional(),
+});
+
+export async function PATCH(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
+
+  const { id } = await params;
+  const body = await request.json().catch(() => null);
+  const parsed = patchItemSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid payload", details: parsed.error.flatten() },
+      { status: 400 },
+    );
+  }
+
+  const item = await prisma.autoQueueItem.findFirst({
+    where: { id, tenantId: session.tenantId },
+    include: {
+      design: { select: { id: true, name: true, dpi: true } },
+    },
+  });
+  if (!item) {
+    return NextResponse.json({ error: "Queue item not found" }, { status: 404 });
+  }
+  if (item.status === "APPROVED") {
+    return NextResponse.json({ error: "Item already approved" }, { status: 409 });
+  }
+
+  const { action, title, retailPriceUsd, selectedColors } = parsed.data;
+
+  if (action === "reject") {
+    const updated = await prisma.autoQueueItem.update({
+      where: { id: item.id },
+      data: { status: "REJECTED" },
+    });
+    return NextResponse.json(updated);
+  }
+
+  const [config, { colors: storeColors, toneMap }, template] = await Promise.all([
+    getOrCreateAutoQueueConfig(session.tenantId, item.storeId),
+    getStoreColorToneMap(item.storeId),
+    item.templateId
+      ? prisma.storeMockupTemplate.findFirst({
+          where: { id: item.templateId, storeId: item.storeId },
+          select: { selectedSizes: true },
+        })
+      : Promise.resolve(null),
+  ]);
+
+  const maxColors = computeMaxColorsForSizes(template?.selectedSizes.length || 8);
+  let nextTitle = title ?? item.title;
+  const nextPrice = retailPriceUsd ?? item.retailPriceUsd;
+  let nextColors = (selectedColors ?? item.selectedColors).slice(0, maxColors);
+
+  if (action === "fix_trademark" && item.flaggedKeyword) {
+    nextTitle = sanitizeTrademarkTitle(nextTitle, item.flaggedKeyword) || item.design.name;
+  } else if (action === "fix_light_colors") {
+    nextColors = filterLightColors(
+      nextColors,
+      toneMap,
+      storeColors.map((c) => c.name),
+    );
+  }
+
+  const preflight = evaluatePreflightGates({
+    title: nextTitle,
+    dpi: item.design.dpi,
+    minDpi: config.minDpi,
+    selectedColors: nextColors,
+    colorToneMap: toneMap,
+    hasDarkPair: false,
+    trademarkBlacklist: config.trademarkBlacklist,
+    retailPriceUsd: nextPrice,
+    costPriceUsd: item.costPriceUsd,
+    minMarginUsd: Number(config.minMarginUsd),
+    autoTrimmed: item.autoTrimmed,
+    blockPrintifyMockups: item.blockPrintifyMockups,
+  });
+
+  const updated = await prisma.autoQueueItem.update({
+    where: { id: item.id },
+    data: {
+      title: nextTitle,
+      retailPriceUsd: nextPrice,
+      selectedColors: nextColors,
+      status: preflight.status,
+      gates: preflight.gates as unknown as object,
+      issueType: preflight.issueType,
+      flaggedKeyword: preflight.flaggedKeyword,
+      issueMessage: preflight.issueMessage,
+    },
+  });
+
+  return NextResponse.json(updated);
+}
