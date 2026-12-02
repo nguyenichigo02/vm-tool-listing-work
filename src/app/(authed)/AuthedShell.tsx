@@ -526,11 +526,11 @@ export default function AuthedShell({
 
       {/* Main content */}
       <main className="flex-1 min-w-0 flex flex-col">
-        {/* Clean Contextual Topbar (Desktop + Mobile) */}
+        {/* Clean Contextual Glass Topbar (Desktop + Mobile) */}
         <header
-          className="sticky top-0 z-30 flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3"
+          className="sticky top-0 z-30 flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3 backdrop-blur-md"
           style={{
-            backgroundColor: "var(--bg-surface)",
+            backgroundColor: "color-mix(in srgb, var(--bg-surface) 84%, transparent)",
             borderBottom: "1px solid var(--border-default)",
           }}
         >
