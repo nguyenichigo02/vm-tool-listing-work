@@ -221,6 +221,11 @@ NGINX_CONFIG="server {
         proxy_buffering off;
         proxy_read_timeout 300s;
         proxy_set_header X-Accel-Buffering no;
+
+        # Baseline security headers
+        add_header X-Content-Type-Options \"nosniff\" always;
+        add_header X-Frame-Options \"SAMEORIGIN\" always;
+        add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;
     }
 }"
 

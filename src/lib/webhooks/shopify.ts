@@ -60,14 +60,14 @@ export async function verifyAndLogWebhook(
   });
 
   if (!store || !store.credentials) {
-    // Log invalid event
+    // Log minimal metadata only — avoid storing unverified arbitrary payloads
     await prisma.webhookEvent.create({
       data: {
         source: "shopify",
         topic,
         externalId,
         signatureValid: false,
-        payload: payload as object,
+        payload: { shopDomain },
         error: `Store not found: ${shopDomain}`,
       },
     });
@@ -80,14 +80,14 @@ export async function verifyAndLogWebhook(
   // Verify HMAC
   const valid = verifyWebhookHmac(rawBody, hmacHeader, clientSecret);
 
-  // Log event
+  // Log event (persist full payload only when HMAC signature is verified)
   await prisma.webhookEvent.create({
     data: {
       source: "shopify",
       topic,
       externalId,
       signatureValid: valid,
-      payload: payload as object,
+      payload: valid ? (payload as object) : { shopDomain },
       processedAt: valid ? new Date() : null,
       error: valid ? null : "HMAC verification failed",
     },

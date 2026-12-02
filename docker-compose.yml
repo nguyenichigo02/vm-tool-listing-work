@@ -6,9 +6,9 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     environment:
-      POSTGRES_USER: mockupai
-      POSTGRES_PASSWORD: MockupAI_DB_2024!
-      POSTGRES_DB: mockupai
+      POSTGRES_USER: ${POSTGRES_USER:-mockupai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-MockupAI_DB_2024!}
+      POSTGRES_DB: ${POSTGRES_DB:-mockupai}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

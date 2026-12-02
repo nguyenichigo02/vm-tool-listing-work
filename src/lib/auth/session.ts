@@ -78,6 +78,7 @@ const SESSION_CACHE_TTL_MS = 5_000;
 const SESSION_CACHE_CLEANUP_INTERVAL_MS = 30_000;
 
 interface CachedSession {
+  sessionId: string;
   user: {
     id: string;
     tenantId: string;
@@ -162,6 +163,7 @@ export const validateSession = cache(async function _validateSession() {
 
   // Cache the result
   sessionCache.set(tokenHash, {
+    sessionId: session.id,
     user: session.user,
     expiresAt: Date.now() + SESSION_CACHE_TTL_MS,
   });
@@ -173,6 +175,9 @@ export const validateSession = cache(async function _validateSession() {
  * Revoke a specific session
  */
 export async function revokeSession(sessionId: string): Promise<void> {
+  for (const [tokenHash, entry] of sessionCache) {
+    if (entry.sessionId === sessionId) sessionCache.delete(tokenHash);
+  }
   await prisma.session.delete({ where: { id: sessionId } }).catch(() => {
     // Session may already be deleted
   });
@@ -182,6 +187,9 @@ export async function revokeSession(sessionId: string): Promise<void> {
  * Revoke all sessions for a user (used when disabling user)
  */
 export async function revokeAllSessions(userId: string): Promise<void> {
+  for (const [tokenHash, entry] of sessionCache) {
+    if (entry.user.id === userId) sessionCache.delete(tokenHash);
+  }
   await prisma.session.deleteMany({ where: { userId } });
 }
 
@@ -190,6 +198,10 @@ export async function revokeAllSessions(userId: string): Promise<void> {
  */
 export async function clearSessionCookie(): Promise<void> {
   const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (token) {
+    sessionCache.delete(hashToken(token));
+  }
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
