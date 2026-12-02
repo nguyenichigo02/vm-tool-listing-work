@@ -47,6 +47,7 @@ export async function GET(request: Request) {
         dpi: true,
         fileSizeBytes: true,
         mimeType: true,
+        currentVersion: true,
         createdAt: true,
       },
     }),

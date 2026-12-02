@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Grid3X3,
+  History,
   Image as ImageIcon,
   Loader2,
   MoreHorizontal,
@@ -19,6 +20,10 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
+import {
+  RevisionRollbackModal,
+  UpdateDesignFileModal,
+} from "@/components/DesignSyncModals";
 import {
   type StoreSwitcherOption,
   StoreSwitcherPanel,
@@ -35,6 +40,7 @@ interface Design {
   dpi: number | null;
   fileSizeBytes: number;
   mimeType: string;
+  currentVersion?: number;
   createdAt: string;
 }
 
@@ -90,6 +96,8 @@ export default function DesignsClient({
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [storeSwitcherOpen, setStoreSwitcherOpen] = useState(false);
+  const [updatingDesign, setUpdatingDesign] = useState<Design | null>(null);
+  const [historyDesign, setHistoryDesign] = useState<Design | null>(null);
 
   const selectedStore = useMemo(
     () => stores.find((store) => store.id === activeStoreId) ?? null,
@@ -273,6 +281,8 @@ export default function DesignsClient({
             formatSize={formatSize}
             formatDate={formatDate}
             onDelete={setDeleteConfirm}
+            onUpdateFile={setUpdatingDesign}
+            onOpenHistory={setHistoryDesign}
           />
           <DesignsPagination
             page={page}
@@ -288,6 +298,41 @@ export default function DesignsClient({
           deleting={deleting}
           onCancel={() => setDeleteConfirm(null)}
           onConfirm={() => handleDelete(deleteConfirm)}
+        />
+      )}
+
+      {updatingDesign && (
+        <UpdateDesignFileModal
+          designId={updatingDesign.id}
+          designName={updatingDesign.name}
+          onClose={() => setUpdatingDesign(null)}
+          onSuccess={() =>
+            fetchDesigns({
+              q: search,
+              page,
+              storeId: activeStoreId,
+              fileType,
+              status,
+            })
+          }
+        />
+      )}
+
+      {historyDesign && (
+        <RevisionRollbackModal
+          entityType="design"
+          entityId={historyDesign.id}
+          entityTitle={historyDesign.name}
+          onClose={() => setHistoryDesign(null)}
+          onSuccess={() =>
+            fetchDesigns({
+              q: search,
+              page,
+              storeId: activeStoreId,
+              fileType,
+              status,
+            })
+          }
         />
       )}
     </main>
@@ -455,12 +500,16 @@ function DesignGrid({
   formatSize,
   formatDate,
   onDelete,
+  onUpdateFile,
+  onOpenHistory,
 }: {
   designs: Design[];
   selectedStoreName: string;
   formatSize: (bytes: number) => string;
   formatDate: (iso: string) => string;
   onDelete: (id: string) => void;
+  onUpdateFile: (design: Design) => void;
+  onOpenHistory: (design: Design) => void;
 }) {
   return (
     <section style={grid}>
@@ -472,6 +521,8 @@ function DesignGrid({
           formatSize={formatSize}
           formatDate={formatDate}
           onDelete={onDelete}
+          onUpdateFile={onUpdateFile}
+          onOpenHistory={onOpenHistory}
         />
       ))}
     </section>
@@ -484,12 +535,16 @@ function DesignCard({
   formatSize,
   formatDate,
   onDelete,
+  onUpdateFile,
+  onOpenHistory,
 }: {
   design: Design;
   selectedStoreName: string;
   formatSize: (bytes: number) => string;
   formatDate: (iso: string) => string;
   onDelete: (id: string) => void;
+  onUpdateFile: (design: Design) => void;
+  onOpenHistory: (design: Design) => void;
 }) {
   const fileType = design.mimeType.split("/").pop()?.toUpperCase() ?? "FILE";
   const lowDpi = design.dpi !== null && design.dpi < 150;
@@ -518,6 +573,7 @@ function DesignCard({
         <div style={metaRow}>
           <span style={storeChip}>{design.store?.name ?? selectedStoreName}</span>
           <span style={softChip}>{fileType}</span>
+          <span style={softChip}>v{design.currentVersion ?? 1}</span>
         </div>
         <div style={fileMeta}>
           <span>
@@ -534,14 +590,32 @@ function DesignCard({
       <div style={actionRow}>
         <span style={dateText}>{formatDate(design.createdAt)}</span>
         <span style={dateText}>{formatSize(design.fileSizeBytes)}</span>
-        <button
-          type="button"
-          style={iconAction}
-          onClick={() => onDelete(design.id)}
-          title="Xóa design"
-        >
-          <Trash2 size={14} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            style={iconAction}
+            onClick={() => onUpdateFile(design)}
+            title="Cập nhật file design (tạo bản mới & sync listing)"
+          >
+            <Upload size={14} />
+          </button>
+          <button
+            type="button"
+            style={iconAction}
+            onClick={() => onOpenHistory(design)}
+            title="Lịch sử phiên bản & Rollback"
+          >
+            <History size={14} />
+          </button>
+          <button
+            type="button"
+            style={iconAction}
+            onClick={() => onDelete(design.id)}
+            title="Xóa design"
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
       </div>
     </article>
   );

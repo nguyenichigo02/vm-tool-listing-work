@@ -41,6 +41,7 @@ export async function GET(request: NextRequest) {
       include: {
         variants: { select: { id: true, colorName: true, colorHex: true } },
         publishJobs: { select: { id: true, stage: true, status: true } },
+        _count: { select: { revisions: true } },
       },
       orderBy: { createdAt: "desc" },
       skip,
@@ -49,5 +50,27 @@ export async function GET(request: NextRequest) {
     prisma.listing.count({ where }),
   ]);
 
-  return NextResponse.json({ listings, total, page, limit });
+  const designIds = Array.from(
+    new Set(listings.map((l) => l.designId).filter((id): id is string => Boolean(id))),
+  );
+  const designs =
+    designIds.length > 0
+      ? await prisma.design.findMany({
+          where: { id: { in: designIds }, tenantId: session.tenantId },
+          select: { id: true, name: true, currentVersion: true },
+        })
+      : [];
+  const designMap = new Map(designs.map((d) => [d.id, d]));
+
+  const enriched = listings.map((l) => {
+    const linked = l.designId ? designMap.get(l.designId) : undefined;
+    return {
+      ...l,
+      currentDesignVersion: linked?.currentVersion ?? null,
+      designName: linked?.name ?? null,
+      revisionCount: l._count.revisions,
+    };
+  });
+
+  return NextResponse.json({ listings: enriched, total, page, limit });
 }
