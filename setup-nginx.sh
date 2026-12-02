@@ -187,11 +187,22 @@ NGINX_CONFIG="server {
 
     client_max_body_size 500M;
 
-    # Static uploads — bypass Node.js
+    # Private mailbox attachments must always go through Node.js auth
+    location ^~ /api/files/mailboxes/ {
+        proxy_pass http://127.0.0.1:${APP_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    # Static uploads — bypass Node.js (images only, nosniff)
     location /api/files/ {
         alias ${UPLOAD_PATH_SLASH};
         expires 7d;
         add_header Cache-Control \"public, immutable\";
+        add_header X-Content-Type-Options \"nosniff\" always;
     }
 
     # Reverse proxy → Next.js (PM2)

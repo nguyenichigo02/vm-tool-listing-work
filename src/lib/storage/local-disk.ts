@@ -1,6 +1,6 @@
 import { createWriteStream } from "node:fs";
 import { access, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { StorageProvider } from "./types";
@@ -67,9 +67,17 @@ export class LocalDiskStorage implements StorageProvider {
     }
   }
 
-  /** Get absolute path for a key */
+  /** Get absolute path for a key — strictly confined inside baseDir */
   resolvePath(key: string): string {
-    return join(this.baseDir, key);
+    if (!key || key.includes("\0") || key.includes("\\")) {
+      throw new Error("Invalid storage key");
+    }
+    const base = resolve(this.baseDir);
+    const target = resolve(base, key);
+    if (target === base || !target.startsWith(`${base}${sep}`)) {
+      throw new Error("Invalid storage key: path traversal blocked");
+    }
+    return target;
   }
 }
 
