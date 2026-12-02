@@ -1743,6 +1743,9 @@ model AutoQueueItem {
   costPriceUsd         Float           @default(9.04) @map("cost_price_usd")
   autoTrimmed          Boolean         @default(true) @map("auto_trimmed")
   blockPrintifyMockups Boolean         @default(true) @map("block_printify_mockups")
+  flowType             String          @default("STANDARD") @map("flow_type") // 'STANDARD' | 'AI_UPSCALE'
+  sheetNote            String?         @map("sheet_note")
+  scaleMetadata        Json?           @map("scale_metadata")
   gates                Json
   issueType            String?         @map("issue_type")
   flaggedKeyword       String?         @map("flagged_keyword")

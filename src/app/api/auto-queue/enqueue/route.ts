@@ -10,8 +10,17 @@ import {
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
 } from "@/lib/auto-queue/service";
+import {
+  DEFAULT_PRINT_DPI,
+  DEFAULT_PRINT_HEIGHT,
+  DEFAULT_PRINT_WIDTH,
+  detectDesignFlow,
+  type ScaleMetadata,
+  upscaleDesignToPrintSize,
+} from "@/lib/auto-queue/upscale";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
+import { getStorage } from "@/lib/storage/local-disk";
 
 const enqueueSchema = z.object({
   storeId: z.string().min(1),
@@ -25,6 +34,7 @@ const enqueueSchema = z.object({
         title: z.string().min(1).max(255).optional(),
         colors: z.array(z.string().min(1)).optional(),
         retailPriceUsd: z.number().positive().optional(),
+        sheetNote: z.string().max(200).optional(),
       }),
     )
     .optional(),
@@ -75,7 +85,7 @@ export async function POST(request: Request) {
   // Detect dark-pair bases in store designs
   const allStoreDesigns = await prisma.design.findMany({
     where: { tenantId: session.tenantId, storeId, status: "ACTIVE", deletedAt: null },
-    select: { id: true, name: true, dpi: true },
+    select: { id: true, name: true, dpi: true, width: true, height: true, storagePath: true },
     orderBy: { createdAt: "desc" },
     take: 200,
   });
@@ -95,10 +105,18 @@ export async function POST(request: Request) {
 
   const candidates: Array<{
     sheetRowKey: string;
-    design: { id: string; name: string; dpi: number | null };
+    design: {
+      id: string;
+      name: string;
+      dpi: number | null;
+      width: number;
+      height: number;
+      storagePath: string;
+    };
     title: string;
     colors: string[];
     retailPriceUsd: number;
+    sheetNote: string | null;
   }> = [];
 
   if (mode === "sheet_rows" && rows?.length) {
@@ -113,6 +131,7 @@ export async function POST(request: Request) {
         title: row.title ?? `${design.name} Unisex Graphic Tee`,
         colors: (row.colors?.length ? row.colors : defaultColorNames).slice(0, maxColors),
         retailPriceUsd: row.retailPriceUsd ?? defaultPrice,
+        sheetNote: row.sheetNote?.trim() || null,
       });
     }
   } else {
@@ -128,17 +147,75 @@ export async function POST(request: Request) {
         title: `${design.name.replace(/^ver\s*(sang|toi)[_\-\s]+/i, "")} Unisex Graphic Tee`,
         colors: defaultColorNames,
         retailPriceUsd: defaultPrice,
+        sheetNote: null,
       });
     }
   }
 
+  const storage = getStorage();
   const created = [];
   for (const cand of candidates) {
+    const flowType = detectDesignFlow({
+      width: cand.design.width,
+      height: cand.design.height,
+      sheetNote: cand.sheetNote,
+    });
+
+    let effectiveDpi = cand.design.dpi;
+    let scaleMetadata: ScaleMetadata = {
+      originalWidth: cand.design.width,
+      originalHeight: cand.design.height,
+      targetWidth: cand.design.width,
+      targetHeight: cand.design.height,
+      targetDpi: cand.design.dpi ?? DEFAULT_PRINT_DPI,
+      engine: "none",
+      summary: `ORIGINAL ${cand.design.width}x${cand.design.height}`,
+    };
+
+    // Dual-flow branch: zero-token local upscale for AI-generated / small designs (e.g. 1000x1200 -> 4200x4800)
+    if (flowType === "AI_UPSCALE") {
+      try {
+        const rawBuffer = await storage.getBuffer(cand.design.storagePath);
+        const scaled = await upscaleDesignToPrintSize({
+          inputBuffer: rawBuffer,
+          targetWidth: DEFAULT_PRINT_WIDTH,
+          targetHeight: DEFAULT_PRINT_HEIGHT,
+          targetDpi: DEFAULT_PRINT_DPI,
+          autoTrim: config.autoTrimWhitespace,
+        });
+        const scaledKey = `designs/upscaled/${cand.design.id}_${scaled.width}x${scaled.height}.png`;
+        await storage.putBuffer(scaledKey, scaled.buffer, "image/png");
+        await prisma.design.update({
+          where: { id: cand.design.id },
+          data: {
+            storagePath: scaledKey,
+            width: scaled.width,
+            height: scaled.height,
+            dpi: scaled.dpi,
+            fileSizeBytes: scaled.buffer.length,
+          },
+        });
+        effectiveDpi = scaled.dpi;
+        scaleMetadata = {
+          originalWidth: cand.design.width,
+          originalHeight: cand.design.height,
+          targetWidth: scaled.width,
+          targetHeight: scaled.height,
+          targetDpi: scaled.dpi,
+          engine: scaled.engine,
+          scaledStoragePath: scaledKey,
+          summary: `${cand.design.width}x${cand.design.height} -> ${scaled.width}x${scaled.height} (${scaled.dpi}DPI · ${scaled.engine})`,
+        };
+      } catch (err) {
+        console.warn("[AutoQueue] Local upscale skipped (file unavailable):", err);
+      }
+    }
+
     const pairInfo = extractDarkPairBase(cand.design.name);
     const hasDarkPair = pairInfo.mode === "light" && darkBases.has(pairInfo.base);
     const preflight = evaluatePreflightGates({
       title: cand.title,
-      dpi: cand.design.dpi,
+      dpi: effectiveDpi,
       minDpi: config.minDpi,
       selectedColors: cand.colors,
       colorToneMap: toneMap,
@@ -170,6 +247,9 @@ export async function POST(request: Request) {
         costPriceUsd: 9.04,
         autoTrimmed: config.autoTrimWhitespace,
         blockPrintifyMockups: config.blockPrintifyMockups,
+        flowType,
+        sheetNote: cand.sheetNote,
+        scaleMetadata: scaleMetadata as unknown as object,
         gates: preflight.gates as unknown as object,
         issueType: preflight.issueType,
         flaggedKeyword: preflight.flaggedKeyword,

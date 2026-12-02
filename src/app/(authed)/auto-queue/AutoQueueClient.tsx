@@ -75,6 +75,17 @@ interface QueueItemDto {
   costPriceUsd: number;
   autoTrimmed: boolean;
   blockPrintifyMockups: boolean;
+  flowType: "STANDARD" | "AI_UPSCALE";
+  sheetNote: string | null;
+  scaleMetadata: {
+    originalWidth: number;
+    originalHeight: number;
+    targetWidth: number;
+    targetHeight: number;
+    targetDpi: number;
+    engine: string;
+    summary: string;
+  } | null;
   gates: AutoQueueGates;
   issueType: string | null;
   flaggedKeyword: string | null;
@@ -176,6 +187,7 @@ export default function AutoQueueClient() {
     [items],
   );
   const approvedItems = useMemo(() => items.filter((i) => i.status === "APPROVED"), [items]);
+  const aiUpscaledItems = useMemo(() => items.filter((i) => i.flowType === "AI_UPSCALE"), [items]);
   const winners = data?.winners ?? [];
   const scalableWinners = useMemo(
     () => winners.filter((w) => w.availableTemplates.length > 0),
@@ -190,6 +202,7 @@ export default function AutoQueueClient() {
         return false;
       if (statusFilter === "APPROVED" && item.status !== "APPROVED") return false;
       if (statusFilter === "REJECTED" && item.status !== "REJECTED") return false;
+      if (statusFilter === "AI_UPSCALE" && item.flowType !== "AI_UPSCALE") return false;
       if (q) {
         const hit =
           item.title.toLowerCase().includes(q) ||
@@ -541,6 +554,7 @@ export default function AutoQueueClient() {
                 { key: "ALL", label: `Tất cả (${items.length})` },
                 { key: "READY_DRAFT", label: `Sẵn sàng (${readyItems.length})` },
                 { key: "NEEDS_FIX", label: `Cần xử lý (${needsFixItems.length})` },
+                { key: "AI_UPSCALE", label: `AI Upscaled (${aiUpscaledItems.length})` },
                 { key: "APPROVED", label: `Đã duyệt (${approvedItems.length})` },
               ].map((f) => (
                 <button
@@ -658,6 +672,14 @@ export default function AutoQueueClient() {
                         <code className="rounded bg-[var(--bg-tertiary)] px-1.5 py-0.5">
                           {item.sheetRowKey}
                         </code>
+                        {item.flowType === "AI_UPSCALE" && (
+                          <span
+                            title={item.scaleMetadata?.summary || "Scale 0-token lên 4200×4800 @ 300 DPI"}
+                            className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
+                          >
+                            AI Upscaled 4×
+                          </span>
+                        )}
                       </label>
 
                       <span
@@ -742,6 +764,13 @@ export default function AutoQueueClient() {
                         </span>
                         <span className="font-bold text-emerald-600">Lãi +${margin}</span>
                       </div>
+                      {(item.sheetNote || item.scaleMetadata?.summary) && (
+                        <div className="truncate text-[11px] text-[var(--text-secondary)]">
+                          {item.sheetNote ? `Note: ${item.sheetNote}` : ""}
+                          {item.sheetNote && item.scaleMetadata?.summary ? " · " : ""}
+                          {item.scaleMetadata?.summary || ""}
+                        </div>
+                      )}
 
                       {/* Pre-flight Gate Chips */}
                       <div className="flex flex-wrap gap-1">

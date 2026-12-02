@@ -1,0 +1,123 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import sharp from "sharp";
+
+const execFileAsync = promisify(execFile);
+
+export type DesignFlowType = "STANDARD" | "AI_UPSCALE";
+export type UpscaleEngine = "realesrgan" | "sharp" | "none";
+
+export interface ScaleMetadata {
+  originalWidth: number;
+  originalHeight: number;
+  targetWidth: number;
+  targetHeight: number;
+  targetDpi: number;
+  engine: UpscaleEngine;
+  scaledStoragePath?: string;
+  summary: string;
+}
+
+const AI_UPSCALE_NOTE_RE = /(?:ai[_\-\s]?(?:gen|upscale|scale)|need[_\-\s]?upscale|1000x1200)/i;
+export const STANDARD_MIN_DIMENSION_PX = 3000;
+export const DEFAULT_PRINT_WIDTH = 4200;
+export const DEFAULT_PRINT_HEIGHT = 4800;
+export const DEFAULT_PRINT_DPI = 300;
+
+/**
+ * Determine whether a design follows the STANDARD flow (already print-ready, e.g. 4200x4800 / 4500x5400)
+ * or the AI_UPSCALE flow (small AI-generated image e.g. 1000x1200, or explicitly flagged via Sheet note).
+ */
+export function detectDesignFlow(params: {
+  width: number;
+  height: number;
+  sheetNote?: string | null;
+}): DesignFlowType {
+  if (params.sheetNote && AI_UPSCALE_NOTE_RE.test(params.sheetNote)) {
+    return "AI_UPSCALE";
+  }
+  if (params.width < STANDARD_MIN_DIMENSION_PX || params.height < STANDARD_MIN_DIMENSION_PX) {
+    return "AI_UPSCALE";
+  }
+  return "STANDARD";
+}
+
+async function runRealEsrgan4x(inputBuffer: Buffer, binPath: string): Promise<Buffer> {
+  const workDir = await mkdtemp(join(tmpdir(), "vmg-upscale-"));
+  const inPath = join(workDir, "in.png");
+  const outPath = join(workDir, "out.png");
+  try {
+    await writeFile(inPath, inputBuffer);
+    await execFileAsync(binPath, ["-i", inPath, "-o", outPath, "-s", "4", "-f", "png"], {
+      timeout: 120_000,
+    });
+    return await readFile(outPath);
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Zero-token local upscaler to print-ready 4200x4800 @ 300 DPI PNG (transparent background).
+ * Uses local Real-ESRGAN CLI if REALESRGAN_BIN is configured, falling back to sharp Lanczos3 + sharpen.
+ */
+export async function upscaleDesignToPrintSize(params: {
+  inputBuffer: Buffer;
+  targetWidth?: number;
+  targetHeight?: number;
+  targetDpi?: number;
+  autoTrim?: boolean;
+}): Promise<{
+  buffer: Buffer;
+  width: number;
+  height: number;
+  dpi: number;
+  engine: "realesrgan" | "sharp";
+}> {
+  const targetWidth = params.targetWidth ?? DEFAULT_PRINT_WIDTH;
+  const targetHeight = params.targetHeight ?? DEFAULT_PRINT_HEIGHT;
+  const targetDpi = params.targetDpi ?? DEFAULT_PRINT_DPI;
+  const esrganBin = process.env.REALESRGAN_BIN?.trim();
+
+  let workingBuffer = params.inputBuffer;
+  let engine: "realesrgan" | "sharp" = "sharp";
+
+  if (esrganBin) {
+    try {
+      workingBuffer = await runRealEsrgan4x(params.inputBuffer, esrganBin);
+      engine = "realesrgan";
+    } catch {
+      // Fallback cleanly to sharp if local binary is unavailable
+      workingBuffer = params.inputBuffer;
+      engine = "sharp";
+    }
+  }
+
+  let pipeline = sharp(workingBuffer);
+  if (params.autoTrim !== false) {
+    pipeline = pipeline.trim();
+  }
+
+  pipeline = pipeline.resize(targetWidth, targetHeight, {
+    fit: "contain",
+    kernel: "lanczos3",
+    background: { r: 0, g: 0, b: 0, alpha: 0 },
+  });
+
+  if (engine === "sharp") {
+    pipeline = pipeline.sharpen();
+  }
+
+  const output = await pipeline.withMetadata({ density: targetDpi }).png().toBuffer();
+
+  return {
+    buffer: output,
+    width: targetWidth,
+    height: targetHeight,
+    dpi: targetDpi,
+    engine,
+  };
+}
