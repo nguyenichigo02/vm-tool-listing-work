@@ -11,6 +11,7 @@ import {
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
 } from "@/lib/auto-queue/service";
+import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
 
 const patchItemSchema = z.object({
@@ -18,6 +19,10 @@ const patchItemSchema = z.object({
     .enum(["update", "fix_trademark", "fix_light_colors", "recheck", "reject", "restore"])
     .default("update"),
   title: z.string().min(1).max(255).optional(),
+  descriptionHtml: z.string().max(12000).optional(),
+  tags: z.array(z.string().min(1).max(60)).max(25).optional(),
+  collections: z.array(z.string().min(1).max(100)).max(15).optional(),
+  altText: z.string().max(512).optional(),
   retailPriceUsd: z.number().positive().max(1000).optional(),
   selectedColors: z.array(z.string().min(1)).min(1).max(24).optional(),
 });
@@ -52,7 +57,16 @@ export async function PATCH(
     return NextResponse.json({ error: "Item already approved" }, { status: 409 });
   }
 
-  const { action, title, retailPriceUsd, selectedColors } = parsed.data;
+  const {
+    action,
+    title,
+    descriptionHtml,
+    tags,
+    collections,
+    altText,
+    retailPriceUsd,
+    selectedColors,
+  } = parsed.data;
 
   if (action === "reject") {
     const updated = await prisma.autoQueueItem.update({
@@ -107,6 +121,11 @@ export async function PATCH(
     where: { id: item.id },
     data: {
       title: nextTitle,
+      descriptionHtml:
+        descriptionHtml !== undefined ? formatDescriptionHtml(descriptionHtml) : item.descriptionHtml,
+      tags: tags ?? item.tags,
+      collections: collections ?? item.collections,
+      altText: altText !== undefined ? altText.trim() : item.altText,
       retailPriceUsd: nextPrice,
       selectedColors: nextColors,
       status: preflight.status,

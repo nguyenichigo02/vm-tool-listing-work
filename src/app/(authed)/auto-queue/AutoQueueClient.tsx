@@ -13,6 +13,7 @@ import {
   Rocket,
   Search,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
   Wand2,
   X,
@@ -72,6 +73,11 @@ interface QueueItemDto {
   sheetRowKey: string;
   status: "READY_DRAFT" | "FLAGGED" | "BLOCKED" | "APPROVED" | "REJECTED";
   title: string;
+  descriptionHtml: string;
+  tags: string[];
+  collections: string[];
+  altText: string;
+  aiGenerated: boolean;
   selectedColors: string[];
   retailPriceUsd: number;
   costPriceUsd: number;
@@ -139,6 +145,12 @@ export default function AutoQueueClient() {
   // Modals
   const [editingItem, setEditingItem] = useState<QueueItemDto | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const [editDescHtml, setEditDescHtml] = useState("");
+  const [editTags, setEditTags] = useState<string[]>([]);
+  const [editTagInput, setEditTagInput] = useState("");
+  const [editCollections, setEditCollections] = useState<string[]>([]);
+  const [editColInput, setEditColInput] = useState("");
+  const [editAltText, setEditAltText] = useState("");
   const [editPrice, setEditPrice] = useState("32.99");
   const [editColors, setEditColors] = useState<string[]>([]);
   const [toneFilter, setToneFilter] = useState<"all" | "light" | "dark">("all");
@@ -397,9 +409,38 @@ export default function AutoQueueClient() {
     }
   }
 
+  async function handleGenerateAiSeo(ids: string[]) {
+    if (!storeId || ids.length === 0) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue/generate-content", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, itemIds: ids }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Không tạo được AI SEO Content");
+      toast.success(
+        `Đã sync AI SEO cho ${json.generatedCount} mẫu (${json.provider}/${json.model}${json.cacheHits ? ` · ${json.cacheHits} cache` : ""})`,
+      );
+      setEditingItem(null);
+      await fetchQueue(storeId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi chạy AI SEO");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function openEditModal(item: QueueItemDto) {
     setEditingItem(item);
     setEditTitle(item.title);
+    setEditDescHtml(item.descriptionHtml || "");
+    setEditTags([...(item.tags || [])]);
+    setEditTagInput("");
+    setEditCollections([...(item.collections || [])]);
+    setEditColInput("");
+    setEditAltText(item.altText || "");
     setEditPrice(item.retailPriceUsd.toFixed(2));
     setEditColors([...item.selectedColors]);
     setToneFilter("all");
@@ -675,6 +716,14 @@ export default function AutoQueueClient() {
                 <>
                   <button
                     type="button"
+                    disabled={busy}
+                    onClick={() => void handleGenerateAiSeo([...selectedIds])}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-700 disabled:opacity-50"
+                  >
+                    <Sparkles size={14} /> Sync AI SEO ({selectedIds.size})
+                  </button>
+                  <button
+                    type="button"
                     onClick={openBatchColors}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-semibold"
                   >
@@ -846,6 +895,30 @@ export default function AutoQueueClient() {
                           {item.scaleMetadata?.summary || ""}
                         </div>
                       )}
+
+                      {/* Compact SEO Content Preview */}
+                      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] p-2 text-[11px]">
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <span className="font-bold">
+                            {item.aiGenerated ? "✓ AI SEO Content" : "SEO Content (mẫu)"} ·{" "}
+                            {(item.tags || []).length} tags · {(item.collections || []).length} col
+                          </span>
+                          {isEditable && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleGenerateAiSeo([item.id])}
+                              className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:underline disabled:opacity-50"
+                            >
+                              <Sparkles size={11} /> Sync AI SEO
+                            </button>
+                          )}
+                        </div>
+                        <div className="line-clamp-2 text-[var(--text-secondary)]">
+                          {(item.descriptionHtml || "").replace(/<[^>]+>/g, " ").trim() ||
+                            "Chưa có SEO Description — bấm Sync AI SEO hoặc Sửa mẫu."}
+                        </div>
+                      </div>
 
                       {/* Pre-flight Gate Chips */}
                       <div className="flex flex-wrap gap-1">
@@ -1084,24 +1157,38 @@ export default function AutoQueueClient() {
       {editingItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="card max-h-[90vh] w-full max-w-3xl overflow-y-auto p-5">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold">
-                Sửa mẫu &amp; Tùy chỉnh bộ màu — {editingItem.sheetRowKey}
+                Sửa SEO Content &amp; Bộ màu — {editingItem.sheetRowKey}
               </h2>
-              <button
-                type="button"
-                onClick={() => setEditingItem(null)}
-                className="rounded-lg p-1 hover:bg-[var(--bg-tertiary)]"
-              >
-                <X size={18} />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleGenerateAiSeo([editingItem.id])}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-bold text-indigo-700 disabled:opacity-50"
+                >
+                  <Sparkles size={14} /> Tạo SEO bằng AI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingItem(null)}
+                  className="rounded-lg p-1 hover:bg-[var(--bg-tertiary)]"
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
 
-            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-semibold">Tiêu đề sản phẩm (SEO)</label>
+                <label className="mb-1 flex justify-between text-xs font-semibold">
+                  <span>Tiêu đề sản phẩm (SEO)</span>
+                  <span className="text-[var(--text-secondary)]">{editTitle.length}/255</span>
+                </label>
                 <input
                   type="text"
+                  maxLength={255}
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
                   className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
@@ -1117,6 +1204,147 @@ export default function AutoQueueClient() {
                   className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
                 />
               </div>
+            </div>
+
+            {/* SEO Description HTML */}
+            <div className="mb-3">
+              <label className="mb-1 block text-xs font-semibold">Mô tả SEO (HTML)</label>
+              <textarea
+                rows={4}
+                value={editDescHtml}
+                onChange={(e) => setEditDescHtml(e.target.value)}
+                placeholder="<p>Mô tả chuẩn SEO cho sản phẩm...</p>"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs"
+              />
+            </div>
+
+            {/* Tags & Collections */}
+            <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Tags ({editTags.length}/15)</label>
+                <div className="mb-1.5 flex flex-wrap gap-1">
+                  {editTags.map((tag, idx) => (
+                    <span
+                      key={`${tag}-${idx}`}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-tertiary)] px-2 py-0.5 text-[11px] font-medium"
+                    >
+                      {tag}
+                      <button
+                        type="button"
+                        onClick={() => setEditTags((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-[var(--text-secondary)] hover:text-red-600"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={editTagInput}
+                    onChange={(e) => setEditTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const val = editTagInput.trim();
+                        if (val && !editTags.includes(val) && editTags.length < 15) {
+                          setEditTags((prev) => [...prev, val]);
+                          setEditTagInput("");
+                        }
+                      }
+                    }}
+                    placeholder="Thêm tag..."
+                    className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = editTagInput.trim();
+                      if (val && !editTags.includes(val) && editTags.length < 15) {
+                        setEditTags((prev) => [...prev, val]);
+                        setEditTagInput("");
+                      }
+                    }}
+                    className="rounded-lg border border-[var(--border)] px-2.5 py-1 text-xs font-semibold"
+                  >
+                    + Thêm
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  Collections ({editCollections.length}/10)
+                </label>
+                <div className="mb-1.5 flex flex-wrap gap-1">
+                  {editCollections.map((col, idx) => (
+                    <span
+                      key={`${col}-${idx}`}
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700"
+                    >
+                      {col}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditCollections((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-emerald-700 hover:text-red-600"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={editColInput}
+                    onChange={(e) => setEditColInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const val = editColInput.trim();
+                        if (val && !editCollections.includes(val) && editCollections.length < 10) {
+                          setEditCollections((prev) => [...prev, val]);
+                          setEditColInput("");
+                        }
+                      }
+                    }}
+                    placeholder="Thêm collection..."
+                    className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = editColInput.trim();
+                      if (val && !editCollections.includes(val) && editCollections.length < 10) {
+                        setEditCollections((prev) => [...prev, val]);
+                        setEditColInput("");
+                      }
+                    }}
+                    className="rounded-lg border border-[var(--border)] px-2.5 py-1 text-xs font-semibold"
+                  >
+                    + Thêm
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Alt Text */}
+            <div className="mb-4">
+              <label className="mb-1 flex justify-between text-xs font-semibold">
+                <span>Alt Text (SEO)</span>
+                <span className="text-[var(--text-secondary)]">{editAltText.length}/512</span>
+              </label>
+              <input
+                type="text"
+                maxLength={512}
+                value={editAltText}
+                onChange={(e) => setEditAltText(e.target.value)}
+                placeholder="Mô tả ảnh chuẩn SEO..."
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs"
+              />
             </div>
 
             {/* Color Picker Section */}
@@ -1258,10 +1486,14 @@ export default function AutoQueueClient() {
                     {
                       action: "update",
                       title: editTitle.trim(),
+                      descriptionHtml: editDescHtml,
+                      tags: editTags,
+                      collections: editCollections,
+                      altText: editAltText.trim(),
                       retailPriceUsd: Number.parseFloat(editPrice) || 32.99,
                       selectedColors: editColors,
                     },
-                    `Đã lưu (${editColors.length} màu)!`,
+                    `Đã lưu SEO Content & ${editColors.length} màu!`,
                   )
                 }
                 className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
