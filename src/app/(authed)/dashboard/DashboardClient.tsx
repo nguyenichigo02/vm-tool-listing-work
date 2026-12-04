@@ -1,55 +1,104 @@
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Palette, Store, Wand2 } from "lucide-react";
 import Link from "next/link";
 
 import TripleWhaleDashboard from "./TripleWhaleDashboard";
 
+const QUICK_STEPS = [
+  {
+    step: "Bước 1",
+    title: "Kết nối Cửa hàng",
+    desc: "Liên kết Shopify & Printify và đặt giá bán mặc định",
+    href: "/stores",
+    icon: Store,
+  },
+  {
+    step: "Bước 2",
+    title: "Tải lên Thiết kế",
+    desc: "Upload file PNG/JPG vào thư viện Design theo store",
+    href: "/designs",
+    icon: Palette,
+  },
+  {
+    step: "Bước 3",
+    title: "Tạo Listing nhanh",
+    desc: "Chọn mockup, tối ưu SEO & đẩy lên Shopify + Printify",
+    href: "/wizard",
+    icon: Wand2,
+  },
+];
+
 export default function DashboardClient({ twTimezone }: { twTimezone: string }) {
   return (
-    <div>
-      <h1
-        className="text-section-heading dashboard-heading"
-        style={{ color: "var(--text-primary)", marginBottom: 18 }}
-      >
-        Dashboard
-      </h1>
-
+    <div className="space-y-6">
       <TripleWhaleDashboard timezone={twTimezone} />
 
-      <div className="card card-lg" style={{ maxWidth: 400 }}>
-        <h2 className="text-feature-title mb-4" style={{ color: "var(--text-primary)" }}>
-          Quick start
-        </h2>
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {[
-            { title: "Connect a store", desc: "Shopify + Printify", href: "/stores" },
-            { title: "Upload a design", desc: "Add artwork to your library", href: "/designs" },
-            { title: "Create a listing", desc: "Launch the listing wizard", href: "/wizard" },
-          ].map((action) => (
-            <Link
-              className="group flex items-center gap-3 transition-all duration-150"
-              href={action.href}
-              key={action.title}
-              style={{
-                border: "1px solid var(--border-default)",
-                borderRadius: "var(--radius-sm)",
-                color: "inherit",
-                padding: "10px 12px",
-                textDecoration: "none",
-              }}
-            >
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: "0.85rem", fontWeight: 600 }}>{action.title}</div>
-                <div style={{ fontSize: "0.75rem", opacity: 0.5 }}>{action.desc}</div>
-              </div>
-              <ArrowRight
-                className="group-hover:translate-x-1 transition-transform duration-150"
-                size={14}
-                style={{ opacity: 0.3 }}
-              />
-            </Link>
-          ))}
+      <section className="card">
+        <div className="flex items-center justify-between gap-2 mb-3.5">
+          <div>
+            <h2 style={{ fontSize: "1rem", fontWeight: 700, color: "var(--text-primary)" }}>
+              Quy trình bắt đầu nhanh
+            </h2>
+            <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: 2 }}>
+              3 bước cơ bản để tạo và đăng bán sản phẩm mới
+            </p>
+          </div>
         </div>
-      </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {QUICK_STEPS.map((action) => {
+            const Icon = action.icon;
+            return (
+              <Link
+                className="group flex items-start gap-3 transition-all duration-150 hover:border-[var(--border-hover)]"
+                href={action.href}
+                key={action.href}
+                style={{
+                  border: "1px solid var(--border-default)",
+                  borderRadius: "var(--radius-md)",
+                  backgroundColor: "var(--bg-secondary)",
+                  color: "inherit",
+                  padding: "14px 16px",
+                  textDecoration: "none",
+                }}
+              >
+                <div
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+                  style={{
+                    backgroundColor: "var(--color-wise-light-mint)",
+                    color: "var(--color-wise-dark-green)",
+                  }}
+                >
+                  <Icon size={17} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div
+                    style={{
+                      fontSize: "0.6875rem",
+                      fontWeight: 600,
+                      color: "var(--text-muted)",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.04em",
+                    }}
+                  >
+                    {action.step}
+                  </div>
+                  <div style={{ fontSize: "0.9rem", fontWeight: 600, marginTop: 1 }}>
+                    {action.title}
+                  </div>
+                  <div style={{ fontSize: "0.78rem", color: "var(--text-secondary)", marginTop: 3 }}>
+                    {action.desc}
+                  </div>
+                </div>
+                <ArrowRight
+                  className="mt-1 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5"
+                  size={15}
+                  style={{ color: "var(--text-muted)" }}
+                />
+              </Link>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 }

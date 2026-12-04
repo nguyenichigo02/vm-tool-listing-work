@@ -46,24 +46,24 @@ export default function LoginPage() {
       style={{ backgroundColor: "var(--bg-secondary)" }}>
 
       {/* Login Card */}
-      <div className="card-lg w-full max-w-md">
+      <div className="card card-lg w-full max-w-md">
         {/* Logo */}
-        <div className="flex items-center justify-center gap-3 mb-8">
-          <div className="w-10 h-10 rounded-full flex items-center justify-center"
+        <div className="flex items-center justify-center gap-3 mb-3">
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center"
             style={{ backgroundColor: "var(--color-wise-green)" }}>
             <Sparkles size={20} style={{ color: "var(--color-wise-dark-green)" }} />
           </div>
-          <h1 className="text-sub-heading" style={{ color: "var(--text-primary)" }}>
+          <h1 style={{ fontSize: "1.375rem", fontWeight: 800, letterSpacing: "-0.02em", color: "var(--text-primary)" }}>
             VMG Tool Listing
           </h1>
         </div>
 
-        <p className="text-center mb-8" style={{
-          color: "var(--text-secondary)",
-          fontSize: "1rem",
+        <p className="text-center mb-7" style={{
+          color: "var(--text-muted)",
+          fontSize: "0.875rem",
           fontWeight: 400,
         }}>
-          Đăng nhập để tiếp tục
+          Đăng nhập để quản lý Design, Mockup, Shopify &amp; Printify
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-5">
