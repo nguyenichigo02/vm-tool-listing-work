@@ -73,7 +73,7 @@ export async function POST(
         fileSizeBytes: targetRow.fileSizeBytes,
         mimeType: targetRow.mimeType,
         note: `Rollback về bản v${targetVersion}`,
-        createdBy: session.userId,
+        createdBy: session.id,
       },
     });
 
@@ -123,7 +123,7 @@ export async function POST(
             designName: design.name,
             storagePath: targetRow.storagePath,
             previewPath: targetRow.previewPath,
-            createdBy: session.userId,
+            createdBy: session.id,
           },
         });
         syncedCount += 1;
@@ -135,7 +135,7 @@ export async function POST(
 
   await logAudit({
     tenantId: session.tenantId,
-    actorUserId: session.userId,
+    actorUserId: session.id,
     action: "design.rolled_back",
     resourceType: "design",
     resourceId: design.id,

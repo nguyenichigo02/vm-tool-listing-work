@@ -73,14 +73,14 @@ export async function POST(
         storagePath: targetRevision.storagePath,
         previewPath: targetRevision.previewPath,
         placementSnapshot: targetRevision.placementSnapshot ?? undefined,
-        createdBy: session.userId,
+        createdBy: session.id,
       },
     });
   });
 
   await logAudit({
     tenantId: session.tenantId,
-    actorUserId: session.userId,
+    actorUserId: session.id,
     action: "listing.rolled_back",
     resourceType: "listing",
     resourceId: listing.id,

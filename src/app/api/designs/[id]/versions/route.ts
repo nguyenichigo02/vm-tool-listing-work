@@ -197,7 +197,7 @@ export async function POST(
         fileSizeBytes: buffer.length,
         mimeType: file.type,
         note,
-        createdBy: session.userId,
+        createdBy: session.id,
       },
     });
 
@@ -250,7 +250,7 @@ export async function POST(
             designName: design.name,
             storagePath: storageKey,
             previewPath: previewKey,
-            createdBy: session.userId,
+            createdBy: session.id,
           },
         });
         syncedCount += 1;
@@ -262,7 +262,7 @@ export async function POST(
 
   await logAudit({
     tenantId: session.tenantId,
-    actorUserId: session.userId,
+    actorUserId: session.id,
     action: "design.version_uploaded",
     resourceType: "design",
     resourceId: design.id,

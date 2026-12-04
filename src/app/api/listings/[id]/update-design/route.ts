@@ -92,14 +92,14 @@ export async function POST(
           designName: design.name,
           storagePath: design.storagePath,
           previewPath: design.previewPath,
-          createdBy: session.userId,
+          createdBy: session.id,
         },
       });
     });
 
     await logAudit({
       tenantId: session.tenantId,
-      actorUserId: session.userId,
+      actorUserId: session.id,
       action: "listing.design_synced",
       resourceType: "listing",
       resourceId: listing.id,
@@ -165,14 +165,14 @@ export async function POST(
         designName: targetDesign.name,
         storagePath: targetDesign.storagePath,
         previewPath: targetDesign.previewPath,
-        createdBy: session.userId,
+        createdBy: session.id,
       },
     });
   });
 
   await logAudit({
     tenantId: session.tenantId,
-    actorUserId: session.userId,
+    actorUserId: session.id,
     action: "listing.design_swapped",
     resourceType: "listing",
     resourceId: listing.id,
