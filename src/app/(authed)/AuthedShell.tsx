@@ -24,6 +24,7 @@ import {
   Users,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -73,6 +74,13 @@ const PRODUCTION_ITEMS: NavItemConfig[] = [
     icon: <Wand2 size={17} />,
     feature: "wizard",
     hint: "Ghép design → mockup → đăng Shopify & Printify",
+  },
+  {
+    label: "Auto Queue",
+    href: "/auto-queue",
+    icon: <Zap size={17} />,
+    feature: "wizard",
+    hint: "Hàng đợi duyệt lô tự động & đồng bộ Lark/Trello",
   },
   {
     label: "Sản phẩm (Listings)",
@@ -187,6 +195,7 @@ const PAGE_META: Array<{ prefix: string; title: string; subtitle: string }> = [
   { prefix: "/designs", title: "Thiết kế (Designs)", subtitle: "Quản lý thư viện file thiết kế theo từng cửa hàng" },
   { prefix: "/mockups", title: "Thư viện Mockup", subtitle: "Quản lý phôi sản phẩm, màu sắc & vùng đặt design" },
   { prefix: "/wizard", title: "Tạo Listing (Wizard)", subtitle: "Quy trình chọn design, ghép mockup, viết SEO & đăng bán" },
+  { prefix: "/auto-queue", title: "Auto Queue", subtitle: "Hàng đợi duyệt lô tự động, preflight & đồng bộ Lark/Trello" },
   { prefix: "/listings", title: "Sản phẩm (Listings)", subtitle: "Theo dõi trạng thái đăng bán, đồng bộ design & đơn hàng" },
   { prefix: "/stores", title: "Cửa hàng (Stores)", subtitle: "Kết nối Shopify, Printify và thiết lập mặc định cho từng store" },
   { prefix: "/integrations", title: "Kết nối nền tảng", subtitle: "Quản lý tài khoản Printify, Triple Whale & InkHub" },

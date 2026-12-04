@@ -271,6 +271,8 @@ model Store {
   responseMetrics    MailboxResponseMetric[]
   responseCycles     MailboxResponseCycle[]
   salesTargets       SalesTarget[]
+  autoQueueConfigs   AutoQueueConfig[]
+  autoQueueItems     AutoQueueItem[]
 
   @@unique([tenantId, shopifyDomain])
   @@unique([tenantId, inkhubShopId])
@@ -561,6 +563,7 @@ model Design {
   dpi              Int?
   fileSizeBytes    Int          @map("file_size_bytes")
   mimeType         String       @map("mime_type")
+  currentVersion   Int          @default(1) @map("current_version")
   status           DesignStatus @default(ACTIVE)
   deletedAt        DateTime?    @map("deleted_at")
   assetRetentionState DesignAssetRetentionState @default(RETAINED) @map("asset_retention_state")
@@ -572,8 +575,10 @@ model Design {
   usages       DesignUsage[]
   wizardDrafts WizardDraft[]
   draftDesigns WizardDraftDesign[]
-  mockupJobs   MockupJob[]
-  assetPurge   DesignAssetPurge?
+  mockupJobs     MockupJob[]
+  assetPurge     DesignAssetPurge?
+  versions       DesignVersion[]
+  autoQueueItems AutoQueueItem[]
 
   @@index([tenantId, status])
   @@index([tenantId, storeId, status])
@@ -957,6 +962,8 @@ model Listing {
   tags                    String[]
   organizationCollections String[]      @default([]) @map("organization_collections")
   priceUsd                Float         @map("price_usd")
+  appliedDesignVersion    Int           @default(1) @map("applied_design_version")
+  blockPrintifyMockups    Boolean       @default(true) @map("block_printify_mockups")
   publishedAt             DateTime?     @map("published_at")
   archivedAt              DateTime?     @map("archived_at")
   createdBy               String        @map("created_by")
@@ -972,6 +979,7 @@ model Listing {
   variants              ListingVariant[]
   orderLineItems        OrderLineItem[]
   publishJobs           PublishJob[]
+  revisions             ListingRevision[]
 
   @@index([tenantId, status])
   @@index([tenantId, storeId, printifyProductId])
@@ -1683,4 +1691,137 @@ model MailboxResponseCycle {
   @@index([mailboxId, customerMessageAt])
   @@index([tenantId, state, responseStartedAt])
   @@map("mailbox_response_cycles")
+}
+
+// ============================================================
+// DESIGN VERSIONING & LISTING SYNC / ROLLBACK
+// ============================================================
+
+model DesignVersion {
+  id            String   @id @default(cuid())
+  designId      String   @map("design_id")
+  version       Int
+  storagePath   String   @map("storage_path")
+  previewPath   String?  @map("preview_path")
+  width         Int
+  height        Int
+  dpi           Int?
+  fileSizeBytes Int      @map("file_size_bytes")
+  mimeType      String   @map("mime_type")
+  note          String?
+  createdBy     String   @map("created_by")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  design Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+
+  @@unique([designId, version])
+  @@index([designId, createdAt])
+  @@map("design_versions")
+}
+
+model ListingRevision {
+  id                   String   @id @default(cuid())
+  tenantId             String   @map("tenant_id")
+  listingId            String   @map("listing_id")
+  action               String   // 'publish' | 'file_update' | 'design_swap' | 'rollback'
+  summary              String
+  note                 String?
+  blockPrintifyMockups Boolean  @default(true) @map("block_printify_mockups")
+  designId             String?  @map("design_id")
+  designVersion        Int?     @map("design_version")
+  designName           String?  @map("design_name")
+  storagePath          String?  @map("storage_path")
+  previewPath          String?  @map("preview_path")
+  placementSnapshot    Json?    @map("placement_snapshot")
+  createdBy            String   @map("created_by")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, createdAt])
+  @@index([tenantId, listingId])
+  @@map("listing_revisions")
+}
+
+// ============================================================
+// AUTO QUEUE & BATCH REVIEW
+// ============================================================
+
+enum AutoQueueStatus {
+  READY_DRAFT
+  FLAGGED
+  BLOCKED
+  APPROVED
+  REJECTED
+}
+
+model AutoQueueConfig {
+  id                   String    @id @default(cuid())
+  tenantId             String    @map("tenant_id")
+  storeId              String    @map("store_id")
+  sheetName            String    @default("Tracking Listing Mẫu SPF") @map("sheet_name")
+  sheetUrl             String?   @map("sheet_url")
+  larkWikiToken        String?   @default("Hxh1wAq8wisr75k7WuSjaRSQpwg") @map("lark_wiki_token")
+  larkTableId          String?   @map("lark_table_id")
+  publishMode          String    @default("draft_batch") @map("publish_mode") // 'draft_batch' | 'auto_active_gated'
+  defaultTemplateId    String?   @map("default_template_id")
+  blockPrintifyMockups Boolean   @default(true) @map("block_printify_mockups")
+  autoTrimWhitespace   Boolean   @default(true) @map("auto_trim_whitespace")
+  autoGenerateAiContent Boolean  @default(false) @map("auto_generate_ai_content")
+  minDpi               Int       @default(200) @map("min_dpi")
+  minMarginUsd         Decimal   @default(12.00) @map("min_margin_usd") @db.Decimal(10, 2)
+  trademarkBlacklist   String[]  @default(["disney", "nike", "marvel", "taylor swift", "nfl", "star wars", "pokemon"]) @map("trademark_blacklist")
+  lastSyncedAt         DateTime? @map("last_synced_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, storeId])
+  @@index([tenantId])
+  @@map("auto_queue_configs")
+}
+
+model AutoQueueItem {
+  id                   String          @id @default(cuid())
+  tenantId             String          @map("tenant_id")
+  storeId              String          @map("store_id")
+  designId             String          @map("design_id")
+  templateId           String?         @map("template_id")
+  wizardDraftId        String?         @map("wizard_draft_id")
+  publishedListingId   String?         @map("published_listing_id")
+  sheetRowKey          String          @map("sheet_row_key")
+  larkRecordId         String?         @map("lark_record_id")
+  trelloCardUrl        String?         @map("trello_card_url")
+  status               AutoQueueStatus @default(READY_DRAFT)
+  title                String
+  descriptionHtml      String          @default("") @map("description_html")
+  tags                 String[]        @default([])
+  collections          String[]        @default([])
+  altText              String          @default("") @map("alt_text")
+  aiGenerated          Boolean         @default(false) @map("ai_generated")
+  selectedColors       String[]        @default([]) @map("selected_colors")
+  retailPriceUsd       Float           @default(32.99) @map("retail_price_usd")
+  costPriceUsd         Float           @default(9.04) @map("cost_price_usd")
+  autoTrimmed          Boolean         @default(true) @map("auto_trimmed")
+  blockPrintifyMockups Boolean         @default(true) @map("block_printify_mockups")
+  flowType             String          @default("STANDARD") @map("flow_type") // 'STANDARD' | 'AI_UPSCALE'
+  sheetNote            String?         @map("sheet_note")
+  scaleMetadata        Json?           @map("scale_metadata")
+  gates                Json
+  issueType            String?         @map("issue_type")
+  flaggedKeyword       String?         @map("flagged_keyword")
+  issueMessage         String?         @map("issue_message")
+  createdBy            String          @map("created_by")
+  approvedAt           DateTime?       @map("approved_at")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+
+  store  Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  design Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, storeId, sheetRowKey])
+  @@index([tenantId, storeId, status])
+  @@index([designId])
+  @@map("auto_queue_items")
 }

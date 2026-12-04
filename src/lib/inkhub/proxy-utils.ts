@@ -69,9 +69,20 @@ export function rewriteAbsolutePaths(html: string, proxyBase: string): string {
     .replace(/(src|href)='\/(?!\/)/g, `$1='${proxyBase}/`);
 }
 
+function escapeJsSingleQuoted(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/<\//g, "<\\/");
+}
+
 export function injectTokenScript(html: string, token: string, orgId: string): string {
   if (!html.includes("</head>")) return html;
-  const script = `<script>localStorage.setItem('token','${token}');localStorage.setItem('organizationId','${orgId}');history.replaceState({},'','/');</script>`;
+  const safeToken = escapeJsSingleQuoted(token);
+  const safeOrgId = escapeJsSingleQuoted(orgId);
+  const script = `<script>localStorage.setItem('token','${safeToken}');localStorage.setItem('organizationId','${safeOrgId}');history.replaceState({},'','/');</script>`;
   return html.replace("</head>", `${script}</head>`);
 }
 

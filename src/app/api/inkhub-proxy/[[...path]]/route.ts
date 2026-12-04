@@ -1,6 +1,6 @@
 import { getToken } from "@/lib/inkhub/token";
 import { getPublicOrigin, injectTokenScript, isTextContent, rewriteAbsolutePaths, rewriteApiUrls, rewriteRootAssets } from "@/lib/inkhub/proxy-utils";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import type { NextRequest } from "next/server";
 
 const UPSTREAM_UI = "https://inkhub.grabink.co";
@@ -9,10 +9,8 @@ async function handler(
   request: NextRequest,
   { params }: { params: Promise<{ path?: string[] }> },
 ) {
-  const session = await validateSession();
-  if (!session) {
-    return new Response("Unauthorized", { status: 401 });
-  }
+  const { session, response } = await requireFeature("auto_fulfill");
+  if (response) return response;
 
   const { path } = await params;
   const upstreamPath = path?.length ? `/${path.join("/")}` : "/";
@@ -46,14 +44,16 @@ async function handler(
   }
 
   const host = getPublicOrigin(request.nextUrl.origin, request.headers);
-  const { token, orgId } = await getToken(session.tenantId);
+  const { orgId } = await getToken(session.tenantId);
   let body = await upstream.text();
 
   body = rewriteApiUrls(body, host);
 
   if (contentType.includes("text/html")) {
     body = rewriteAbsolutePaths(body, "/api/inkhub-proxy");
-    body = injectTokenScript(body, token, orgId);
+    // Never expose the tenant's real InkHub Bearer token to browser JS;
+    // /api/inkhub-api attaches the real Authorization header server-side.
+    body = injectTokenScript(body, "proxy-managed", orgId);
   }
 
   body = rewriteRootAssets(body, "/api/inkhub-proxy");
