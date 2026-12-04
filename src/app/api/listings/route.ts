@@ -5,6 +5,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
+import { resolveMaxLinkedDesignVersion } from "@/lib/listings/design-sync";
 
 export async function GET(request: NextRequest) {
   const session = await validateSession();
@@ -41,6 +42,20 @@ export async function GET(request: NextRequest) {
       include: {
         variants: { select: { id: true, colorName: true, colorHex: true } },
         publishJobs: { select: { id: true, stage: true, status: true } },
+        wizardDraftDesign: {
+          select: { design: { select: { id: true, name: true, currentVersion: true } } },
+        },
+        wizardDraftDesignPair: {
+          select: {
+            baseName: true,
+            lightDesign: {
+              select: { design: { select: { id: true, name: true, currentVersion: true } } },
+            },
+            darkDesign: {
+              select: { design: { select: { id: true, name: true, currentVersion: true } } },
+            },
+          },
+        },
         _count: { select: { revisions: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -64,10 +79,20 @@ export async function GET(request: NextRequest) {
 
   const enriched = listings.map((l) => {
     const linked = l.designId ? designMap.get(l.designId) : undefined;
+    const currentDesignVersion = resolveMaxLinkedDesignVersion({
+      design: linked,
+      wizardDraftDesign: l.wizardDraftDesign,
+      wizardDraftDesignPair: l.wizardDraftDesignPair,
+    });
+    const designName =
+      linked?.name ??
+      l.wizardDraftDesign?.design?.name ??
+      l.wizardDraftDesignPair?.baseName ??
+      null;
     return {
       ...l,
-      currentDesignVersion: linked?.currentVersion ?? null,
-      designName: linked?.name ?? null,
+      currentDesignVersion,
+      designName,
       revisionCount: l._count.revisions,
     };
   });

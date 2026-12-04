@@ -11,7 +11,11 @@ import { z } from "zod";
 import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
-import { buildPrintifySafePublishFlags } from "@/lib/listings/design-sync";
+import {
+  buildPrintifySafePublishFlags,
+  resolveMaxLinkedDesignVersion,
+} from "@/lib/listings/design-sync";
+import { executeListingDesignSync } from "@/lib/listings/sync-executor";
 
 const UpdateListingDesignSchema = z.discriminatedUnion("mode", [
   z.object({
@@ -46,6 +50,19 @@ export async function POST(
 
   const listing = await prisma.listing.findFirst({
     where: { id, tenantId: session.tenantId, archivedAt: null },
+    include: {
+      wizardDraftDesign: {
+        include: {
+          design: true,
+        },
+      },
+      wizardDraftDesignPair: {
+        include: {
+          lightDesign: { include: { design: true } },
+          darkDesign: { include: { design: true } },
+        },
+      },
+    },
   });
   if (!listing) {
     return NextResponse.json({ error: "Không tìm thấy listing" }, { status: 404 });
@@ -56,25 +73,38 @@ export async function POST(
   const printifyPublishFlags = buildPrintifySafePublishFlags(blockPrintifyMockups);
 
   if (data.mode === "sync_latest") {
-    if (!listing.designId) {
+    const directDesign = listing.designId
+      ? await prisma.design.findFirst({
+          where: { id: listing.designId, tenantId: session.tenantId, status: "ACTIVE" },
+        })
+      : null;
+
+    const primaryDesign =
+      directDesign ??
+      listing.wizardDraftDesign?.design ??
+      listing.wizardDraftDesignPair?.lightDesign.design ??
+      listing.wizardDraftDesignPair?.darkDesign.design ??
+      null;
+
+    if (!primaryDesign) {
       return NextResponse.json(
         { error: "Listing chưa gắn với design nào để đồng bộ" },
         { status: 400 },
       );
     }
 
-    const design = await prisma.design.findFirst({
-      where: { id: listing.designId, tenantId: session.tenantId, status: "ACTIVE" },
-    });
-    if (!design) {
-      return NextResponse.json({ error: "Không tìm thấy design gốc" }, { status: 404 });
-    }
+    const targetVersion =
+      resolveMaxLinkedDesignVersion({
+        design: directDesign,
+        wizardDraftDesign: listing.wizardDraftDesign,
+        wizardDraftDesignPair: listing.wizardDraftDesignPair,
+      }) ?? primaryDesign.currentVersion;
 
     const revision = await prisma.$transaction(async (tx) => {
       await tx.listing.update({
         where: { id: listing.id },
         data: {
-          appliedDesignVersion: design.currentVersion,
+          appliedDesignVersion: targetVersion,
           blockPrintifyMockups,
         },
       });
@@ -84,17 +114,23 @@ export async function POST(
           tenantId: session.tenantId,
           listingId: listing.id,
           action: "file_update",
-          summary: `Đồng bộ design "${design.name}" từ v${listing.appliedDesignVersion} → v${design.currentVersion}`,
+          summary: `Đồng bộ design "${primaryDesign.name}" từ v${listing.appliedDesignVersion} → v${targetVersion}`,
           note: data.note?.trim() || null,
           blockPrintifyMockups,
-          designId: design.id,
-          designVersion: design.currentVersion,
-          designName: design.name,
-          storagePath: design.storagePath,
-          previewPath: design.previewPath,
+          designId: primaryDesign.id,
+          designVersion: targetVersion,
+          designName: primaryDesign.name,
+          storagePath: primaryDesign.storagePath,
+          previewPath: primaryDesign.previewPath,
           createdBy: session.id,
         },
       });
+    });
+
+    const syncResult = await executeListingDesignSync({
+      tenantId: session.tenantId,
+      listingId: listing.id,
+      blockPrintifyMockups,
     });
 
     await logAudit({
@@ -104,21 +140,26 @@ export async function POST(
       resourceType: "listing",
       resourceId: listing.id,
       metadata: {
-        designId: design.id,
+        designId: primaryDesign.id,
         fromVersion: listing.appliedDesignVersion,
-        toVersion: design.currentVersion,
+        toVersion: targetVersion,
         blockPrintifyMockups,
         printifyPublishFlags: { ...printifyPublishFlags },
+        shopifySynced: syncResult.shopify.synced,
+        shopifyError: syncResult.shopify.error ?? null,
+        printifySynced: syncResult.printify.synced,
+        printifyError: syncResult.printify.error ?? null,
       },
       ...getRequestInfo(request),
     });
 
     return NextResponse.json({
       listingId: listing.id,
-      designId: design.id,
-      appliedDesignVersion: design.currentVersion,
+      designId: primaryDesign.id,
+      appliedDesignVersion: targetVersion,
       blockPrintifyMockups,
       printifyPublishFlags,
+      syncResult,
       revision: { ...revision, createdAt: revision.createdAt.toISOString() },
     });
   }
@@ -170,6 +211,17 @@ export async function POST(
     });
   });
 
+  const syncResult = await executeListingDesignSync({
+    tenantId: session.tenantId,
+    listingId: listing.id,
+    blockPrintifyMockups,
+    overrideDesign: {
+      id: targetDesign.id,
+      storagePath: targetDesign.storagePath,
+      originalFilename: targetDesign.originalFilename,
+    },
+  });
+
   await logAudit({
     tenantId: session.tenantId,
     actorUserId: session.id,
@@ -183,6 +235,8 @@ export async function POST(
       titleChanged: nextTitle !== listing.title,
       blockPrintifyMockups,
       printifyPublishFlags: { ...printifyPublishFlags },
+      shopifySynced: syncResult.shopify.synced,
+      printifySynced: syncResult.printify.synced,
     },
     ...getRequestInfo(request),
   });
@@ -194,6 +248,7 @@ export async function POST(
     title: nextTitle,
     blockPrintifyMockups,
     printifyPublishFlags,
+    syncResult,
     revision: { ...revision, createdAt: revision.createdAt.toISOString() },
   });
 }

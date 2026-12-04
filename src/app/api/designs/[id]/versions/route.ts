@@ -10,9 +10,14 @@ import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import {
+  buildListingsForDesignWhere,
   buildPrintifySafePublishFlags,
   ensureInitialDesignVersion,
 } from "@/lib/listings/design-sync";
+import {
+  executeListingDesignSync,
+  type ListingSyncExecutionResult,
+} from "@/lib/listings/sync-executor";
 import { getStorage } from "@/lib/storage/local-disk";
 
 const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -57,11 +62,7 @@ export async function GET(
       orderBy: { version: "desc" },
     }),
     prisma.listing.findMany({
-      where: {
-        tenantId: session.tenantId,
-        designId: design.id,
-        archivedAt: null,
-      },
+      where: buildListingsForDesignWhere(session.tenantId, design.id),
       select: {
         id: true,
         title: true,
@@ -216,14 +217,14 @@ export async function POST(
       },
     });
 
-    let syncedCount = 0;
+    let syncedListingIdsResolved: string[] = [];
     if (syncListingIds.length > 0) {
       const targetListings = await tx.listing.findMany({
         where: {
-          id: { in: syncListingIds },
-          tenantId: session.tenantId,
-          designId: design.id,
-          archivedAt: null,
+          AND: [
+            { id: { in: syncListingIds } },
+            buildListingsForDesignWhere(session.tenantId, design.id),
+          ],
         },
         select: { id: true, appliedDesignVersion: true },
       });
@@ -253,12 +254,22 @@ export async function POST(
             createdBy: session.id,
           },
         });
-        syncedCount += 1;
+        syncedListingIdsResolved.push(listing.id);
       }
     }
 
-    return { versionRecord, updatedDesign, syncedCount };
+    return { versionRecord, updatedDesign, syncedListingIds: syncedListingIdsResolved };
   });
+
+  const syncResults: Array<{ listingId: string; result: ListingSyncExecutionResult }> = [];
+  for (const listingId of result.syncedListingIds) {
+    const syncResult = await executeListingDesignSync({
+      tenantId: session.tenantId,
+      listingId,
+      blockPrintifyMockups,
+    });
+    syncResults.push({ listingId, result: syncResult });
+  }
 
   await logAudit({
     tenantId: session.tenantId,
@@ -270,7 +281,7 @@ export async function POST(
       version: nextVersion,
       width,
       height,
-      syncedCount: result.syncedCount,
+      syncedCount: result.syncedListingIds.length,
       blockPrintifyMockups,
       printifyPublishFlags: { ...printifyPublishFlags },
     },
@@ -284,7 +295,8 @@ export async function POST(
       createdAt: result.versionRecord.createdAt.toISOString(),
     },
     currentVersion: nextVersion,
-    syncedListingsCount: result.syncedCount,
+    syncedListingsCount: result.syncedListingIds.length,
+    syncResults,
     printifyPublishFlags,
   });
 }

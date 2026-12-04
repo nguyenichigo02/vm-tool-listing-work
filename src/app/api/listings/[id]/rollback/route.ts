@@ -9,6 +9,7 @@ import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { buildPrintifySafePublishFlags } from "@/lib/listings/design-sync";
+import { executeListingDesignSync } from "@/lib/listings/sync-executor";
 
 const ListingRollbackSchema = z.object({
   revisionId: z.string().min(1),
@@ -78,6 +79,21 @@ export async function POST(
     });
   });
 
+  const syncResult = await executeListingDesignSync({
+    tenantId: session.tenantId,
+    listingId: listing.id,
+    blockPrintifyMockups,
+    overrideDesign: targetRevision.storagePath
+      ? {
+          id: targetRevision.designId,
+          storagePath: targetRevision.storagePath,
+          originalFilename: targetRevision.designName
+            ? `${targetRevision.designName}.png`
+            : undefined,
+        }
+      : undefined,
+  });
+
   await logAudit({
     tenantId: session.tenantId,
     actorUserId: session.id,
@@ -90,6 +106,8 @@ export async function POST(
       designVersion: targetRevision.designVersion,
       blockPrintifyMockups,
       printifyPublishFlags: { ...printifyPublishFlags },
+      shopifySynced: syncResult.shopify.synced,
+      printifySynced: syncResult.printify.synced,
     },
     ...getRequestInfo(request),
   });
@@ -100,6 +118,7 @@ export async function POST(
     appliedDesignVersion: targetRevision.designVersion ?? listing.appliedDesignVersion,
     blockPrintifyMockups,
     printifyPublishFlags,
+    syncResult,
     revision: { ...newRevision, createdAt: newRevision.createdAt.toISOString() },
   });
 }
