@@ -115,6 +115,13 @@ test("injectTokenScript: no-op when </head> absent", () => {
   assert.equal(result, html);
 });
 
+test("injectTokenScript: escapes single quotes and closing script tags", () => {
+  const html = "<html><head></head><body></body></html>";
+  const result = injectTokenScript(html, "tok'1</script>", "org'2");
+  assert.ok(result.includes("localStorage.setItem('token','tok\\'1<\\/script>')"));
+  assert.ok(result.includes("localStorage.setItem('organizationId','org\\'2')"));
+});
+
 test("rewriteAbsolutePaths: rewrites src and href with double-quote", () => {
   const html = '<script src="/assets/app.js"></script><link href="/assets/app.css">';
   const result = rewriteAbsolutePaths(html, "/api/inkhub-proxy");

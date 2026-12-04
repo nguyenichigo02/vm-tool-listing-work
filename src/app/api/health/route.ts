@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { getGmailLabelOperationsQueue, getMailboxSyncQueue } from "@/lib/queue/queue";
 import { rtRequest } from "@/lib/rt/client";
@@ -7,6 +8,13 @@ export async function GET() {
   try {
     // Check DB connection
     await prisma.$queryRaw`SELECT 1`;
+    const session = await validateSession().catch(() => null);
+    if (!session) {
+      return NextResponse.json({
+        status: "ok",
+        timestamp: new Date().toISOString(),
+      });
+    }
     const [mailboxAggregate, oldestSync, queueHealth, rtHealth] = await Promise.all([
       prisma.mailbox.groupBy({
         by: ["syncStatus"],
