@@ -26,3 +26,16 @@ test("LocalDiskStorage getBuffer throws for missing files", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("LocalDiskStorage resolvePath blocks path traversal and null bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "local-disk-storage-"));
+  try {
+    const storage = new LocalDiskStorage(dir);
+    assert.throws(() => storage.resolvePath("../.env"), /path traversal blocked/i);
+    assert.throws(() => storage.resolvePath("designs/../../etc/passwd"), /path traversal blocked/i);
+    assert.throws(() => storage.resolvePath("designs\\..\\secret"), /invalid storage key/i);
+    assert.throws(() => storage.resolvePath("designs/a\0b.png"), /invalid storage key/i);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

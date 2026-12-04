@@ -82,15 +82,15 @@ export async function POST(request: Request) {
   const defaultTemplate = config.defaultTemplateId
     ? await prisma.storeMockupTemplate.findFirst({
         where: { id: config.defaultTemplateId, storeId },
-        select: { id: true, selectedSizes: true },
+        select: { id: true, enabledSizes: true },
       })
     : await prisma.storeMockupTemplate.findFirst({
         where: { storeId },
-        orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
-        select: { id: true, selectedSizes: true },
+        orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
+        select: { id: true, enabledSizes: true },
       });
 
-  const maxColors = computeMaxColorsForSizes(defaultTemplate?.selectedSizes.length || 8);
+  const maxColors = computeMaxColorsForSizes(defaultTemplate?.enabledSizes.length || 8);
   const defaultColorNames = storeColors.slice(0, Math.min(8, maxColors)).map((c) => c.name);
   const defaultPrice = Math.max(24.99, Number(store.defaultPriceUsd) || 32.99);
 

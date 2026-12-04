@@ -159,7 +159,7 @@ export async function POST(request: Request) {
       generatedCount++;
     } catch (err) {
       const parsedErr = parseAIError(err);
-      errors.push(`${item.sheetRowKey}: ${parsedErr.message}`);
+      errors.push(`${item.sheetRowKey}: ${parsedErr.userMessage}`);
     }
   }
 

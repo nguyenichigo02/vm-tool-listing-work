@@ -61,7 +61,7 @@ export async function POST(request: Request) {
     getStoreColorToneMap(source.storeId),
     prisma.storeMockupTemplate.findMany({
       where: { id: { in: targetTemplateIds }, storeId: source.storeId },
-      select: { id: true, name: true, selectedSizes: true },
+      select: { id: true, name: true, enabledSizes: true },
     }),
   ]);
 
@@ -83,7 +83,7 @@ export async function POST(request: Request) {
     });
     if (exists) continue;
 
-    const maxColors = computeMaxColorsForSizes(tpl.selectedSizes.length || 8);
+    const maxColors = computeMaxColorsForSizes(tpl.enabledSizes.length || 8);
     const colors = (sourceColorNames.length > 0 ? sourceColorNames : fallbackColorNames).slice(
       0,
       maxColors,

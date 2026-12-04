@@ -43,7 +43,7 @@ interface TemplateSummary {
   id: string;
   name: string;
   isDefault: boolean;
-  selectedSizes: string[];
+  enabledSizes: string[];
 }
 
 interface AutoQueueConfigDto {
@@ -455,7 +455,7 @@ export default function AutoQueueClient() {
 
   const maxColorsForEdit = editingItem
     ? computeMaxColorsForSizes(
-        (editingItem.templateId ? templateById.get(editingItem.templateId)?.selectedSizes.length : 8) || 8,
+        (editingItem.templateId ? templateById.get(editingItem.templateId)?.enabledSizes.length : 8) || 8,
       )
     : 12;
 
@@ -761,7 +761,7 @@ export default function AutoQueueClient() {
                 const isSelected = selectedIds.has(item.id);
                 const isEditable = item.status !== "APPROVED" && item.status !== "REJECTED";
                 const tpl = item.templateId ? templateById.get(item.templateId) : null;
-                const sizeCount = tpl?.selectedSizes.length || 8;
+                const sizeCount = tpl?.enabledSizes.length || 8;
                 const margin = (item.retailPriceUsd - item.costPriceUsd).toFixed(2);
                 const thumbKey = item.design.previewPath || item.design.storagePath;
                 const gates = item.gates || {

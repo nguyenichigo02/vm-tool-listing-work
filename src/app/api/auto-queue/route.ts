@@ -68,8 +68,8 @@ export async function GET(request: Request) {
     getStoreColorToneMap(activeStore.id),
     prisma.storeMockupTemplate.findMany({
       where: { storeId: activeStore.id },
-      select: { id: true, name: true, isDefault: true, selectedSizes: true },
-      orderBy: [{ isDefault: "desc" }, { name: "asc" }],
+      select: { id: true, name: true, isDefault: true, enabledSizes: true },
+      orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
     }),
     prisma.listing.findMany({
       where: {

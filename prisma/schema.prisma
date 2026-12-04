@@ -563,6 +563,7 @@ model Design {
   dpi              Int?
   fileSizeBytes    Int          @map("file_size_bytes")
   mimeType         String       @map("mime_type")
+  currentVersion   Int          @default(1) @map("current_version")
   status           DesignStatus @default(ACTIVE)
   deletedAt        DateTime?    @map("deleted_at")
   assetRetentionState DesignAssetRetentionState @default(RETAINED) @map("asset_retention_state")
@@ -576,6 +577,7 @@ model Design {
   draftDesigns WizardDraftDesign[]
   mockupJobs     MockupJob[]
   assetPurge     DesignAssetPurge?
+  versions       DesignVersion[]
   autoQueueItems AutoQueueItem[]
 
   @@index([tenantId, status])
@@ -960,6 +962,8 @@ model Listing {
   tags                    String[]
   organizationCollections String[]      @default([]) @map("organization_collections")
   priceUsd                Float         @map("price_usd")
+  appliedDesignVersion    Int           @default(1) @map("applied_design_version")
+  blockPrintifyMockups    Boolean       @default(true) @map("block_printify_mockups")
   publishedAt             DateTime?     @map("published_at")
   archivedAt              DateTime?     @map("archived_at")
   createdBy               String        @map("created_by")
@@ -975,6 +979,7 @@ model Listing {
   variants              ListingVariant[]
   orderLineItems        OrderLineItem[]
   publishJobs           PublishJob[]
+  revisions             ListingRevision[]
 
   @@index([tenantId, status])
   @@index([tenantId, storeId, printifyProductId])
@@ -1686,6 +1691,56 @@ model MailboxResponseCycle {
   @@index([mailboxId, customerMessageAt])
   @@index([tenantId, state, responseStartedAt])
   @@map("mailbox_response_cycles")
+}
+
+// ============================================================
+// DESIGN VERSIONING & LISTING SYNC / ROLLBACK
+// ============================================================
+
+model DesignVersion {
+  id            String   @id @default(cuid())
+  designId      String   @map("design_id")
+  version       Int
+  storagePath   String   @map("storage_path")
+  previewPath   String?  @map("preview_path")
+  width         Int
+  height        Int
+  dpi           Int?
+  fileSizeBytes Int      @map("file_size_bytes")
+  mimeType      String   @map("mime_type")
+  note          String?
+  createdBy     String   @map("created_by")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  design Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+
+  @@unique([designId, version])
+  @@index([designId, createdAt])
+  @@map("design_versions")
+}
+
+model ListingRevision {
+  id                   String   @id @default(cuid())
+  tenantId             String   @map("tenant_id")
+  listingId            String   @map("listing_id")
+  action               String   // 'publish' | 'file_update' | 'design_swap' | 'rollback'
+  summary              String
+  note                 String?
+  blockPrintifyMockups Boolean  @default(true) @map("block_printify_mockups")
+  designId             String?  @map("design_id")
+  designVersion        Int?     @map("design_version")
+  designName           String?  @map("design_name")
+  storagePath          String?  @map("storage_path")
+  previewPath          String?  @map("preview_path")
+  placementSnapshot    Json?    @map("placement_snapshot")
+  createdBy            String   @map("created_by")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, createdAt])
+  @@index([tenantId, listingId])
+  @@map("listing_revisions")
 }
 
 // ============================================================

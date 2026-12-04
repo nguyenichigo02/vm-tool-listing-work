@@ -21,6 +21,17 @@ import { normalizeShopifyStoreName } from "@/lib/shopify/store-name";
 import { registerProductCreateWebhook, resolveWebhookBaseUrl } from "@/lib/webhooks/registration";
 
 function getBaseUrl(request: Request): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall back to request headers below
+    }
+  }
   const headers = new Headers(request.headers);
   const forwardedHost = headers.get("x-forwarded-host") || headers.get("host");
   const forwardedProto = headers.get("x-forwarded-proto") || "http";
@@ -59,14 +70,17 @@ export async function GET(request: Request) {
 
   const { storeId } = parsed;
 
-  // Load store credentials
-  const creds = await prisma.storeCredentials.findUnique({
-    where: { storeId },
+  // Verify store belongs to the authenticated user's tenant before loading credentials
+  const store = await prisma.store.findFirst({
+    where: { id: storeId, tenantId: session.tenantId },
+    include: { credentials: true },
   });
 
-  if (!creds) {
+  if (!store || !store.credentials) {
     return NextResponse.redirect(new URL("/stores/new?error=credentials_not_found", baseUrl));
   }
+
+  const creds = store.credentials;
 
   const clientId = creds.shopifyClientId;
   const clientSecret = decrypt(creds.shopifyClientSecretEnc);

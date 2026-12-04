@@ -82,12 +82,12 @@ export async function PATCH(
     item.templateId
       ? prisma.storeMockupTemplate.findFirst({
           where: { id: item.templateId, storeId: item.storeId },
-          select: { selectedSizes: true },
+          select: { enabledSizes: true },
         })
       : Promise.resolve(null),
   ]);
 
-  const maxColors = computeMaxColorsForSizes(template?.selectedSizes.length || 8);
+  const maxColors = computeMaxColorsForSizes(template?.enabledSizes.length || 8);
   let nextTitle = title ?? item.title;
   const nextPrice = retailPriceUsd ?? item.retailPriceUsd;
   let nextColors = (selectedColors ?? item.selectedColors).slice(0, maxColors);

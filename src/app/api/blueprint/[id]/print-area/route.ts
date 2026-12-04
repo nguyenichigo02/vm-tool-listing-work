@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { validateSession } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { DEFAULT_PRINT_AREA } from "@/lib/placement/types";
 
@@ -6,6 +7,11 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const session = await validateSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const { id } = await params;
     const blueprintId = parseInt(id, 10);

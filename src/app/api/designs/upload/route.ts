@@ -11,7 +11,7 @@ import { Readable } from "node:stream";
 import formidable from "formidable";
 import { NextResponse } from "next/server";
 
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { getStorage } from "@/lib/storage/local-disk";
 import { probeAndPreview } from "@/lib/images/probe";
@@ -73,10 +73,8 @@ async function requestToIncoming(request: Request): Promise<IncomingMessage> {
 }
 
 export async function POST(request: Request) {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("designs");
+  if (response) return response;
 
   let tempFilePath: string | null = null;
 

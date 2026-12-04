@@ -13,7 +13,7 @@ export async function getOrCreateAutoQueueConfig(tenantId: string, storeId: stri
 
   const defaultTemplate = await prisma.storeMockupTemplate.findFirst({
     where: { storeId },
-    orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+    orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
     select: { id: true },
   });
 
