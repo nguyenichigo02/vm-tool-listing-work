@@ -1,6 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { dirname } from "node:path";
 import sharp from "sharp";
+import { inferToneFromHex } from "@/lib/auto-queue/preflight";
 import { isPublishDryRun } from "@/lib/config/runtime-controls";
 import { decrypt } from "@/lib/crypto/envelope";
 import { prisma } from "@/lib/db";
@@ -20,7 +21,7 @@ import { resolveMockupSourceBuffer } from "@/lib/mockup/source";
 import { parseMockupSourceUrl } from "@/lib/mockup/source-url";
 import { DEFAULT_PLACEMENT, type Placement } from "@/lib/placement/types";
 import { getClientForStore } from "@/lib/printify/account";
-import type { PrintifyProductPrintArea } from "@/lib/printify/client";
+import { ensurePrintifyImage } from "@/lib/printify/product";
 import {
   buildMockupAlt,
   fetchProductVariantNodes,
@@ -269,14 +270,19 @@ export async function executeListingDesignSync(
     : null;
 
   const colorHexByName = new Map<string, string>();
-  const colorToneByName = new Map<string, string>();
+  const colorToneByName = new Map<string, "light" | "dark">();
   for (const sc of listing.store?.colors ?? []) {
-    colorHexByName.set(normalizeColor(sc.name), sc.hex);
-    colorToneByName.set(normalizeColor(sc.name), sc.colorGroup);
+    const key = normalizeColor(sc.name);
+    colorHexByName.set(key, sc.hex);
+    colorToneByName.set(key, inferToneFromHex(sc.hex, sc.colorGroup));
   }
   for (const v of listing.variants) {
-    if (!colorHexByName.has(normalizeColor(v.colorName))) {
-      colorHexByName.set(normalizeColor(v.colorName), v.colorHex);
+    const key = normalizeColor(v.colorName);
+    if (!colorHexByName.has(key)) {
+      colorHexByName.set(key, v.colorHex);
+    }
+    if (!colorToneByName.has(key)) {
+      colorToneByName.set(key, inferToneFromHex(v.colorHex, "auto"));
     }
   }
 
@@ -625,11 +631,16 @@ export async function executeListingDesignSync(
         listing.printifyProductId,
       );
 
+      if (existingProduct.is_locked) {
+        throw new Error(
+          "Sản phẩm trên Printify đang bị khóa (đang xử lý publish), vui lòng thử lại sau vài giây",
+        );
+      }
+
       // Prepare design source(s) to upload to Printify
       const printifySources: Array<{
         tone: "single" | "light" | "dark";
         storagePath: string;
-        fileName: string;
         draftDesignId?: string;
         previousIds: Set<string>;
       }> = [];
@@ -639,22 +650,16 @@ export async function executeListingDesignSync(
           printifySources.push({
             tone: unit.tone ?? "single",
             storagePath: unit.designStoragePath,
-            fileName: basename(unit.designFilename || unit.designStoragePath),
             draftDesignId: unit.draftDesignId,
             previousIds: new Set(unit.previousPrintifyImageIds ?? []),
           });
         }
       } else {
         const fallbackStorage = input.overrideDesign?.storagePath ?? directDesign?.storagePath;
-        const fallbackName =
-          input.overrideDesign?.originalFilename ??
-          directDesign?.originalFilename ??
-          "design.png";
         if (fallbackStorage) {
           printifySources.push({
             tone: "single",
             storagePath: fallbackStorage,
-            fileName: basename(fallbackName),
             previousIds: new Set(),
           });
         }
@@ -664,19 +669,16 @@ export async function executeListingDesignSync(
         throw new Error("Không tìm thấy file design để upload sang Printify");
       }
 
-      // Upload unique storagePaths once
-      const uploadedByPath = new Map<string, { id: string; name: string }>();
+      // Upload unique storagePaths once (URL first, base64 fallback)
+      const uploadedByPath = new Map<string, string>();
       for (const src of printifySources) {
         if (uploadedByPath.has(src.storagePath)) continue;
-        const buf = await readFile(storage.resolvePath(src.storagePath));
-        const uploaded = await printifyClient.uploadImageBase64({
-          fileName: src.fileName,
-          contentsBase64: buf.toString("base64"),
+        const uploadedId = await ensurePrintifyImage({
+          client: printifyClient,
+          designStoragePath: src.storagePath,
+          cachedImageId: null,
         });
-        uploadedByPath.set(src.storagePath, {
-          id: uploaded.id,
-          name: uploaded.file_name ?? src.fileName,
-        });
+        uploadedByPath.set(src.storagePath, uploadedId);
         result.printify.uploadedImageCount += 1;
       }
 
@@ -685,73 +687,79 @@ export async function executeListingDesignSync(
       for (const v of listing.variants) {
         const pvId = v.printifyVariantId ? Number(v.printifyVariantId) : NaN;
         if (!Number.isFinite(pvId)) continue;
-        const group = colorToneByName.get(normalizeColor(v.colorName));
-        if (group === "light" || group === "dark") {
-          printifyVariantToneMap.set(pvId, group);
+        const tone = colorToneByName.get(normalizeColor(v.colorName));
+        if (tone) {
+          printifyVariantToneMap.set(pvId, tone);
         }
       }
 
-      const defaultUploaded = uploadedByPath.get(printifySources[0].storagePath)!;
+      const defaultUploadedId = uploadedByPath.get(printifySources[0].storagePath)!;
       const lightSrc = printifySources.find((s) => s.tone === "light");
       const darkSrc = printifySources.find((s) => s.tone === "dark");
 
-      const updatedPrintAreas: PrintifyProductPrintArea[] = (existingProduct.print_areas ?? []).map(
-        (area) => {
-          // Pick tone for this print_area if paired
-          let areaUploaded = defaultUploaded;
-          if (lightSrc && darkSrc) {
-            const firstOldImgId = area.placeholders?.[0]?.images?.[0]?.id;
-            if (firstOldImgId && lightSrc.previousIds.has(firstOldImgId)) {
-              areaUploaded = uploadedByPath.get(lightSrc.storagePath)!;
-            } else if (firstOldImgId && darkSrc.previousIds.has(firstOldImgId)) {
-              areaUploaded = uploadedByPath.get(darkSrc.storagePath)!;
-            } else {
-              const firstTone = (area.variant_ids ?? [])
-                .map((vid) => printifyVariantToneMap.get(vid))
-                .find((t): t is "light" | "dark" => Boolean(t));
-              if (firstTone === "dark") {
-                areaUploaded = uploadedByPath.get(darkSrc.storagePath)!;
-              } else {
-                areaUploaded = uploadedByPath.get(lightSrc.storagePath)!;
-              }
-            }
+      const updatedPrintAreas = (existingProduct.print_areas ?? []).map((area) => {
+        // Pick tone for this print_area if paired
+        let areaImageId = defaultUploadedId;
+        if (lightSrc && darkSrc) {
+          const firstOldImgId = area.placeholders?.[0]?.images?.[0]?.id;
+          if (firstOldImgId && lightSrc.previousIds.has(firstOldImgId)) {
+            areaImageId = uploadedByPath.get(lightSrc.storagePath)!;
+          } else if (firstOldImgId && darkSrc.previousIds.has(firstOldImgId)) {
+            areaImageId = uploadedByPath.get(darkSrc.storagePath)!;
+          } else {
+            const firstTone = (area.variant_ids ?? [])
+              .map((vid) => printifyVariantToneMap.get(vid))
+              .find((t): t is "light" | "dark" => Boolean(t));
+            areaImageId =
+              firstTone === "dark"
+                ? uploadedByPath.get(darkSrc.storagePath)!
+                : uploadedByPath.get(lightSrc.storagePath)!;
           }
+        }
 
-          return {
-            ...area,
-            placeholders: (area.placeholders ?? []).map((ph) => ({
-              ...ph,
-              images: (ph.images ?? []).map((img) => ({
-                ...img,
-                id: areaUploaded.id,
-                name: areaUploaded.name,
-              })),
+        return {
+          variant_ids: area.variant_ids ?? [],
+          placeholders: (area.placeholders ?? []).map((ph) => ({
+            position: ph.position,
+            images: (ph.images ?? []).map((img) => ({
+              id: areaImageId,
+              x: typeof img.x === "number" ? img.x : 0.5,
+              y: typeof img.y === "number" ? img.y : 0.5,
+              scale: typeof img.scale === "number" ? img.scale : 1,
+              angle: typeof img.angle === "number" ? img.angle : 0,
             })),
-          };
-        },
-      );
+          })),
+        };
+      });
 
       await printifyClient.updateProduct(externalShopId, listing.printifyProductId, {
+        title: existingProduct.title,
         print_areas: updatedPrintAreas,
       });
 
-      await printifyClient.publishProduct(
-        externalShopId,
-        listing.printifyProductId,
-        printifyPublishFlags,
-      );
-
       for (const src of printifySources) {
         if (!src.draftDesignId) continue;
-        const uploaded = uploadedByPath.get(src.storagePath);
-        if (!uploaded) continue;
+        const uploadedId = uploadedByPath.get(src.storagePath);
+        if (!uploadedId) continue;
         await prisma.wizardDraftDesign.update({
           where: { id: src.draftDesignId },
-          data: { printifyPublishImageId: uploaded.id },
+          data: { printifyPublishImageId: uploadedId },
         });
       }
 
       result.printify.synced = true;
+
+      try {
+        await printifyClient.publishProduct(
+          externalShopId,
+          listing.printifyProductId,
+          printifyPublishFlags,
+        );
+      } catch (publishErr) {
+        const msg =
+          publishErr instanceof Error ? publishErr.message : "Printify republish failed";
+        result.printify.error = `Đã đổi file in Printify nhưng publish lại lỗi: ${msg}`;
+      }
     } catch (err) {
       result.printify.error = err instanceof Error ? err.message : "Printify sync failed";
     }
