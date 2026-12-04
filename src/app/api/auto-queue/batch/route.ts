@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
+import { resolveAutoQueueCredentials } from "@/lib/auto-queue/credentials";
 import { markLarkRecordListed } from "@/lib/auto-queue/lark-trello";
 import {
   applyBatchColorChange,
@@ -173,8 +174,9 @@ export async function POST(request: Request) {
     createdDraftIds.push(draft.id);
 
     // Sync status back to Lark Base ("Cần list" -> "Đã list") when linked
-    const larkAppId = process.env.LARK_APP_ID?.trim();
-    const larkAppSecret = process.env.LARK_APP_SECRET?.trim();
+    const creds = await resolveAutoQueueCredentials(session.tenantId).catch(() => null);
+    const larkAppId = creds?.larkAppId;
+    const larkAppSecret = creds?.larkAppSecret;
     if (item.larkRecordId && config.larkWikiToken && config.larkTableId && larkAppId && larkAppSecret) {
       await markLarkRecordListed({
         wikiToken: config.larkWikiToken,

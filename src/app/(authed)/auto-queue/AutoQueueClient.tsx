@@ -7,6 +7,7 @@ import {
   CheckSquare,
   Edit3,
   ExternalLink,
+  KeyRound,
   Layers,
   Loader2,
   Palette,
@@ -160,6 +161,22 @@ export default function AutoQueueClient() {
   const [batchPickedColors, setBatchPickedColors] = useState<string[]>([]);
   const [larkTableInput, setLarkTableInput] = useState("");
 
+  // Lark / Trello credentials modal (shared across all stores of tenant)
+  const [credsOpen, setCredsOpen] = useState(false);
+  const [credsSaving, setCredsSaving] = useState(false);
+  const [credsStatus, setCredsStatus] = useState<{
+    larkAppId: string | null;
+    hasLarkAppSecret: boolean;
+    hasTrelloApiKey: boolean;
+    hasTrelloToken: boolean;
+    isLarkConfigured: boolean;
+    isTrelloConfigured: boolean;
+  } | null>(null);
+  const [larkAppIdInput, setLarkAppIdInput] = useState("");
+  const [larkAppSecretInput, setLarkAppSecretInput] = useState("");
+  const [trelloApiKeyInput, setTrelloApiKeyInput] = useState("");
+  const [trelloTokenInput, setTrelloTokenInput] = useState("");
+
   // Winner expansion selection
   const [winnerPicks, setWinnerPicks] = useState<Record<string, string[]>>({});
 
@@ -180,9 +197,51 @@ export default function AutoQueueClient() {
     }
   }, []);
 
+  const fetchCredsStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auto-queue/credentials", { cache: "no-store" });
+      if (!res.ok) return;
+      const status = await res.json();
+      setCredsStatus(status);
+      setLarkAppIdInput(status.larkAppId ?? "");
+    } catch {
+      // ignore non-fatal credentials status fetch error
+    }
+  }, []);
+
+  async function handleSaveCredentials(e: React.FormEvent) {
+    e.preventDefault();
+    setCredsSaving(true);
+    try {
+      const res = await fetch("/api/auto-queue/credentials", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          larkAppId: larkAppIdInput.trim() || undefined,
+          larkAppSecret: larkAppSecretInput.trim() || undefined,
+          trelloApiKey: trelloApiKeyInput.trim() || undefined,
+          trelloToken: trelloTokenInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Không lưu được cấu hình Lark / Trello");
+      setCredsStatus(json);
+      setLarkAppSecretInput("");
+      setTrelloApiKeyInput("");
+      setTrelloTokenInput("");
+      toast.success("Đã lưu mã hóa cấu hình Lark & Trello cho toàn bộ store!");
+      setCredsOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi lưu cấu hình");
+    } finally {
+      setCredsSaving(false);
+    }
+  }
+
   useEffect(() => {
     void fetchQueue();
-  }, [fetchQueue]);
+    void fetchCredsStatus();
+  }, [fetchQueue, fetchCredsStatus]);
 
   const colorByName = useMemo(() => {
     const map = new Map<string, StoreColorItem>();
@@ -490,6 +549,22 @@ export default function AutoQueueClient() {
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setCredsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] px-3 py-2 text-sm font-medium hover:bg-[var(--bg-tertiary)] disabled:opacity-50"
+            title="Cấu hình Lark App & Trello API dùng chung cho tất cả store"
+          >
+            <KeyRound size={14} />
+            <span>Cấu hình Lark / Trello</span>
+            <span
+              className={`h-2 w-2 rounded-full ${
+                credsStatus?.isLarkConfigured ? "bg-emerald-500" : "bg-amber-500"
+              }`}
+            />
+          </button>
 
           <button
             type="button"
@@ -1591,6 +1666,130 @@ export default function AutoQueueClient() {
                 Áp dụng cho {selectedIds.size} mẫu
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {credsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setCredsOpen(false)}
+        >
+          <div
+            className="card w-full max-w-lg p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold">Cấu hình Lark &amp; Trello</h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Dùng chung cho tất cả các store (lưu mã hóa AES-256-GCM trong database, không cần SSH VPS).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCredsOpen(false)}
+                className="rounded-md p-1 hover:bg-[var(--bg-tertiary)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCredentials} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  Lark App ID{" "}
+                  {credsStatus?.isLarkConfigured && (
+                    <span className="ml-1 font-normal text-emerald-600">(Đã cấu hình)</span>
+                  )}
+                </label>
+                <input
+                  type="text"
+                  value={larkAppIdInput}
+                  onChange={(e) => setLarkAppIdInput(e.target.value)}
+                  placeholder="cli_xxxxxxxxxxxx"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  Lark App Secret{" "}
+                  {credsStatus?.hasLarkAppSecret && (
+                    <span className="ml-1 font-normal text-emerald-600">(Đã lưu mã hóa)</span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={larkAppSecretInput}
+                  onChange={(e) => setLarkAppSecretInput(e.target.value)}
+                  placeholder={
+                    credsStatus?.hasLarkAppSecret
+                      ? "Đã lưu mã hóa — để trống nếu không đổi"
+                      : "Dán App Secret từ Lark Developer Console"
+                  }
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="border-t border-[var(--border)] pt-3">
+                <label className="mb-1 block text-xs font-semibold">
+                  Trello API Key{" "}
+                  {credsStatus?.hasTrelloApiKey && (
+                    <span className="ml-1 font-normal text-emerald-600">(Đã lưu mã hóa)</span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={trelloApiKeyInput}
+                  onChange={(e) => setTrelloApiKeyInput(e.target.value)}
+                  placeholder={
+                    credsStatus?.hasTrelloApiKey
+                      ? "Đã lưu mã hóa — để trống nếu không đổi"
+                      : "Dán Khóa API từ Cấp quyền Trello"
+                  }
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  Trello Token{" "}
+                  {credsStatus?.hasTrelloToken && (
+                    <span className="ml-1 font-normal text-emerald-600">(Đã lưu mã hóa)</span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={trelloTokenInput}
+                  onChange={(e) => setTrelloTokenInput(e.target.value)}
+                  placeholder={
+                    credsStatus?.hasTrelloToken
+                      ? "Đã lưu mã hóa — để trống nếu không đổi"
+                      : "Dán Token (ATTA...) từ Cấp quyền Trello"
+                  }
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="mt-4 flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCredsOpen(false)}
+                  className="rounded-lg border border-[var(--border)] px-4 py-2 text-sm font-medium"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={credsSaving}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
+                >
+                  {credsSaving && <Loader2 size={14} className="animate-spin" />}
+                  <span>Lưu cấu hình</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

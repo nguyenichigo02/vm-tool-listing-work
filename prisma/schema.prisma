@@ -29,8 +29,9 @@ model Tenant {
   responseMetrics     MailboxResponseMetric[]
   responseCycles      MailboxResponseCycle[]
   aiHubWorkspaces     AiHubWorkspace[]
-  colorGroupOverrides ColorGroupOverride[]
-  salesTargets        SalesTarget[]
+  colorGroupOverrides  ColorGroupOverride[]
+  salesTargets         SalesTarget[]
+  autoQueueCredentials AutoQueueCredentials?
 
   @@map("tenants")
 }
@@ -1824,4 +1825,20 @@ model AutoQueueItem {
   @@index([tenantId, storeId, status])
   @@index([designId])
   @@map("auto_queue_items")
+}
+
+model AutoQueueCredentials {
+  tenantId         String   @id @map("tenant_id")
+  larkAppId        String?  @map("lark_app_id")
+  larkAppSecretEnc Bytes?   @map("lark_app_secret_enc")
+  trelloApiKeyEnc  Bytes?   @map("trello_api_key_enc")
+  trelloTokenEnc   Bytes?   @map("trello_token_enc")
+  encryptionKeyId  String?  @map("encryption_key_id")
+  updatedBy        String?  @map("updated_by")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("auto_queue_credentials")
 }
