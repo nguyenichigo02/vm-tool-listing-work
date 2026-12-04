@@ -117,54 +117,71 @@ export async function fetchLarkPendingRows(params: {
 }): Promise<LarkPendingRow[]> {
   const accessToken = await getLarkTenantAccessToken(params.appId, params.appSecret);
   const appToken = await resolveLarkWikiBitableToken(params.wikiToken, accessToken);
-  const pageSize = Math.min(100, Math.max(10, params.limit ?? 50));
-
-  const res = await fetch(
-    `${LARK_API_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(params.tableId)}/records?page_size=${pageSize}`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    },
-  );
-  const json = (await res.json()) as {
-    code?: number;
-    msg?: string;
-    data?: { items?: Array<{ record_id: string; fields: Record<string, unknown> }> };
-  };
-  if (!res.ok || json.code !== 0) {
-    throw new Error(`Lark bitable read failed: ${json.msg || res.status}`);
-  }
-
-  const items = json.data?.items ?? [];
+  const maxMatches = Math.min(100, Math.max(1, params.limit ?? 50));
   const pending: LarkPendingRow[] = [];
 
-  for (const item of items) {
-    const f = item.fields || {};
-    const ideaTitle = extractLarkText(f["Idea Title"]);
-    const linkDesign = extractLarkText(f["Link Design"]) || null;
-    const designStatus = extractLarkText(f["Design Status"]);
-    const listingStatus = extractLarkText(f["Listing Status"]);
-    const note = extractLarkText(f["Note"]) || null;
-    const collection = extractLarkText(f["Collection"]) || null;
+  let pageToken: string | undefined;
+  let pagesFetched = 0;
+  const MAX_PAGES = 25; // up to 12,500 rows at 500/page
 
-    // Match optional "Store title name..." column by prefix
-    const storeTitleKey = Object.keys(f).find((k) => k.toLowerCase().startsWith("store title"));
-    const storeTitleNote = storeTitleKey ? extractLarkText(f[storeTitleKey]) || null : null;
+  while (pagesFetched < MAX_PAGES && pending.length < maxMatches) {
+    pagesFetched += 1;
+    const qs = new URLSearchParams({ page_size: "500" });
+    if (pageToken) qs.set("page_token", pageToken);
 
-    const isDesignDone = designStatus.toLowerCase() === "done";
-    const needsListing = listingStatus.toLowerCase() === "cần list";
-
-    if (ideaTitle && isDesignDone && needsListing) {
-      pending.push({
-        recordId: item.record_id,
-        ideaTitle,
-        linkDesign,
-        designStatus,
-        note,
-        collection,
-        listingStatus,
-        storeTitleNote,
-      });
+    const res = await fetch(
+      `${LARK_API_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(params.tableId)}/records?${qs.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
+    const json = (await res.json()) as {
+      code?: number;
+      msg?: string;
+      data?: {
+        has_more?: boolean;
+        page_token?: string;
+        items?: Array<{ record_id: string; fields: Record<string, unknown> }>;
+      };
+    };
+    if (!res.ok || json.code !== 0) {
+      throw new Error(`Lark bitable read failed: ${json.msg || res.status}`);
     }
+
+    const items = json.data?.items ?? [];
+    for (const item of items) {
+      const f = item.fields || {};
+      const ideaTitle = extractLarkText(f["Idea Title"]);
+      const linkDesign = extractLarkText(f["Link Design"]) || null;
+      const designStatus = extractLarkText(f["Design Status"]);
+      const listingStatus = extractLarkText(f["Listing Status"]);
+      const note = extractLarkText(f["Note"]) || null;
+      const collection = extractLarkText(f["Collection"]) || null;
+
+      // Match optional "Store title name..." column by prefix
+      const storeTitleKey = Object.keys(f).find((k) => k.toLowerCase().startsWith("store title"));
+      const storeTitleNote = storeTitleKey ? extractLarkText(f[storeTitleKey]) || null : null;
+
+      const isDesignDone = designStatus.toLowerCase() === "done";
+      const needsListing = listingStatus.toLowerCase() === "cần list";
+
+      if (ideaTitle && isDesignDone && needsListing) {
+        pending.push({
+          recordId: item.record_id,
+          ideaTitle,
+          linkDesign,
+          designStatus,
+          note,
+          collection,
+          listingStatus,
+          storeTitleNote,
+        });
+        if (pending.length >= maxMatches) break;
+      }
+    }
+
+    if (!json.data?.has_more || !json.data?.page_token) break;
+    pageToken = json.data.page_token;
   }
 
   return pending;
