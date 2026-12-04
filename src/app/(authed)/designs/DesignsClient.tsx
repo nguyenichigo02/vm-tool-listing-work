@@ -590,12 +590,13 @@ function DesignCard({
       <div style={actionRow}>
         <span style={dateText}>{formatDate(design.createdAt)}</span>
         <span style={dateText}>{formatSize(design.fileSizeBytes)}</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <div style={actionGroup}>
           <button
             type="button"
             style={iconAction}
             onClick={() => onUpdateFile(design)}
             title="Cập nhật file design (tạo bản mới & sync listing)"
+            aria-label="Cập nhật file design (tạo bản mới & sync listing)"
           >
             <Upload size={14} />
           </button>
@@ -604,14 +605,16 @@ function DesignCard({
             style={iconAction}
             onClick={() => onOpenHistory(design)}
             title="Lịch sử phiên bản & Rollback"
+            aria-label="Lịch sử phiên bản & Rollback"
           >
             <History size={14} />
           </button>
           <button
             type="button"
-            style={iconAction}
+            style={dangerIconAction}
             onClick={() => onDelete(design.id)}
             title="Xóa design"
+            aria-label="Xóa design"
           >
             <Trash2 size={14} />
           </button>
@@ -1042,26 +1045,43 @@ const readyBadge: React.CSSProperties = {
 const actionRow: React.CSSProperties = {
   borderTop: "1px solid #edf0f2",
   display: "grid",
-  gridTemplateColumns: "1fr 1fr 36px",
+  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr) auto",
   alignItems: "center",
 };
 const dateText: React.CSSProperties = {
   minHeight: 36,
+  padding: "0 6px",
   display: "grid",
   placeItems: "center",
   color: "#667085",
   fontSize: 12,
+  whiteSpace: "nowrap",
   borderRight: "1px solid #edf0f2",
 };
-const iconAction: React.CSSProperties = {
+const actionGroup: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 2,
+  padding: "0 4px",
   minHeight: 36,
+};
+const iconAction: React.CSSProperties = {
+  width: 30,
+  height: 30,
   border: "none",
-  background: "#fff",
-  color: "#344054",
+  borderRadius: 6,
+  background: "transparent",
+  color: "#475467",
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
   cursor: "pointer",
+  flexShrink: 0,
+};
+const dangerIconAction: React.CSSProperties = {
+  ...iconAction,
+  color: "#b42318",
 };
 const pagination: React.CSSProperties = {
   marginTop: 18,
