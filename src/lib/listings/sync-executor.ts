@@ -719,18 +719,20 @@ export async function executeListingDesignSync(
 
         return {
           variant_ids: area.variant_ids ?? [],
-          placeholders: (area.placeholders ?? []).map((ph) => ({
-            position: ph.position,
-            images: (ph.images ?? []).map((img) => ({
-              id: areaImageId,
-              x: typeof img.x === "number" ? img.x : 0.5,
-              y: typeof img.y === "number" ? img.y : 0.5,
-              scale: typeof img.scale === "number" ? img.scale : 1,
-              angle: typeof img.angle === "number" ? img.angle : 0,
+          placeholders: (area.placeholders ?? [])
+            .filter((ph) => Array.isArray(ph.images) && ph.images.length > 0)
+            .map((ph) => ({
+              position: ph.position,
+              images: (ph.images ?? []).map((img) => ({
+                id: areaImageId,
+                x: typeof img.x === "number" ? img.x : 0.5,
+                y: typeof img.y === "number" ? img.y : 0.5,
+                scale: typeof img.scale === "number" ? img.scale : 1,
+                angle: typeof img.angle === "number" ? img.angle : 0,
+              })),
             })),
-          })),
         };
-      });
+      }).filter((area) => area.placeholders.length > 0);
 
       await printifyClient.updateProduct(externalShopId, listing.printifyProductId, {
         title: existingProduct.title,
