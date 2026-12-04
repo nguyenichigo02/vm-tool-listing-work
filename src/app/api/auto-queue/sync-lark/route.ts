@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import sharp from "sharp";
 import { z } from "zod";
 import { requireFeature } from "@/lib/auth/guards";
+import { resolveAutoQueueCredentials } from "@/lib/auto-queue/credentials";
 import {
   fetchLarkPendingRows,
   fetchTrelloCardImageAttachments,
@@ -46,17 +47,21 @@ export async function POST(request: Request) {
     );
   }
 
-  const appId = process.env.LARK_APP_ID?.trim();
-  const appSecret = process.env.LARK_APP_SECRET?.trim();
+  const creds = await resolveAutoQueueCredentials(session.tenantId);
+  const appId = creds.larkAppId;
+  const appSecret = creds.larkAppSecret;
   if (!appId || !appSecret) {
     return NextResponse.json(
-      { error: "Thiếu biến môi trường LARK_APP_ID hoặc LARK_APP_SECRET trên server." },
+      {
+        error:
+          'Chưa cấu hình Lark App ID / App Secret. Vui lòng bấm nút "Cấu hình Lark / Trello" trên trang này để nhập.',
+      },
       { status: 400 },
     );
   }
 
-  const trelloKey = process.env.TRELLO_API_KEY?.trim();
-  const trelloToken = process.env.TRELLO_TOKEN?.trim();
+  const trelloKey = creds.trelloApiKey;
+  const trelloToken = creds.trelloToken;
 
   const { storeId, limit } = parsed.data;
   const store = await prisma.store.findFirst({
