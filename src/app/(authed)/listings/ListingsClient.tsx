@@ -240,7 +240,28 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
         toast.error(data.error || "Đồng bộ thất bại");
         return;
       }
-      toast.success(`Đã đồng bộ "${listing.title}" lên v${data.appliedDesignVersion}`);
+      const sync = data.syncResult as
+        | {
+            shopify?: { synced: boolean; uploadedMediaCount: number; error?: string };
+            printify?: { synced: boolean; error?: string };
+          }
+        | undefined;
+      const warnings = [
+        sync?.shopify?.error ? `Shopify: ${sync.shopify.error}` : null,
+        sync?.printify?.error ? `Printify: ${sync.printify.error}` : null,
+      ].filter(Boolean);
+
+      if (warnings.length > 0) {
+        toast.warning(
+          `Đã cập nhật "${listing.title}" v${data.appliedDesignVersion}, nhưng có cảnh báo: ${warnings.join(" | ")}`,
+        );
+      } else {
+        const shopifyCount = sync?.shopify?.uploadedMediaCount ?? 0;
+        toast.success(
+          `Đã đồng bộ "${listing.title}" lên v${data.appliedDesignVersion}` +
+            (shopifyCount > 0 ? ` (${shopifyCount} ảnh Shopify + Printify)` : ""),
+        );
+      }
       fetchListings(filter, selectedStoreId, page);
     } catch {
       toast.error("Lỗi mạng khi đồng bộ listing");
@@ -684,7 +705,26 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                       <td style={{ padding: "12px 16px", textAlign: "right" }}>
                         <div className="flex items-center justify-end gap-1.5">
                           {listing.currentDesignVersion &&
-                            (listing.appliedDesignVersion ?? 1) < listing.currentDesignVersion && (
+                          (listing.appliedDesignVersion ?? 1) < listing.currentDesignVersion ? (
+                            <button
+                              type="button"
+                              disabled={syncingId === listing.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickSync(listing);
+                              }}
+                              title={`Sync nhanh lên v${listing.currentDesignVersion}`}
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-[11px] font-medium text-white hover:bg-amber-600 disabled:opacity-50"
+                            >
+                              {syncingId === listing.id ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <RefreshCw size={12} />
+                              )}
+                              Sync v{listing.currentDesignVersion}
+                            </button>
+                          ) : (
+                            (listing.shopifyProductId || listing.printifyProductId) && (
                               <button
                                 type="button"
                                 disabled={syncingId === listing.id}
@@ -692,17 +732,17 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                                   e.stopPropagation();
                                   handleQuickSync(listing);
                                 }}
-                                title={`Sync nhanh lên v${listing.currentDesignVersion}`}
-                                className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-[11px] font-medium text-white hover:bg-amber-600 disabled:opacity-50"
+                                title="Đồng bộ lại mockup Shopify & file in Printify"
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                               >
                                 {syncingId === listing.id ? (
                                   <Loader2 size={12} className="animate-spin" />
                                 ) : (
                                   <RefreshCw size={12} />
                                 )}
-                                Sync v{listing.currentDesignVersion}
                               </button>
-                            )}
+                            )
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {

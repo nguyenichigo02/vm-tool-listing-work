@@ -58,6 +58,30 @@ interface StoreDesignOption {
   previewUrl: string | null;
 }
 
+interface SyncExecutionSummary {
+  shopify?: { synced: boolean; uploadedMediaCount: number; error?: string };
+  printify?: { synced: boolean; error?: string };
+}
+
+function notifySyncFeedback(baseMessage: string, syncResult?: SyncExecutionSummary | null) {
+  if (!syncResult) {
+    toast.success(baseMessage);
+    return;
+  }
+  const warnings = [
+    syncResult.shopify?.error ? `Shopify: ${syncResult.shopify.error}` : null,
+    syncResult.printify?.error ? `Printify: ${syncResult.printify.error}` : null,
+  ].filter(Boolean);
+
+  if (warnings.length > 0) {
+    toast.warning(`${baseMessage} — Cảnh báo: ${warnings.join(" | ")}`);
+    return;
+  }
+  const shopifyCount = syncResult.shopify?.uploadedMediaCount ?? 0;
+  const suffix = shopifyCount > 0 ? ` (${shopifyCount} ảnh Shopify + Printify)` : "";
+  toast.success(`${baseMessage}${suffix}`);
+}
+
 function formatDateTime(iso: string) {
   try {
     return new Date(iso).toLocaleString("vi-VN", {
@@ -173,12 +197,25 @@ export function UpdateDesignFileModal({
         toast.error(data.error || "Cập nhật file design thất bại");
         return;
       }
-      toast.success(
-        `Đã lưu "${designName}" lên v${data.currentVersion}` +
-          (data.syncedListingsCount > 0
-            ? ` và đồng bộ ${data.syncedListingsCount} listing`
-            : ""),
+      const syncResults = Array.isArray(data.syncResults)
+        ? (data.syncResults as Array<{ listingId: string; result?: SyncExecutionSummary }>)
+        : [];
+      const warnings = syncResults.flatMap((entry) =>
+        [
+          entry.result?.shopify?.error ? `Shopify: ${entry.result.shopify.error}` : null,
+          entry.result?.printify?.error ? `Printify: ${entry.result.printify.error}` : null,
+        ].filter(Boolean),
       );
+      const baseMsg =
+        `Đã lưu "${designName}" lên v${data.currentVersion}` +
+        (data.syncedListingsCount > 0
+          ? ` và đồng bộ ${data.syncedListingsCount} listing`
+          : "");
+      if (warnings.length > 0) {
+        toast.warning(`${baseMsg} — Cảnh báo: ${warnings[0]}`);
+      } else {
+        toast.success(baseMsg);
+      }
       onSuccess();
       onClose();
     } catch {
@@ -407,7 +444,7 @@ export function ListingUpdateDesignModal({
         toast.error(data.error || "Đồng bộ thất bại");
         return;
       }
-      toast.success(`Đã đồng bộ listing lên bản v${data.appliedDesignVersion}`);
+      notifySyncFeedback(`Đã đồng bộ listing lên bản v${data.appliedDesignVersion}`, data.syncResult);
       onSuccess();
       onClose();
     } catch {
@@ -441,7 +478,7 @@ export function ListingUpdateDesignModal({
         toast.error(data.error || "Đổi design thất bại");
         return;
       }
-      toast.success("Đã đổi sang design mới (chặn ảnh tự sinh Printify)");
+      notifySyncFeedback("Đã đổi sang design mới (chặn ảnh tự sinh Printify)", data.syncResult);
       onSuccess();
       onClose();
     } catch {
@@ -784,7 +821,10 @@ export function RevisionRollbackModal({
         toast.error(data.error || "Rollback listing thất bại");
         return;
       }
-      toast.success("Đã khôi phục listing về bản ghi đã chọn (chặn Printify auto-mockup)");
+      notifySyncFeedback(
+        "Đã khôi phục listing về bản ghi đã chọn (chặn Printify auto-mockup)",
+        data.syncResult,
+      );
       onSuccess();
       loadHistory();
     } catch {
