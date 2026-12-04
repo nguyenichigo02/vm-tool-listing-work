@@ -7,14 +7,23 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  History,
   Loader2,
+  RefreshCw,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Trash2,
+  Upload,
   XCircle,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
+import { toast } from "sonner";
+import {
+  ListingUpdateDesignModal,
+  RevisionRollbackModal,
+} from "@/components/DesignSyncModals";
 
 import ListingOrdersChart, {
   type ListingOrderChartPoint,
@@ -26,6 +35,12 @@ interface Listing {
   title: string;
   status: string;
   priceUsd: number;
+  designId?: string | null;
+  designName?: string | null;
+  appliedDesignVersion?: number;
+  currentDesignVersion?: number | null;
+  blockPrintifyMockups?: boolean;
+  revisionCount?: number;
   shopifyProductId: string | null;
   printifyProductId: string | null;
   createdAt: string;
@@ -119,6 +134,9 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
   const [selectedListingId, setSelectedListingId] = useState(ALL_LISTINGS_ID);
   const [listingPickerOpen, setListingPickerOpen] = useState(false);
   const [listingSearch, setListingSearch] = useState("");
+  const [editingDesignListing, setEditingDesignListing] = useState<Listing | null>(null);
+  const [historyListing, setHistoryListing] = useState<Listing | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const fromDate = daysAgo(29);
   const toDate = toDateInputValue(new Date());
@@ -207,6 +225,28 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
   function handlePageChange(nextPage: number) {
     if (nextPage < 1 || nextPage > totalPages || nextPage === page) return;
     fetchListings(filter, selectedStoreId, nextPage);
+  }
+
+  async function handleQuickSync(listing: Listing) {
+    setSyncingId(listing.id);
+    try {
+      const res = await fetch(`/api/listings/${listing.id}/update-design`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "sync_latest", blockPrintifyMockups: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Đồng bộ thất bại");
+        return;
+      }
+      toast.success(`Đã đồng bộ "${listing.title}" lên v${data.appliedDesignVersion}`);
+      fetchListings(filter, selectedStoreId, page);
+    } catch {
+      toast.error("Lỗi mạng khi đồng bộ listing");
+    } finally {
+      setSyncingId(null);
+    }
   }
 
   const selectedListing = listings.find((listing) => listing.id === selectedListingId);
@@ -547,9 +587,28 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                       onClick={() => router.push(`/listings/${listing.id}`)}
                     >
                       <td style={{ padding: "12px 16px" }}>
-                        <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
-                          {listing.title || "Untitled"}
-                        </span>
+                        <div className="flex flex-col gap-1">
+                          <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+                            {listing.title || "Untitled"}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {listing.blockPrintifyMockups !== false && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-200"
+                                title="Chặn Printify tự đẩy ảnh mockup đè lên Shopify (images: false)"
+                              >
+                                <ShieldCheck size={10} /> Chặn Printify
+                              </span>
+                            )}
+                            {listing.currentDesignVersion &&
+                              (listing.appliedDesignVersion ?? 1) < listing.currentDesignVersion && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 border border-amber-200">
+                                  Cần sync v{listing.appliedDesignVersion ?? 1}→v
+                                  {listing.currentDesignVersion}
+                                </span>
+                              )}
+                          </div>
+                        </div>
                       </td>
                       <td style={{ padding: "12px 16px" }}>
                         <div className="flex gap-1">
@@ -623,7 +682,51 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                         {new Date(listing.createdAt).toLocaleDateString("vi-VN")}
                       </td>
                       <td style={{ padding: "12px 16px", textAlign: "right" }}>
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {listing.currentDesignVersion &&
+                            (listing.appliedDesignVersion ?? 1) < listing.currentDesignVersion && (
+                              <button
+                                type="button"
+                                disabled={syncingId === listing.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleQuickSync(listing);
+                                }}
+                                title={`Sync nhanh lên v${listing.currentDesignVersion}`}
+                                className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-[11px] font-medium text-white hover:bg-amber-600 disabled:opacity-50"
+                              >
+                                {syncingId === listing.id ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                  <RefreshCw size={12} />
+                                )}
+                                Sync v{listing.currentDesignVersion}
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingDesignListing(listing);
+                            }}
+                            title="Sửa file design hoặc đổi design khác"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Upload size={12} />
+                            Design
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setHistoryListing(listing);
+                            }}
+                            title="Lịch sử phiên bản & Rollback"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            <History size={12} />
+                            {listing.revisionCount ? listing.revisionCount : ""}
+                          </button>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -682,6 +785,25 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
             </div>
           </div>
         </>
+      )}
+
+      {editingDesignListing && (
+        <ListingUpdateDesignModal
+          listingId={editingDesignListing.id}
+          listingTitle={editingDesignListing.title || "Untitled"}
+          onClose={() => setEditingDesignListing(null)}
+          onSuccess={() => fetchListings(filter, selectedStoreId, page)}
+        />
+      )}
+
+      {historyListing && (
+        <RevisionRollbackModal
+          entityType="listing"
+          entityId={historyListing.id}
+          entityTitle={historyListing.title || "Untitled"}
+          onClose={() => setHistoryListing(null)}
+          onSuccess={() => fetchListings(filter, selectedStoreId, page)}
+        />
       )}
     </div>
   );

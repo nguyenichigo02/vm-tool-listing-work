@@ -54,6 +54,7 @@ export default async function DesignsPage({
           dpi: true,
           fileSizeBytes: true,
           mimeType: true,
+          currentVersion: true,
           createdAt: true,
         },
       })

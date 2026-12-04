@@ -22,6 +22,7 @@ export default async function ListingsPage() {
       include: {
         variants: { select: { id: true, colorName: true, colorHex: true } },
         publishJobs: { select: { id: true, stage: true, status: true } },
+        _count: { select: { revisions: true } },
       },
       orderBy: { createdAt: "desc" },
       take: 20,
@@ -36,12 +37,30 @@ export default async function ListingsPage() {
     }),
   ]);
 
+  const designIds = Array.from(
+    new Set(listings.map((l) => l.designId).filter((id): id is string => Boolean(id))),
+  );
+  const linkedDesigns =
+    designIds.length > 0
+      ? await prisma.design.findMany({
+          where: { id: { in: designIds }, tenantId: session.tenantId },
+          select: { id: true, name: true, currentVersion: true },
+        })
+      : [];
+  const designMap = new Map(linkedDesigns.map((d) => [d.id, d]));
+
   // Serialize dates for client
-  const serialized = listings.map((l) => ({
-    ...l,
-    createdAt: l.createdAt.toISOString(),
-    archivedAt: l.archivedAt?.toISOString() ?? null,
-  }));
+  const serialized = listings.map((l) => {
+    const linked = l.designId ? designMap.get(l.designId) : undefined;
+    return {
+      ...l,
+      currentDesignVersion: linked?.currentVersion ?? null,
+      designName: linked?.name ?? null,
+      revisionCount: l._count.revisions,
+      createdAt: l.createdAt.toISOString(),
+      archivedAt: l.archivedAt?.toISOString() ?? null,
+    };
+  });
 
   return <ListingsClient initialListings={serialized} initialTotal={total} stores={stores} />;
 }
