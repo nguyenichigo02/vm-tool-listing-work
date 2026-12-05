@@ -11,6 +11,8 @@
  * - Store title name (optional color notes like "no Black")
  */
 
+import sharp from "sharp";
+
 const LARK_API_BASE = "https://open.larksuite.com/open-apis";
 const TRELLO_API_BASE = "https://api.trello.com/1";
 
@@ -31,6 +33,37 @@ export interface TrelloImageAttachment {
   mimeType: string;
   url: string;
   buffer: Buffer;
+  /** True when the file name marks it as the dark-shirt version (ver_toi / dark / tối). */
+  isDark: boolean;
+}
+
+/**
+ * Collections that are NOT 2D T-shirts (all-over-print blouses, totes...) and are
+ * currently listed manually — Auto Queue skips them.
+ */
+const NON_TSHIRT_COLLECTION_PATTERN = /all\s*-?\s*over|\baop\b|blouse|tote/i;
+
+export function isNonTshirtCollection(collection: string | null | undefined): boolean {
+  if (!collection) return false;
+  return NON_TSHIRT_COLLECTION_PATTERN.test(collection);
+}
+
+/** Product title = Idea Title + " T-shirt" (no duplicate suffix). */
+export function buildTshirtTitle(ideaTitle: string): string {
+  const base = ideaTitle.trim().replace(/\s+/g, " ");
+  if (/\bt-?shirt$/i.test(base)) return base;
+  return `${base} T-shirt`;
+}
+
+export function isDarkVariantFileName(name: string): boolean {
+  return /ver[\s_-]*t[oố]i|\bdark\b|\bt[oố]i\b/i.test(name);
+}
+
+function normalizeForMatch(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\.[a-z0-9]+$/i, "")
+    .replace(/[^a-z0-9]+/g, "");
 }
 
 export function extractLarkText(value: unknown): string {
@@ -165,7 +198,8 @@ export async function fetchLarkPendingRows(params: {
       const isDesignDone = designStatus.toLowerCase() === "done";
       const needsListing = listingStatus.toLowerCase() === "cần list";
 
-      if (ideaTitle && isDesignDone && needsListing) {
+      // Focus on 2D T-shirts: skip all-over blouses, totes... (listed manually for now)
+      if (ideaTitle && isDesignDone && needsListing && !isNonTshirtCollection(collection)) {
         pending.push({
           recordId: item.record_id,
           ideaTitle,
@@ -222,10 +256,11 @@ export async function fetchTrelloCardImageAttachments(params: {
   shortLink: string;
   apiKey: string;
   token: string;
+  ideaTitle?: string;
 }): Promise<TrelloImageAttachment[]> {
   const authHeader = `OAuth oauth_consumer_key="${params.apiKey}", oauth_token="${params.token}"`;
   const res = await fetch(
-    `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url`,
+    `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url,date`,
     {
       headers: { Authorization: authHeader },
     },
@@ -239,35 +274,63 @@ export async function fetchTrelloCardImageAttachments(params: {
     name: string;
     mimeType?: string;
     url: string;
+    date?: string;
   }>;
 
-  const imageAtts = attachments.filter((att) => {
+  // Only PNG files can carry a transparent background (print-ready artwork).
+  const pngAtts = attachments.filter((att) => {
     const mime = (att.mimeType || "").toLowerCase();
     const lowerName = (att.name || "").toLowerCase();
-    return (
-      mime === "image/png" ||
-      mime === "image/jpeg" ||
-      lowerName.endsWith(".png") ||
-      lowerName.endsWith(".jpg") ||
-      lowerName.endsWith(".jpeg")
-    );
+    return mime === "image/png" || lowerName.endsWith(".png");
   });
 
-  const downloaded: TrelloImageAttachment[] = [];
-  for (const att of imageAtts.slice(0, 2)) {
+  // Prefer files named like the idea title, then the newest upload.
+  const titleKey = params.ideaTitle ? normalizeForMatch(params.ideaTitle) : "";
+  const scored = pngAtts
+    .map((att) => {
+      const nameKey = normalizeForMatch(att.name || "");
+      const titleMatch = Boolean(titleKey && nameKey && (nameKey.includes(titleKey) || titleKey.includes(nameKey)));
+      return { att, titleMatch, time: att.date ? Date.parse(att.date) || 0 : 0 };
+    })
+    .sort((a, b) => {
+      if (a.titleMatch !== b.titleMatch) return a.titleMatch ? -1 : 1;
+      return b.time - a.time;
+    });
+
+  const transparent: TrelloImageAttachment[] = [];
+  for (const { att } of scored.slice(0, 8)) {
     const dlRes = await fetch(att.url, {
       headers: { Authorization: authHeader },
     });
     if (!dlRes.ok) continue;
-    const arrayBuf = await dlRes.arrayBuffer();
-    downloaded.push({
+    const buffer = Buffer.from(await dlRes.arrayBuffer());
+
+    // Skip screenshots / mockup previews that have a solid background.
+    let hasTransparency = false;
+    try {
+      const stats = await sharp(buffer, { limitInputPixels: false }).stats();
+      hasTransparency = !stats.isOpaque;
+    } catch {
+      hasTransparency = false;
+    }
+    if (!hasTransparency) continue;
+
+    transparent.push({
       id: att.id,
       name: att.name,
-      mimeType: att.mimeType || (att.name.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg"),
+      mimeType: "image/png",
       url: att.url,
-      buffer: Buffer.from(arrayBuf),
+      buffer,
+      isDark: isDarkVariantFileName(att.name || ""),
     });
+
+    // One light + one dark version is all we need.
+    const hasLight = transparent.some((t) => !t.isDark);
+    const hasDark = transparent.some((t) => t.isDark);
+    if (hasLight && hasDark) break;
   }
 
-  return downloaded;
+  // Primary (light / single) artwork first, dark version second.
+  transparent.sort((a, b) => Number(a.isDark) - Number(b.isDark));
+  return transparent;
 }

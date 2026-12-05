@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireFeature } from "@/lib/auth/guards";
 import { resolveAutoQueueCredentials } from "@/lib/auto-queue/credentials";
 import {
+  buildTshirtTitle,
   fetchLarkPendingRows,
   fetchTrelloCardImageAttachments,
   parseExcludedColorsFromNote,
@@ -118,7 +119,34 @@ export async function POST(request: Request) {
   const storage = getStorage();
   let importedCount = 0;
   let skippedCount = 0;
+  let replacedCount = 0;
   const errors: string[] = [];
+
+  // Clean up items imported by the old logic (wrong image / non-T-shirt rows)
+  // that are not approved yet, so they get re-imported with the transparent PNG.
+  const legacyItems = await prisma.autoQueueItem.findMany({
+    where: {
+      tenantId: session.tenantId,
+      storeId,
+      status: { not: "APPROVED" },
+      larkRecordId: { not: null },
+      design: { storagePath: { startsWith: "designs/lark/" } },
+    },
+    select: { id: true, designId: true },
+  });
+  if (legacyItems.length > 0) {
+    await prisma.autoQueueItem.deleteMany({
+      where: { id: { in: legacyItems.map((i) => i.id) } },
+    });
+    await prisma.design.updateMany({
+      where: {
+        id: { in: [...new Set(legacyItems.map((i) => i.designId))] },
+        storagePath: { startsWith: "designs/lark/" },
+      },
+      data: { status: "DELETED", deletedAt: new Date() },
+    });
+    replacedCount += legacyItems.length;
+  }
 
   for (const row of pendingRows) {
     const sheetRowKey = `LARK-${row.recordId}`;
@@ -130,11 +158,23 @@ export async function POST(request: Request) {
           sheetRowKey,
         },
       },
-      select: { id: true },
+      select: { id: true, status: true, design: { select: { id: true, storagePath: true } } },
     });
     if (exists) {
-      skippedCount++;
-      continue;
+      // Items imported by the old logic (wrong image: first attachment, not the
+      // transparent PNG) and not approved yet are re-imported cleanly.
+      const isLegacyImport =
+        exists.status !== "APPROVED" && exists.design.storagePath.startsWith("designs/lark/");
+      if (!isLegacyImport) {
+        skippedCount++;
+        continue;
+      }
+      await prisma.autoQueueItem.delete({ where: { id: exists.id } });
+      await prisma.design.update({
+        where: { id: exists.design.id },
+        data: { status: "DELETED", deletedAt: new Date() },
+      });
+      replacedCount++;
     }
 
     // Try matching existing design by name, or download from Trello attachment
@@ -143,7 +183,9 @@ export async function POST(request: Request) {
         tenantId: session.tenantId,
         storeId,
         name: { equals: row.ideaTitle, mode: "insensitive" },
+        status: "ACTIVE",
         deletedAt: null,
+        NOT: { storagePath: { startsWith: "designs/lark/" } },
       },
       select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true },
     });
@@ -157,19 +199,20 @@ export async function POST(request: Request) {
           shortLink,
           apiKey: trelloKey,
           token: trelloToken,
+          ideaTitle: row.ideaTitle,
         });
         if (attachments.length === 0) {
-          errors.push(`${row.ideaTitle}: Trello card ${shortLink} chưa có file ảnh PNG/JPG`);
+          errors.push(`${row.ideaTitle}: Trello card ${shortLink} chưa có file PNG tách nền (nền trong suốt)`);
           continue;
         }
-        hasDarkPair = attachments.length >= 2;
+        hasDarkPair = attachments.some((att) => att.isDark);
         const primary = attachments[0];
         const meta = await sharp(primary.buffer).metadata();
         const width = meta.width || 1000;
         const height = meta.height || 1200;
         const dpi = meta.density || 150;
 
-        const designKey = `designs/lark/${row.recordId}_${Date.now()}.png`;
+        const designKey = `designs/lark-png/${row.recordId}_${Date.now()}.png`;
         await storage.putBuffer(designKey, primary.buffer, primary.mimeType);
 
         design = await prisma.design.create({
@@ -266,7 +309,7 @@ export async function POST(request: Request) {
         : defaultColorNames;
     const selectedColors = filteredColors.length > 0 ? filteredColors : defaultColorNames.slice(0, 1);
 
-    const title = `${row.ideaTitle} Unisex Graphic Tee`;
+    const title = buildTshirtTitle(row.ideaTitle);
     const preflight = evaluatePreflightGates({
       title,
       dpi: effectiveDpi,
@@ -325,6 +368,7 @@ export async function POST(request: Request) {
     foundPending: pendingRows.length,
     importedCount,
     skippedCount,
+    replacedCount,
     errors,
   });
 }
