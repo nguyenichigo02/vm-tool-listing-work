@@ -27,10 +27,10 @@ export const DEFAULT_PRINT_WIDTH = 4200;
 export const DEFAULT_PRINT_HEIGHT = 4800;
 export const DEFAULT_PRINT_DPI = 300;
 /**
- * Vertical top margin ratio inside the front print area (10% of 4800px = 480px ≈ 1.6"),
- * placing chest graphics at the standard POD drop (~3"–3.5" below the collar) instead of glued to the collar.
+ * Subtle vertical top margin ratio inside the front print area (1.5% of 4800px = 72px),
+ * shifting trimmed artwork slightly below the collar without shrinking its size.
  */
-export const DEFAULT_TOP_OFFSET_RATIO = 0.1;
+export const DEFAULT_TOP_OFFSET_RATIO = 0.015;
 
 /**
  * Determine whether a design follows the STANDARD flow (already print-ready, e.g. 4200x4800 / 4500x5400)

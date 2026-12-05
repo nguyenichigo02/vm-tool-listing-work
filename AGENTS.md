@@ -54,6 +54,13 @@ async function writeData(path: string, data: Buffer) {
 - Never duplicate an import — if a module is imported at the top, use that binding everywhere in the file
 - For Node.js builtins, prefer `node:` prefix: `import { readFile } from "node:fs/promises"` (not `"fs/promises"`)
 
+## Deployment & Release Discipline
+
+- **Gom theo đợt (Batch before deploy):** Gom toàn bộ các lỗi và tinh chỉnh nhỏ vào cùng một nhánh `feat/*` hoặc `fix/*`, verify đầy đủ ở local (`unit tests` + `tsc --noEmit` + `next build`), báo kết quả để người dùng review/chốt xong rồi mới merge vào `main` và deploy 1 lần.
+- **Ngoại lệ Hotfix:** Chỉ deploy hotfix ngay lập tức khi có lỗi chặn hoàn toàn luồng làm việc (blocker) hoặc gây sai lệch dữ liệu đẩy lên **Shopify / Printify**.
+- **Chốt thông số UI nhỏ trước khi deploy:** Với các tinh chỉnh giao diện nhỏ (ví dụ: % căn chỉnh vị trí/kích thước mockup, khoảng cách, màu sắc), luôn trao đổi và chốt rõ thông số với người dùng (hoặc gom chung đợt sửa) trước khi deploy để tránh tốn nhiều lượt build/deploy lắt nhắt.
+- **An toàn `main`:** Không bao giờ `git push --force` lên `main` (VPS tự deploy bằng `git pull --ff-only`).
+
 <claude-mem-context>
 # Memory Context
 
