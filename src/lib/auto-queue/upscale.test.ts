@@ -24,7 +24,7 @@ test("detectDesignFlow honors explicit Sheet note even on larger images", () => 
   );
 });
 
-test("upscaleDesignToPrintSize applies default 10% top chest margin after auto-trim", async () => {
+test("upscaleDesignToPrintSize applies default 1.5% top chest offset after auto-trim", async () => {
   // Create a 200x100 solid red rectangle centered inside a 400x400 transparent PNG
   const redBox = await sharp({
     create: { width: 200, height: 100, channels: 4, background: { r: 220, g: 40, b: 40, alpha: 1 } },

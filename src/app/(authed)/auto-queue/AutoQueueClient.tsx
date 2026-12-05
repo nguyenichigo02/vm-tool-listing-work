@@ -1022,12 +1022,11 @@ export default function AutoQueueClient() {
                       const overlayStyle = region
                         ? {
                             left: `${(region.x / refW) * 100}%`,
-                            top: `${(region.y / refH) * 100}%`,
+                            top: `${(region.y / refH) * 100 + (item.flowType === "AI_UPSCALE" ? 0 : 1.5)}%`,
                             width: `${(region.width / refW) * 100}%`,
                             height: `${(region.height / refH) * 100}%`,
-                            paddingTop: item.flowType === "AI_UPSCALE" ? "0%" : "10%",
                           }
-                        : { left: "30%", top: "26%", width: "40%", height: "42%" };
+                        : { left: "30%", top: "23.5%", width: "40%", height: "42%" };
 
                       return (
                         <div className="p-3.5 pb-2">
@@ -1068,7 +1067,7 @@ export default function AutoQueueClient() {
                                     strokeLinejoin="round"
                                   />
                                 </svg>
-                                <div className="pointer-events-none absolute left-[32%] top-[28%] flex h-[40%] w-[36%] items-start justify-center">
+                                <div className="pointer-events-none absolute left-[32%] top-[25.5%] flex h-[40%] w-[36%] items-start justify-center">
                                   <img
                                     src={`/api/files/${activeDesignThumbKey}`}
                                     alt={useDarkArtwork ? item.darkDesign!.name : item.design.name}
