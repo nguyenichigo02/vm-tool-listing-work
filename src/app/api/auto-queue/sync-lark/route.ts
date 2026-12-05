@@ -32,6 +32,7 @@ import {
 } from "@/lib/auto-queue/upscale";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
+import { parseDesignName } from "@/lib/designs/design-pairing";
 import { getStorage } from "@/lib/storage/local-disk";
 
 const syncLarkSchema = z.object({
@@ -185,7 +186,7 @@ export async function POST(request: Request) {
         autoTrimmed: true,
         blockPrintifyMockups: true,
         design: {
-          select: { id: true, width: true, height: true, dpi: true, storagePath: true, previewPath: true },
+          select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true, previewPath: true },
         },
         darkDesign: {
           select: { id: true, width: true, height: true, dpi: true, storagePath: true, previewPath: true },
@@ -404,6 +405,13 @@ export async function POST(request: Request) {
                 },
                 select: { id: true },
               });
+              // Ensure primary light design carries "_ver sang" so Wizard pairs it cleanly with "_ver toi"
+              if (parseDesignName(exists.design.name)?.type !== "LIGHT") {
+                await prisma.design.update({
+                  where: { id: exists.design.id },
+                  data: { name: `${row.ideaTitle}_ver sang` },
+                });
+              }
               const rePreflight = evaluatePreflightGates({
                 title: exists.title,
                 dpi: exists.design.dpi,
