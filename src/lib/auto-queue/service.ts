@@ -1,6 +1,13 @@
 import { prisma } from "@/lib/db";
+import { classifyColorHex } from "@/lib/designs/color-classifier";
+import {
+  loadColorGroupOverrideMap,
+  resolveEffectiveColorGroupValue,
+} from "@/lib/designs/color-group-overrides";
+import { enrichColorHex } from "@/lib/printify/color-hex";
 import {
   type ColorTone,
+  computeMaxColorsForSizes,
   DEFAULT_TRADEMARK_BLACKLIST,
   inferToneFromHex,
 } from "./preflight";
@@ -27,24 +34,135 @@ export async function getOrCreateAutoQueueConfig(tenantId: string, storeId: stri
   });
 }
 
-export async function getStoreColorToneMap(storeId: string): Promise<{
+function resolveWizardColorTone(
+  name: string,
+  hex: string,
+  storeColorGroup: string | null,
+  globalOverrides: Map<string, ColorTone>,
+): ColorTone {
+  const effective = resolveEffectiveColorGroupValue({
+    colorName: name,
+    storeColorGroup,
+    globalOverrides,
+  });
+  if (effective === "light" || effective === "dark") return effective;
+  try {
+    return classifyColorHex(hex);
+  } catch {
+    return inferToneFromHex(hex, storeColorGroup);
+  }
+}
+
+export async function getStoreColorToneMap(
+  storeId: string,
+  tenantId?: string,
+  templateId?: string | null,
+): Promise<{
   colors: Array<{ id: string; name: string; hex: string; tone: ColorTone }>;
+  allStoreColors: Array<{ id: string; name: string; hex: string; tone: ColorTone }>;
   toneMap: Record<string, ColorTone>;
 }> {
-  const rows = await prisma.storeColor.findMany({
-    where: { storeId, enabled: true },
-    orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
-    select: { id: true, name: true, hex: true, colorGroup: true },
-  });
+  const [rows, globalOverrides, templateColors] = await Promise.all([
+    prisma.storeColor.findMany({
+      where: { storeId, enabled: true },
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      select: { id: true, name: true, hex: true, colorGroup: true },
+    }),
+    tenantId ? loadColorGroupOverrideMap(tenantId) : Promise.resolve(new Map<string, ColorTone>()),
+    templateId
+      ? prisma.templateColor.findMany({
+          where: { templateId, color: { enabled: true } },
+          orderBy: { sortOrder: "asc" },
+          select: { color: { select: { id: true, name: true, hex: true, colorGroup: true } } },
+        })
+      : Promise.resolve([]),
+  ]);
 
   const toneMap: Record<string, ColorTone> = {};
-  const colors = rows.map((row) => {
-    const tone = inferToneFromHex(row.hex, row.colorGroup);
+  const allStoreColors = rows.map((row) => {
+    const hex = enrichColorHex(row.name, row.hex);
+    const tone = resolveWizardColorTone(row.name, hex, row.colorGroup, globalOverrides);
     toneMap[row.name] = tone;
-    return { id: row.id, name: row.name, hex: row.hex, tone };
+    return { id: row.id, name: row.name, hex, tone };
   });
 
-  return { colors, toneMap };
+  const colors =
+    templateColors.length > 0
+      ? templateColors.map((entry) => {
+          const hex = enrichColorHex(entry.color.name, entry.color.hex);
+          const tone = resolveWizardColorTone(
+            entry.color.name,
+            hex,
+            entry.color.colorGroup,
+            globalOverrides,
+          );
+          toneMap[entry.color.name] = tone;
+          return { id: entry.color.id, name: entry.color.name, hex, tone };
+        })
+      : allStoreColors;
+
+  return { colors, allStoreColors, toneMap };
+}
+
+export async function getTemplateWizardDefaults(storeId: string, templateId?: string | null) {
+  const template = templateId
+    ? await prisma.storeMockupTemplate.findFirst({
+        where: { id: templateId, storeId },
+        select: {
+          id: true,
+          name: true,
+          blueprintTitle: true,
+          enabledSizes: true,
+          enabledSizesByColor: true,
+          defaultPlacement: true,
+          basePriceUsd: true,
+          priceBySizeDefault: true,
+          defaultTags: true,
+          defaultCollections: true,
+          defaultMockupSource: true,
+          colors: {
+            where: { color: { enabled: true } },
+            orderBy: { sortOrder: "asc" },
+            select: { color: { select: { id: true, name: true } } },
+          },
+        },
+      })
+    : await prisma.storeMockupTemplate.findFirst({
+        where: { storeId },
+        orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
+        select: {
+          id: true,
+          name: true,
+          blueprintTitle: true,
+          enabledSizes: true,
+          enabledSizesByColor: true,
+          defaultPlacement: true,
+          basePriceUsd: true,
+          priceBySizeDefault: true,
+          defaultTags: true,
+          defaultCollections: true,
+          defaultMockupSource: true,
+          colors: {
+            where: { color: { enabled: true } },
+            orderBy: { sortOrder: "asc" },
+            select: { color: { select: { id: true, name: true } } },
+          },
+        },
+      });
+
+  const maxColors = computeMaxColorsForSizes(template?.enabledSizes.length || 8);
+  const templateColorNames = (template?.colors ?? [])
+    .map((entry) => entry.color.name)
+    .slice(0, maxColors);
+
+  return {
+    template,
+    maxColors,
+    templateColorNames,
+    defaultTags: template?.defaultTags ?? [],
+    defaultCollections: template?.defaultCollections ?? [],
+    basePriceUsd: template?.basePriceUsd ? Number(template.basePriceUsd) : null,
+  };
 }
 
 export function extractDarkPairBase(name: string): { mode: "light" | "dark" | null; base: string } {

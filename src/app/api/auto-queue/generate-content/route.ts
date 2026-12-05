@@ -29,7 +29,7 @@ export async function POST(request: Request) {
   const { storeId, itemIds } = parsed.data;
   const [config, { toneMap }, items, templates] = await Promise.all([
     getOrCreateAutoQueueConfig(session.tenantId, storeId),
-    getStoreColorToneMap(storeId),
+    getStoreColorToneMap(storeId, session.tenantId),
     prisma.autoQueueItem.findMany({
       where: { id: { in: itemIds }, tenantId: session.tenantId, storeId },
       include: {

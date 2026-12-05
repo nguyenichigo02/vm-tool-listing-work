@@ -16,7 +16,15 @@ import { prisma } from "@/lib/db";
 
 const patchItemSchema = z.object({
   action: z
-    .enum(["update", "fix_trademark", "fix_light_colors", "recheck", "reject", "restore"])
+    .enum([
+      "update",
+      "fix_trademark",
+      "fix_light_colors",
+      "ignore_warning",
+      "recheck",
+      "reject",
+      "restore",
+    ])
     .default("update"),
   title: z.string().min(1).max(255).optional(),
   descriptionHtml: z.string().max(12000).optional(),
@@ -107,7 +115,7 @@ export async function PATCH(
 
   const [config, { colors: storeColors, toneMap }, template] = await Promise.all([
     getOrCreateAutoQueueConfig(session.tenantId, item.storeId),
-    getStoreColorToneMap(item.storeId),
+    getStoreColorToneMap(item.storeId, session.tenantId, item.templateId),
     item.templateId
       ? prisma.storeMockupTemplate.findFirst({
           where: { id: item.templateId, storeId: item.storeId },
@@ -131,6 +139,10 @@ export async function PATCH(
     );
   }
 
+  const prevGates = (item.gates ?? {}) as Record<string, unknown>;
+  const keepIgnoredWarning =
+    action === "ignore_warning" || (action === "update" && prevGates.ignoredWarning === true);
+
   const preflight = evaluatePreflightGates({
     title: nextTitle,
     dpi: item.design.dpi,
@@ -146,6 +158,17 @@ export async function PATCH(
     blockPrintifyMockups: item.blockPrintifyMockups,
   });
 
+  const bypassFlagged = keepIgnoredWarning && preflight.status === "FLAGGED";
+  const finalStatus = bypassFlagged ? "READY_DRAFT" : preflight.status;
+  const finalGates = bypassFlagged
+    ? {
+        ...preflight.gates,
+        dpi: preflight.gates.dpi === "warn" ? "pass" : preflight.gates.dpi,
+        pair: preflight.gates.pair === "warn" ? "pass" : preflight.gates.pair,
+        ignoredWarning: true,
+      }
+    : preflight.gates;
+
   const updated = await prisma.autoQueueItem.update({
     where: { id: item.id },
     data: {
@@ -157,14 +180,25 @@ export async function PATCH(
       altText: altText !== undefined ? altText.trim() : item.altText,
       retailPriceUsd: nextPrice,
       selectedColors: nextColors,
-      status: preflight.status,
-      gates: preflight.gates as unknown as object,
-      issueType: preflight.issueType,
-      flaggedKeyword: preflight.flaggedKeyword,
-      issueMessage: preflight.issueMessage,
+      status: finalStatus,
+      gates: finalGates as unknown as object,
+      issueType: bypassFlagged ? null : preflight.issueType,
+      flaggedKeyword: bypassFlagged ? null : preflight.flaggedKeyword,
+      issueMessage: bypassFlagged ? null : preflight.issueMessage,
     },
     include: {
       design: {
+        select: {
+          id: true,
+          name: true,
+          previewPath: true,
+          storagePath: true,
+          width: true,
+          height: true,
+          dpi: true,
+        },
+      },
+      darkDesign: {
         select: {
           id: true,
           name: true,

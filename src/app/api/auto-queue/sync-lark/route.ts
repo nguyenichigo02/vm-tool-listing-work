@@ -20,6 +20,7 @@ import {
 import {
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
+  getTemplateWizardDefaults,
 } from "@/lib/auto-queue/service";
 import {
   DEFAULT_PRINT_DPI,
@@ -76,10 +77,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const [config, { colors: storeColors, toneMap }] = await Promise.all([
-    getOrCreateAutoQueueConfig(session.tenantId, storeId),
-    getStoreColorToneMap(storeId),
-  ]);
+  const config = await getOrCreateAutoQueueConfig(session.tenantId, storeId);
 
   if (!config.larkWikiToken || !config.larkTableId) {
     return NextResponse.json(
@@ -88,24 +86,24 @@ export async function POST(request: Request) {
     );
   }
 
-  const defaultTemplate = config.defaultTemplateId
-    ? await prisma.storeMockupTemplate.findFirst({
-        where: { id: config.defaultTemplateId, storeId },
-        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true, defaultTags: true },
-      })
-    : await prisma.storeMockupTemplate.findFirst({
-        where: { storeId },
-        orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
-        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true, defaultTags: true },
-      });
+  const [{ colors: storeColors, allStoreColors, toneMap }, wizardDefaults] = await Promise.all([
+    getStoreColorToneMap(storeId, session.tenantId, config.defaultTemplateId),
+    getTemplateWizardDefaults(storeId, config.defaultTemplateId),
+  ]);
 
-  const templateDefaultTags = defaultTemplate?.defaultTags ?? [];
+  const defaultTemplate = wizardDefaults.template;
+  const templateDefaultTags = wizardDefaults.defaultTags;
+  const templateDefaultCollections = wizardDefaults.defaultCollections;
   const productTypeForAi = defaultTemplate?.blueprintTitle || defaultTemplate?.name || "Unisex T-Shirt";
   const aiProviderInfo = await getAiProvider(session.tenantId).catch(() => null);
 
-  const maxColors = computeMaxColorsForSizes(defaultTemplate?.enabledSizes.length || 8);
-  const defaultColorNames = storeColors.slice(0, Math.min(8, maxColors)).map((c) => c.name);
-  const defaultPrice = Math.max(24.99, Number(store.defaultPriceUsd) || 32.99);
+  const maxColors = wizardDefaults.maxColors;
+  const defaultColorNames =
+    wizardDefaults.templateColorNames.length > 0
+      ? wizardDefaults.templateColorNames
+      : storeColors.slice(0, maxColors).map((c) => c.name);
+  const legacyFirst8Colors = allStoreColors.slice(0, Math.min(8, maxColors)).map((c) => c.name);
+  const defaultPrice = wizardDefaults.basePriceUsd ?? (Number(store.defaultPriceUsd) || 32.99);
 
   let pendingRows;
   try {
@@ -178,13 +176,20 @@ export async function POST(request: Request) {
         status: true,
         title: true,
         tags: true,
+        collections: true,
+        gates: true,
         darkDesignId: true,
         selectedColors: true,
         retailPriceUsd: true,
         costPriceUsd: true,
         autoTrimmed: true,
         blockPrintifyMockups: true,
-        design: { select: { id: true, dpi: true, storagePath: true, previewPath: true } },
+        design: {
+          select: { id: true, width: true, height: true, dpi: true, storagePath: true, previewPath: true },
+        },
+        darkDesign: {
+          select: { id: true, width: true, height: true, dpi: true, storagePath: true, previewPath: true },
+        },
       },
     });
     if (exists) {
@@ -194,18 +199,152 @@ export async function POST(request: Request) {
           exists.design.storagePath.startsWith("designs/lark/") ||
           Boolean(exists.design.previewPath?.startsWith("designs/lark/")));
       if (!isLegacyImport) {
-        // Replace legacy hardcoded fallback tags with Wizard template defaultTags on unapproved items
-        const isLegacyHardcodedTags =
-          exists.tags.length === 4 &&
-          exists.tags[0] === "T-shirts" &&
-          exists.tags[1] === "DTG" &&
-          exists.tags[2] === "Unisex" &&
-          exists.tags[3] === "Cotton";
-        if (exists.status !== "APPROVED" && isLegacyHardcodedTags) {
-          await prisma.autoQueueItem.update({
-            where: { id: exists.id },
-            data: { tags: templateDefaultTags },
+        // Sync unapproved items with Wizard template defaults (tags, collections, colors, & accurate tone preflight)
+        if (exists.status !== "APPROVED") {
+          const isLegacyHardcodedTags =
+            exists.tags.length === 4 &&
+            exists.tags[0] === "T-shirts" &&
+            exists.tags[1] === "DTG" &&
+            exists.tags[2] === "Unisex" &&
+            exists.tags[3] === "Cotton";
+          const isLegacyCollections =
+            (exists.collections.length === 1 &&
+              (exists.collections[0] === "New Arrivals" ||
+                (row.collection && exists.collections[0] === row.collection))) &&
+            JSON.stringify(exists.collections) !== JSON.stringify(templateDefaultCollections);
+          const isLegacyFirst8Colors =
+            legacyFirst8Colors.length > 0 &&
+            exists.selectedColors.length === legacyFirst8Colors.length &&
+            exists.selectedColors.every((c, idx) => c === legacyFirst8Colors[idx]) &&
+            JSON.stringify(exists.selectedColors) !== JSON.stringify(defaultColorNames);
+
+          const nextColorsForExisting = isLegacyFirst8Colors
+            ? (() => {
+                const ex = parseExcludedColorsFromNote(row.note, row.storeTitleNote);
+                const filt =
+                  ex.length > 0
+                    ? defaultColorNames.filter((c) => !ex.includes(c.toLowerCase()))
+                    : defaultColorNames;
+                return filt.length > 0 ? filt : defaultColorNames.slice(0, 1);
+              })()
+            : exists.selectedColors;
+
+          // Normalize any existing unapproved design / darkDesign whose canvas is not exact 4200x4800
+          if (
+            exists.design.width !== DEFAULT_PRINT_WIDTH ||
+            exists.design.height !== DEFAULT_PRINT_HEIGHT
+          ) {
+            try {
+              const rawBuf = await storage.getBuffer(exists.design.storagePath);
+              const scaled = await upscaleDesignToPrintSize({
+                inputBuffer: rawBuf,
+                targetWidth: DEFAULT_PRINT_WIDTH,
+                targetHeight: DEFAULT_PRINT_HEIGHT,
+                targetDpi: DEFAULT_PRINT_DPI,
+                autoTrim: config.autoTrimWhitespace,
+              });
+              const scaledKey = `designs/upscaled/${exists.design.id}_${scaled.width}x${scaled.height}.png`;
+              await storage.putBuffer(scaledKey, scaled.buffer, "image/png");
+              await prisma.design.update({
+                where: { id: exists.design.id },
+                data: {
+                  storagePath: scaledKey,
+                  previewPath: scaledKey,
+                  width: scaled.width,
+                  height: scaled.height,
+                  dpi: scaled.dpi,
+                  fileSizeBytes: scaled.buffer.length,
+                },
+              });
+              exists.design.dpi = scaled.dpi;
+              exists.design.width = scaled.width;
+              exists.design.height = scaled.height;
+              exists.design.storagePath = scaledKey;
+            } catch (normErr) {
+              console.warn("[LarkSync] Existing design 4200x4800 normalize warning:", normErr);
+            }
+          }
+          if (
+            exists.darkDesign &&
+            (exists.darkDesign.width !== DEFAULT_PRINT_WIDTH ||
+              exists.darkDesign.height !== DEFAULT_PRINT_HEIGHT)
+          ) {
+            try {
+              const darkRawBuf = await storage.getBuffer(exists.darkDesign.storagePath);
+              const darkScaled = await upscaleDesignToPrintSize({
+                inputBuffer: darkRawBuf,
+                targetWidth: DEFAULT_PRINT_WIDTH,
+                targetHeight: DEFAULT_PRINT_HEIGHT,
+                targetDpi: DEFAULT_PRINT_DPI,
+                autoTrim: config.autoTrimWhitespace,
+              });
+              const darkScaledKey = `designs/upscaled/${exists.darkDesign.id}_${darkScaled.width}x${darkScaled.height}.png`;
+              await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");
+              await prisma.design.update({
+                where: { id: exists.darkDesign.id },
+                data: {
+                  storagePath: darkScaledKey,
+                  previewPath: darkScaledKey,
+                  width: darkScaled.width,
+                  height: darkScaled.height,
+                  dpi: darkScaled.dpi,
+                  fileSizeBytes: darkScaled.buffer.length,
+                },
+              });
+            } catch (normErr) {
+              console.warn("[LarkSync] Existing darkDesign 4200x4800 normalize warning:", normErr);
+            }
+          }
+
+          const reEval = evaluatePreflightGates({
+            title: exists.title,
+            dpi: exists.design.dpi,
+            minDpi: config.minDpi,
+            selectedColors: nextColorsForExisting,
+            colorToneMap: toneMap,
+            hasDarkPair: Boolean(exists.darkDesignId),
+            trademarkBlacklist: config.trademarkBlacklist,
+            retailPriceUsd: exists.retailPriceUsd,
+            costPriceUsd: exists.costPriceUsd,
+            minMarginUsd: Number(config.minMarginUsd),
+            autoTrimmed: exists.autoTrimmed,
+            blockPrintifyMockups: exists.blockPrintifyMockups,
           });
+
+          const prevIgnored =
+            Boolean((exists.gates as Record<string, unknown> | null)?.ignoredWarning);
+          const bypassFlagged = prevIgnored && reEval.status === "FLAGGED";
+          const finalStatus = bypassFlagged ? "READY_DRAFT" : reEval.status;
+          const finalGates = bypassFlagged
+            ? {
+                ...reEval.gates,
+                dpi: reEval.gates.dpi === "warn" ? "pass" : reEval.gates.dpi,
+                pair: reEval.gates.pair === "warn" ? "pass" : reEval.gates.pair,
+                ignoredWarning: true,
+              }
+            : reEval.gates;
+
+          const needsUpdate =
+            isLegacyHardcodedTags ||
+            isLegacyCollections ||
+            isLegacyFirst8Colors ||
+            finalStatus !== exists.status;
+
+          if (needsUpdate) {
+            await prisma.autoQueueItem.update({
+              where: { id: exists.id },
+              data: {
+                ...(isLegacyHardcodedTags ? { tags: templateDefaultTags } : {}),
+                ...(isLegacyCollections ? { collections: templateDefaultCollections } : {}),
+                ...(isLegacyFirst8Colors ? { selectedColors: nextColorsForExisting } : {}),
+                status: finalStatus,
+                gates: finalGates as unknown as object,
+                issueType: bypassFlagged ? null : reEval.issueType,
+                flaggedKeyword: bypassFlagged ? null : reEval.flaggedKeyword,
+                issueMessage: bypassFlagged ? null : reEval.issueMessage,
+              },
+            });
+          }
         }
 
         // Backfill missing ver_toi (darkDesignId) on already-imported unapproved items
@@ -227,11 +366,27 @@ export async function POST(request: Request) {
             const darkAtt = atts.find((a) => a.isDark);
             if (darkAtt) {
               const dMeta = await sharp(darkAtt.buffer, { limitInputPixels: false }).metadata();
-              const dWidth = dMeta.width || 1000;
-              const dHeight = dMeta.height || 1200;
-              const dDpi = dMeta.density || 150;
-              const darkKey = `designs/lark-png/${row.recordId}_dark_${Date.now()}.png`;
-              await storage.putBuffer(darkKey, darkAtt.buffer, darkAtt.mimeType);
+              let dWidth = dMeta.width || 1000;
+              let dHeight = dMeta.height || 1200;
+              let dDpi = dMeta.density || 150;
+              let darkBuffer = darkAtt.buffer;
+              let darkMime = darkAtt.mimeType;
+              if (dWidth !== DEFAULT_PRINT_WIDTH || dHeight !== DEFAULT_PRINT_HEIGHT) {
+                const darkScaled = await upscaleDesignToPrintSize({
+                  inputBuffer: darkAtt.buffer,
+                  targetWidth: DEFAULT_PRINT_WIDTH,
+                  targetHeight: DEFAULT_PRINT_HEIGHT,
+                  targetDpi: DEFAULT_PRINT_DPI,
+                  autoTrim: config.autoTrimWhitespace,
+                });
+                darkBuffer = darkScaled.buffer;
+                darkMime = "image/png";
+                dWidth = darkScaled.width;
+                dHeight = darkScaled.height;
+                dDpi = darkScaled.dpi;
+              }
+              const darkKey = `designs/upscaled/${row.recordId}_dark_${dWidth}x${dHeight}_${Date.now()}.png`;
+              await storage.putBuffer(darkKey, darkBuffer, darkMime);
               const darkDesignRow = await prisma.design.create({
                 data: {
                   tenantId: session.tenantId,
@@ -244,8 +399,8 @@ export async function POST(request: Request) {
                   width: dWidth,
                   height: dHeight,
                   dpi: dDpi,
-                  fileSizeBytes: darkAtt.buffer.length,
-                  mimeType: darkAtt.mimeType,
+                  fileSizeBytes: darkBuffer.length,
+                  mimeType: darkMime,
                 },
                 select: { id: true },
               });
@@ -418,7 +573,12 @@ export async function POST(request: Request) {
       summary: `ORIGINAL ${design.width}x${design.height}`,
     };
 
-    if (flowType === "AI_UPSCALE") {
+    const needsPrimaryNormalize =
+      flowType === "AI_UPSCALE" ||
+      design.width !== DEFAULT_PRINT_WIDTH ||
+      design.height !== DEFAULT_PRINT_HEIGHT;
+
+    if (needsPrimaryNormalize) {
       try {
         const rawBuf = await storage.getBuffer(design.storagePath);
         const scaled = await upscaleDesignToPrintSize({
@@ -456,33 +616,38 @@ export async function POST(request: Request) {
       } catch (err) {
         console.warn("[LarkSync] Upscale fallback warning:", err);
       }
+    }
 
-      if (darkDesign) {
-        try {
-          const darkRawBuf = await storage.getBuffer(darkDesign.storagePath);
-          const darkScaled = await upscaleDesignToPrintSize({
-            inputBuffer: darkRawBuf,
-            targetWidth: DEFAULT_PRINT_WIDTH,
-            targetHeight: DEFAULT_PRINT_HEIGHT,
-            targetDpi: DEFAULT_PRINT_DPI,
-            autoTrim: config.autoTrimWhitespace,
-          });
-          const darkScaledKey = `designs/upscaled/${darkDesign.id}_${darkScaled.width}x${darkScaled.height}.png`;
-          await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");
-          await prisma.design.update({
-            where: { id: darkDesign.id },
-            data: {
-              storagePath: darkScaledKey,
-              previewPath: darkScaledKey,
-              width: darkScaled.width,
-              height: darkScaled.height,
-              dpi: darkScaled.dpi,
-              fileSizeBytes: darkScaled.buffer.length,
-            },
-          });
-        } catch (err) {
-          console.warn("[LarkSync] Dark pair upscale warning:", err);
-        }
+    if (
+      darkDesign &&
+      (flowType === "AI_UPSCALE" ||
+        darkDesign.width !== DEFAULT_PRINT_WIDTH ||
+        darkDesign.height !== DEFAULT_PRINT_HEIGHT)
+    ) {
+      try {
+        const darkRawBuf = await storage.getBuffer(darkDesign.storagePath);
+        const darkScaled = await upscaleDesignToPrintSize({
+          inputBuffer: darkRawBuf,
+          targetWidth: DEFAULT_PRINT_WIDTH,
+          targetHeight: DEFAULT_PRINT_HEIGHT,
+          targetDpi: DEFAULT_PRINT_DPI,
+          autoTrim: config.autoTrimWhitespace,
+        });
+        const darkScaledKey = `designs/upscaled/${darkDesign.id}_${darkScaled.width}x${darkScaled.height}.png`;
+        await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");
+        await prisma.design.update({
+          where: { id: darkDesign.id },
+          data: {
+            storagePath: darkScaledKey,
+            previewPath: darkScaledKey,
+            width: darkScaled.width,
+            height: darkScaled.height,
+            dpi: darkScaled.dpi,
+            fileSizeBytes: darkScaled.buffer.length,
+          },
+        });
+      } catch (err) {
+        console.warn("[LarkSync] Dark pair upscale warning:", err);
       }
     }
 
@@ -495,12 +660,12 @@ export async function POST(request: Request) {
     const selectedColors = filteredColors.length > 0 ? filteredColors : defaultColorNames.slice(0, 1);
 
     const title = buildTshirtTitle(row.ideaTitle);
-    const defaultCollections = row.collection ? [row.collection] : ["New Arrivals"];
+    const defaultCollections = [...templateDefaultCollections];
     let descriptionHtml = formatDescriptionHtml(
       `<p>Original <strong>${row.ideaTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
     );
     const tags = [...templateDefaultTags];
-    let collections = defaultCollections;
+    const collections = defaultCollections;
     let altText = "";
     let aiGenerated = false;
 
@@ -521,7 +686,6 @@ export async function POST(request: Request) {
           fallbackAltText: `${title} graphic design`,
         });
         descriptionHtml = seo.descriptionHtml;
-        collections = seo.collections;
         altText = seo.altText;
         aiGenerated = true;
       } catch (aiErr) {
