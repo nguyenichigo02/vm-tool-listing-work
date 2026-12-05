@@ -103,6 +103,7 @@ export async function upscaleDesignToPrintSize(params: {
 
   pipeline = pipeline.resize(targetWidth, targetHeight, {
     fit: "contain",
+    position: "top",
     kernel: "lanczos3",
     background: { r: 0, g: 0, b: 0, alpha: 0 },
   });

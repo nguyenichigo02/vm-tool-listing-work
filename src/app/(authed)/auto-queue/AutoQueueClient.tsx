@@ -109,6 +109,15 @@ interface QueueItemDto {
     height: number;
     dpi: number | null;
   };
+  darkDesign?: {
+    id: string;
+    name: string;
+    previewPath: string | null;
+    storagePath: string;
+    width: number;
+    height: number;
+    dpi: number | null;
+  } | null;
 }
 
 interface WinnerDto {
@@ -531,9 +540,18 @@ export default function AutoQueueClient() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Không tạo được AI SEO Content");
-      toast.success(
-        `Đã sync AI SEO cho ${json.generatedCount} mẫu (${json.provider}/${json.model}${json.cacheHits ? ` · ${json.cacheHits} cache` : ""})`,
-      );
+      const errList = Array.isArray(json.errors) ? (json.errors as string[]) : [];
+      if (json.generatedCount === 0 && errList.length > 0) {
+        toast.error(`AI SEO thất bại (${json.provider}/${json.model}): ${errList[0]}`);
+      } else if (errList.length > 0) {
+        toast.warning(
+          `Đã tạo AI SEO cho ${json.generatedCount} mẫu, nhưng có ${errList.length} lỗi: ${errList[0]}`,
+        );
+      } else {
+        toast.success(
+          `Đã sync AI SEO cho ${json.generatedCount} mẫu (${json.provider}/${json.model}${json.cacheHits ? ` · ${json.cacheHits} cache` : ""})`,
+        );
+      }
       if (Array.isArray(json.updatedItems) && json.updatedItems.length > 0) {
         const updatedList = json.updatedItems as QueueItemDto[];
         patchItemsInState(updatedList);
@@ -989,6 +1007,11 @@ export default function AutoQueueClient() {
                           : item.selectedColors[0] || "";
                       const activeColorMeta = colorByName.get(activeColor);
                       const shirtHex = activeColorMeta?.hex || "#e5e7eb";
+                      const useDarkArtwork =
+                        activeColorMeta?.tone === "dark" && Boolean(item.darkDesign);
+                      const activeDesignThumbKey = useDarkArtwork
+                        ? item.darkDesign!.previewPath || item.darkDesign!.storagePath
+                        : thumbKey;
                       const mockupMap = data?.mockupByColor ?? {};
                       const mockup =
                         (activeColor ? mockupMap[activeColor.trim().toLowerCase()] : undefined) ??
@@ -1003,7 +1026,7 @@ export default function AutoQueueClient() {
                             width: `${(region.width / refW) * 100}%`,
                             height: `${(region.height / refH) * 100}%`,
                           }
-                        : { left: "30%", top: "25%", width: "40%", height: "42%" };
+                        : { left: "30%", top: "22%", width: "40%", height: "42%" };
 
                       return (
                         <div className="p-3.5 pb-2">
@@ -1019,12 +1042,12 @@ export default function AutoQueueClient() {
                                   className="h-full w-full object-contain"
                                 />
                                 <div
-                                  className="pointer-events-none absolute flex items-center justify-center"
+                                  className="pointer-events-none absolute flex items-start justify-center"
                                   style={overlayStyle}
                                 >
                                   <img
-                                    src={`/api/files/${thumbKey}`}
-                                    alt={item.design.name}
+                                    src={`/api/files/${activeDesignThumbKey}`}
+                                    alt={useDarkArtwork ? item.darkDesign!.name : item.design.name}
                                     className="max-h-full max-w-full object-contain"
                                   />
                                 </div>
@@ -1044,10 +1067,10 @@ export default function AutoQueueClient() {
                                     strokeLinejoin="round"
                                   />
                                 </svg>
-                                <div className="pointer-events-none absolute left-[32%] top-[27%] flex h-[40%] w-[36%] items-center justify-center">
+                                <div className="pointer-events-none absolute left-[32%] top-[24%] flex h-[40%] w-[36%] items-start justify-center">
                                   <img
-                                    src={`/api/files/${thumbKey}`}
-                                    alt={item.design.name}
+                                    src={`/api/files/${activeDesignThumbKey}`}
+                                    alt={useDarkArtwork ? item.darkDesign!.name : item.design.name}
                                     className="max-h-full max-w-full object-contain"
                                   />
                                 </div>
@@ -1055,7 +1078,13 @@ export default function AutoQueueClient() {
                             )}
                             <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-neutral-900/80 px-2 py-0.5 text-[10px] font-bold text-lime-300">
                               <ShieldCheck size={11} /> {activeColor || "Tool Mockup"}
+                              {item.darkDesign ? (useDarkArtwork ? " · ver tối" : " · ver sáng") : ""}
                             </span>
+                            {item.darkDesign && (
+                              <span className="absolute top-2 left-2 rounded-md bg-emerald-600/90 px-2 py-0.5 text-[10px] font-bold text-white">
+                                Cặp Sáng + Tối
+                              </span>
+                            )}
                             {item.autoTrimmed && (
                               <span className="absolute top-2 right-2 rounded-md bg-neutral-900/75 px-2 py-0.5 text-[10px] font-bold text-white">
                                 Auto-Trim

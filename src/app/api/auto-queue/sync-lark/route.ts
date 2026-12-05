@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import sharp from "sharp";
 import { z } from "zod";
+import { parseAIError } from "@/lib/ai/errors";
+import { getAiProvider } from "@/lib/ai/factory";
 import { requireFeature } from "@/lib/auth/guards";
+import { generateQueueItemSeo } from "@/lib/auto-queue/ai-seo";
 import { resolveAutoQueueCredentials } from "@/lib/auto-queue/credentials";
 import {
   buildTshirtTitle,
@@ -88,13 +91,16 @@ export async function POST(request: Request) {
   const defaultTemplate = config.defaultTemplateId
     ? await prisma.storeMockupTemplate.findFirst({
         where: { id: config.defaultTemplateId, storeId },
-        select: { id: true, enabledSizes: true },
+        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true },
       })
     : await prisma.storeMockupTemplate.findFirst({
         where: { storeId },
         orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
-        select: { id: true, enabledSizes: true },
+        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true },
       });
+
+  const productTypeForAi = defaultTemplate?.blueprintTitle || defaultTemplate?.name || "Unisex T-Shirt";
+  const aiProviderInfo = await getAiProvider(session.tenantId).catch(() => null);
 
   const maxColors = computeMaxColorsForSizes(defaultTemplate?.enabledSizes.length || 8);
   const defaultColorNames = storeColors.slice(0, Math.min(8, maxColors)).map((c) => c.name);
@@ -170,7 +176,13 @@ export async function POST(request: Request) {
         id: true,
         status: true,
         title: true,
-        design: { select: { id: true, storagePath: true, previewPath: true } },
+        darkDesignId: true,
+        selectedColors: true,
+        retailPriceUsd: true,
+        costPriceUsd: true,
+        autoTrimmed: true,
+        blockPrintifyMockups: true,
+        design: { select: { id: true, dpi: true, storagePath: true, previewPath: true } },
       },
     });
     if (exists) {
@@ -180,6 +192,78 @@ export async function POST(request: Request) {
           exists.design.storagePath.startsWith("designs/lark/") ||
           Boolean(exists.design.previewPath?.startsWith("designs/lark/")));
       if (!isLegacyImport) {
+        // Backfill missing ver_toi (darkDesignId) on already-imported unapproved items
+        const existingShortLink = parseTrelloShortLink(row.linkDesign);
+        if (
+          exists.status !== "APPROVED" &&
+          !exists.darkDesignId &&
+          existingShortLink &&
+          trelloKey &&
+          trelloToken
+        ) {
+          try {
+            const atts = await fetchTrelloCardImageAttachments({
+              shortLink: existingShortLink,
+              apiKey: trelloKey,
+              token: trelloToken,
+              ideaTitle: row.ideaTitle,
+            });
+            const darkAtt = atts.find((a) => a.isDark);
+            if (darkAtt) {
+              const dMeta = await sharp(darkAtt.buffer, { limitInputPixels: false }).metadata();
+              const dWidth = dMeta.width || 1000;
+              const dHeight = dMeta.height || 1200;
+              const dDpi = dMeta.density || 150;
+              const darkKey = `designs/lark-png/${row.recordId}_dark_${Date.now()}.png`;
+              await storage.putBuffer(darkKey, darkAtt.buffer, darkAtt.mimeType);
+              const darkDesignRow = await prisma.design.create({
+                data: {
+                  tenantId: session.tenantId,
+                  storeId,
+                  ownerUserId: session.id,
+                  name: `${row.ideaTitle}_ver toi`,
+                  originalFilename: darkAtt.name,
+                  storagePath: darkKey,
+                  previewPath: darkKey,
+                  width: dWidth,
+                  height: dHeight,
+                  dpi: dDpi,
+                  fileSizeBytes: darkAtt.buffer.length,
+                  mimeType: darkAtt.mimeType,
+                },
+                select: { id: true },
+              });
+              const rePreflight = evaluatePreflightGates({
+                title: exists.title,
+                dpi: exists.design.dpi,
+                minDpi: config.minDpi,
+                selectedColors: exists.selectedColors,
+                colorToneMap: toneMap,
+                hasDarkPair: true,
+                trademarkBlacklist: config.trademarkBlacklist,
+                retailPriceUsd: exists.retailPriceUsd,
+                costPriceUsd: exists.costPriceUsd,
+                minMarginUsd: Number(config.minMarginUsd),
+                autoTrimmed: exists.autoTrimmed,
+                blockPrintifyMockups: exists.blockPrintifyMockups,
+              });
+              await prisma.autoQueueItem.update({
+                where: { id: exists.id },
+                data: {
+                  darkDesignId: darkDesignRow.id,
+                  status: rePreflight.status,
+                  gates: rePreflight.gates as unknown as object,
+                  issueType: rePreflight.issueType,
+                  flaggedKeyword: rePreflight.flaggedKeyword,
+                  issueMessage: rePreflight.issueMessage,
+                },
+              });
+              replacedCount++;
+            }
+          } catch {
+            // non-fatal backfill attempt
+          }
+        }
         skippedCount++;
         continue;
       }
@@ -207,7 +291,14 @@ export async function POST(request: Request) {
       select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true },
     });
 
-    let hasDarkPair = false;
+    let darkDesign: {
+      id: string;
+      name: string;
+      width: number;
+      height: number;
+      dpi: number | null;
+      storagePath: string;
+    } | null = null;
     const shortLink = parseTrelloShortLink(row.linkDesign);
 
     if (!design && shortLink && trelloKey && trelloToken) {
@@ -222,14 +313,16 @@ export async function POST(request: Request) {
           errors.push(`${row.ideaTitle}: Trello card ${shortLink} chưa có file PNG tách nền (nền trong suốt)`);
           continue;
         }
-        hasDarkPair = attachments.some((att) => att.isDark);
-        const primary = attachments[0];
-        const meta = await sharp(primary.buffer).metadata();
+        const primary = attachments.find((att) => !att.isDark) ?? attachments[0];
+        const darkAtt = attachments.find((att) => att.isDark && att.id !== primary.id) ?? null;
+
+        const meta = await sharp(primary.buffer, { limitInputPixels: false }).metadata();
         const width = meta.width || 1000;
         const height = meta.height || 1200;
         const dpi = meta.density || 150;
 
-        const designKey = `designs/lark-png/${row.recordId}_${Date.now()}.png`;
+        const ts = Date.now();
+        const designKey = `designs/lark-png/${row.recordId}_${ts}.png`;
         await storage.putBuffer(designKey, primary.buffer, primary.mimeType);
 
         design = await prisma.design.create({
@@ -237,7 +330,7 @@ export async function POST(request: Request) {
             tenantId: session.tenantId,
             storeId,
             ownerUserId: session.id,
-            name: row.ideaTitle,
+            name: darkAtt ? `${row.ideaTitle}_ver sang` : row.ideaTitle,
             originalFilename: primary.name,
             storagePath: designKey,
             previewPath: designKey,
@@ -249,11 +342,40 @@ export async function POST(request: Request) {
           },
           select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true },
         });
+
+        if (darkAtt) {
+          const dMeta = await sharp(darkAtt.buffer, { limitInputPixels: false }).metadata();
+          const dWidth = dMeta.width || 1000;
+          const dHeight = dMeta.height || 1200;
+          const dDpi = dMeta.density || 150;
+          const darkKey = `designs/lark-png/${row.recordId}_dark_${ts}.png`;
+          await storage.putBuffer(darkKey, darkAtt.buffer, darkAtt.mimeType);
+
+          darkDesign = await prisma.design.create({
+            data: {
+              tenantId: session.tenantId,
+              storeId,
+              ownerUserId: session.id,
+              name: `${row.ideaTitle}_ver toi`,
+              originalFilename: darkAtt.name,
+              storagePath: darkKey,
+              previewPath: darkKey,
+              width: dWidth,
+              height: dHeight,
+              dpi: dDpi,
+              fileSizeBytes: darkAtt.buffer.length,
+              mimeType: darkAtt.mimeType,
+            },
+            select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true },
+          });
+        }
       } catch (err) {
         errors.push(`${row.ideaTitle}: ${err instanceof Error ? err.message : "Lỗi tải Trello"}`);
         continue;
       }
     }
+
+    const hasDarkPair = Boolean(darkDesign);
 
     if (!design) {
       errors.push(
@@ -296,12 +418,14 @@ export async function POST(request: Request) {
           where: { id: design.id },
           data: {
             storagePath: scaledKey,
+            previewPath: scaledKey,
             width: scaled.width,
             height: scaled.height,
             dpi: scaled.dpi,
             fileSizeBytes: scaled.buffer.length,
           },
         });
+        design.storagePath = scaledKey;
         effectiveDpi = scaled.dpi;
         scaleMetadata = {
           originalWidth: design.width,
@@ -316,6 +440,34 @@ export async function POST(request: Request) {
       } catch (err) {
         console.warn("[LarkSync] Upscale fallback warning:", err);
       }
+
+      if (darkDesign) {
+        try {
+          const darkRawBuf = await storage.getBuffer(darkDesign.storagePath);
+          const darkScaled = await upscaleDesignToPrintSize({
+            inputBuffer: darkRawBuf,
+            targetWidth: DEFAULT_PRINT_WIDTH,
+            targetHeight: DEFAULT_PRINT_HEIGHT,
+            targetDpi: DEFAULT_PRINT_DPI,
+            autoTrim: config.autoTrimWhitespace,
+          });
+          const darkScaledKey = `designs/upscaled/${darkDesign.id}_${darkScaled.width}x${darkScaled.height}.png`;
+          await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");
+          await prisma.design.update({
+            where: { id: darkDesign.id },
+            data: {
+              storagePath: darkScaledKey,
+              previewPath: darkScaledKey,
+              width: darkScaled.width,
+              height: darkScaled.height,
+              dpi: darkScaled.dpi,
+              fileSizeBytes: darkScaled.buffer.length,
+            },
+          });
+        } catch (err) {
+          console.warn("[LarkSync] Dark pair upscale warning:", err);
+        }
+      }
     }
 
     // Apply negative color rules like "no Black" from Lark columns
@@ -327,6 +479,42 @@ export async function POST(request: Request) {
     const selectedColors = filteredColors.length > 0 ? filteredColors : defaultColorNames.slice(0, 1);
 
     const title = buildTshirtTitle(row.ideaTitle);
+    const defaultCollections = row.collection ? [row.collection] : ["New Arrivals"];
+    let descriptionHtml = formatDescriptionHtml(
+      `<p>Original <strong>${row.ideaTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
+    );
+    let tags = ["T-shirts", "DTG", "Unisex", "Cotton"];
+    let collections = defaultCollections;
+    let altText = "";
+    let aiGenerated = false;
+
+    // Auto-write SEO description with configured AI provider (e.g. Gemini Vision) during sync
+    if (aiProviderInfo) {
+      try {
+        const seo = await generateQueueItemSeo({
+          tenantId: session.tenantId,
+          generator: aiProviderInfo.generator,
+          aiConfig: aiProviderInfo.config,
+          designName: row.ideaTitle,
+          designImagePath: design.storagePath,
+          productType: productTypeForAi,
+          selectedColors,
+          existingCollections: defaultCollections,
+          fallbackDescriptionHtml: descriptionHtml,
+          fallbackTags: tags,
+          fallbackAltText: `${title} graphic design`,
+        });
+        descriptionHtml = seo.descriptionHtml;
+        tags = seo.tags;
+        collections = seo.collections;
+        altText = seo.altText;
+        aiGenerated = true;
+      } catch (aiErr) {
+        const parsedAiErr = parseAIError(aiErr);
+        errors.push(`${row.ideaTitle} (AI SEO): ${parsedAiErr.userMessage}`);
+      }
+    }
+
     const preflight = evaluatePreflightGates({
       title,
       dpi: effectiveDpi,
@@ -347,17 +535,18 @@ export async function POST(request: Request) {
         tenantId: session.tenantId,
         storeId,
         designId: design.id,
+        darkDesignId: darkDesign?.id ?? null,
         templateId: defaultTemplate?.id ?? null,
         sheetRowKey,
         larkRecordId: row.recordId,
         trelloCardUrl: row.linkDesign,
         status: preflight.status,
         title,
-        descriptionHtml: formatDescriptionHtml(
-          `<p>Original <strong>${row.ideaTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
-        ),
-        tags: ["T-shirts", "DTG", "Unisex", "Cotton"],
-        collections: row.collection ? [row.collection] : ["New Arrivals"],
+        descriptionHtml,
+        tags,
+        collections,
+        altText,
+        aiGenerated,
         selectedColors,
         retailPriceUsd: defaultPrice,
         costPriceUsd: 9.04,

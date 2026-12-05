@@ -577,9 +577,10 @@ model Design {
   wizardDrafts WizardDraft[]
   draftDesigns WizardDraftDesign[]
   mockupJobs     MockupJob[]
-  assetPurge     DesignAssetPurge?
-  versions       DesignVersion[]
-  autoQueueItems AutoQueueItem[]
+  assetPurge         DesignAssetPurge?
+  versions           DesignVersion[]
+  autoQueueItems     AutoQueueItem[]   @relation("AutoQueueItemPrimaryDesign")
+  autoQueueDarkItems AutoQueueItem[]   @relation("AutoQueueItemDarkDesign")
 
   @@index([tenantId, status])
   @@index([tenantId, storeId, status])
@@ -1788,6 +1789,7 @@ model AutoQueueItem {
   tenantId             String          @map("tenant_id")
   storeId              String          @map("store_id")
   designId             String          @map("design_id")
+  darkDesignId         String?         @map("dark_design_id")
   templateId           String?         @map("template_id")
   wizardDraftId        String?         @map("wizard_draft_id")
   publishedListingId   String?         @map("published_listing_id")
@@ -1818,12 +1820,14 @@ model AutoQueueItem {
   createdAt            DateTime        @default(now()) @map("created_at")
   updatedAt            DateTime        @updatedAt @map("updated_at")
 
-  store  Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  design Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+  store      Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  design     Design  @relation("AutoQueueItemPrimaryDesign", fields: [designId], references: [id], onDelete: Cascade)
+  darkDesign Design? @relation("AutoQueueItemDarkDesign", fields: [darkDesignId], references: [id], onDelete: SetNull)
 
   @@unique([tenantId, storeId, sheetRowKey])
   @@index([tenantId, storeId, status])
   @@index([designId])
+  @@index([darkDesignId])
   @@map("auto_queue_items")
 }
 
