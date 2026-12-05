@@ -91,14 +91,15 @@ export async function POST(request: Request) {
   const defaultTemplate = config.defaultTemplateId
     ? await prisma.storeMockupTemplate.findFirst({
         where: { id: config.defaultTemplateId, storeId },
-        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true },
+        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true, defaultTags: true },
       })
     : await prisma.storeMockupTemplate.findFirst({
         where: { storeId },
         orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
-        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true },
+        select: { id: true, name: true, blueprintTitle: true, enabledSizes: true, defaultTags: true },
       });
 
+  const templateDefaultTags = defaultTemplate?.defaultTags ?? [];
   const productTypeForAi = defaultTemplate?.blueprintTitle || defaultTemplate?.name || "Unisex T-Shirt";
   const aiProviderInfo = await getAiProvider(session.tenantId).catch(() => null);
 
@@ -176,6 +177,7 @@ export async function POST(request: Request) {
         id: true,
         status: true,
         title: true,
+        tags: true,
         darkDesignId: true,
         selectedColors: true,
         retailPriceUsd: true,
@@ -192,6 +194,20 @@ export async function POST(request: Request) {
           exists.design.storagePath.startsWith("designs/lark/") ||
           Boolean(exists.design.previewPath?.startsWith("designs/lark/")));
       if (!isLegacyImport) {
+        // Replace legacy hardcoded fallback tags with Wizard template defaultTags on unapproved items
+        const isLegacyHardcodedTags =
+          exists.tags.length === 4 &&
+          exists.tags[0] === "T-shirts" &&
+          exists.tags[1] === "DTG" &&
+          exists.tags[2] === "Unisex" &&
+          exists.tags[3] === "Cotton";
+        if (exists.status !== "APPROVED" && isLegacyHardcodedTags) {
+          await prisma.autoQueueItem.update({
+            where: { id: exists.id },
+            data: { tags: templateDefaultTags },
+          });
+        }
+
         // Backfill missing ver_toi (darkDesignId) on already-imported unapproved items
         const existingShortLink = parseTrelloShortLink(row.linkDesign);
         if (
@@ -483,7 +499,7 @@ export async function POST(request: Request) {
     let descriptionHtml = formatDescriptionHtml(
       `<p>Original <strong>${row.ideaTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
     );
-    let tags = ["T-shirts", "DTG", "Unisex", "Cotton"];
+    const tags = [...templateDefaultTags];
     let collections = defaultCollections;
     let altText = "";
     let aiGenerated = false;
@@ -505,7 +521,6 @@ export async function POST(request: Request) {
           fallbackAltText: `${title} graphic design`,
         });
         descriptionHtml = seo.descriptionHtml;
-        tags = seo.tags;
         collections = seo.collections;
         altText = seo.altText;
         aiGenerated = true;

@@ -70,12 +70,12 @@ export async function POST(request: Request) {
   const defaultTemplate = config.defaultTemplateId
     ? await prisma.storeMockupTemplate.findFirst({
         where: { id: config.defaultTemplateId, storeId },
-        select: { id: true, name: true, enabledSizes: true },
+        select: { id: true, name: true, enabledSizes: true, defaultTags: true },
       })
     : await prisma.storeMockupTemplate.findFirst({
         where: { storeId },
         orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
-        select: { id: true, name: true, enabledSizes: true },
+        select: { id: true, name: true, enabledSizes: true, defaultTags: true },
       });
 
   const maxColors = computeMaxColorsForSizes(defaultTemplate?.enabledSizes.length || 8);
@@ -240,7 +240,7 @@ export async function POST(request: Request) {
         descriptionHtml: formatDescriptionHtml(
           `<p>Original <strong>${cand.design.name}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
         ),
-        tags: ["T-shirts", "DTG", "Unisex", "Cotton"],
+        tags: defaultTemplate?.defaultTags ?? [],
         collections: ["New Arrivals"],
         selectedColors: cand.colors,
         retailPriceUsd: cand.retailPriceUsd,

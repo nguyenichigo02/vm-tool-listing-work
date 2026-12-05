@@ -26,6 +26,11 @@ export const STANDARD_MIN_DIMENSION_PX = 3000;
 export const DEFAULT_PRINT_WIDTH = 4200;
 export const DEFAULT_PRINT_HEIGHT = 4800;
 export const DEFAULT_PRINT_DPI = 300;
+/**
+ * Vertical top margin ratio inside the front print area (10% of 4800px = 480px ≈ 1.6"),
+ * placing chest graphics at the standard POD drop (~3"–3.5" below the collar) instead of glued to the collar.
+ */
+export const DEFAULT_TOP_OFFSET_RATIO = 0.1;
 
 /**
  * Determine whether a design follows the STANDARD flow (already print-ready, e.g. 4200x4800 / 4500x5400)
@@ -70,6 +75,7 @@ export async function upscaleDesignToPrintSize(params: {
   targetHeight?: number;
   targetDpi?: number;
   autoTrim?: boolean;
+  topOffsetRatio?: number;
 }): Promise<{
   buffer: Buffer;
   width: number;
@@ -80,6 +86,9 @@ export async function upscaleDesignToPrintSize(params: {
   const targetWidth = params.targetWidth ?? DEFAULT_PRINT_WIDTH;
   const targetHeight = params.targetHeight ?? DEFAULT_PRINT_HEIGHT;
   const targetDpi = params.targetDpi ?? DEFAULT_PRINT_DPI;
+  const topOffsetRatio = Math.max(0, Math.min(0.35, params.topOffsetRatio ?? DEFAULT_TOP_OFFSET_RATIO));
+  const topOffsetPx = Math.round(targetHeight * topOffsetRatio);
+  const availableHeight = Math.max(1, targetHeight - topOffsetPx);
   const esrganBin = process.env.REALESRGAN_BIN?.trim();
 
   let workingBuffer = params.inputBuffer;
@@ -96,23 +105,38 @@ export async function upscaleDesignToPrintSize(params: {
     }
   }
 
-  let pipeline = sharp(workingBuffer);
+  let artworkPipeline = sharp(workingBuffer);
   if (params.autoTrim !== false) {
-    pipeline = pipeline.trim();
+    artworkPipeline = artworkPipeline.trim();
   }
 
-  pipeline = pipeline.resize(targetWidth, targetHeight, {
-    fit: "contain",
-    position: "top",
+  artworkPipeline = artworkPipeline.resize(targetWidth, availableHeight, {
+    fit: "inside",
     kernel: "lanczos3",
-    background: { r: 0, g: 0, b: 0, alpha: 0 },
   });
 
   if (engine === "sharp") {
-    pipeline = pipeline.sharpen();
+    artworkPipeline = artworkPipeline.sharpen();
   }
 
-  const output = await pipeline.withMetadata({ density: targetDpi }).png().toBuffer();
+  const { data: artworkBuf, info: artworkInfo } = await artworkPipeline
+    .png()
+    .toBuffer({ resolveWithObject: true });
+
+  const leftPx = Math.max(0, Math.round((targetWidth - artworkInfo.width) / 2));
+
+  const output = await sharp({
+    create: {
+      width: targetWidth,
+      height: targetHeight,
+      channels: 4,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    },
+  })
+    .composite([{ input: artworkBuf, left: leftPx, top: topOffsetPx }])
+    .withMetadata({ density: targetDpi })
+    .png()
+    .toBuffer();
 
   return {
     buffer: output,
