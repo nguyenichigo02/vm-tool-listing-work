@@ -3,6 +3,9 @@ export interface ContentInput {
   productType: string;
   colors: string[];
   placement: string;
+  /** Optional base64-encoded design image so multimodal models (e.g. Gemini) can inspect the artwork visually. */
+  designImageBase64?: string;
+  designImageMimeType?: string;
 }
 
 export interface ContentOutput {

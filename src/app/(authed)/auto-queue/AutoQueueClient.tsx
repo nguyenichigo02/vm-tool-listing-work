@@ -15,6 +15,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   TrendingUp,
   Wand2,
   X,
@@ -122,12 +123,27 @@ interface WinnerDto {
   availableTemplates: Array<{ id: string; name: string }>;
 }
 
+interface MockupOverlayEntry {
+  url: string;
+  width: number;
+  height: number;
+  region: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    imageWidth?: number;
+    imageHeight?: number;
+  } | null;
+}
+
 interface AutoQueuePayload {
   stores: StoreSummary[];
   activeStoreId: string | null;
   config: AutoQueueConfigDto | null;
   items: QueueItemDto[];
   storeColors: StoreColorItem[];
+  mockupByColor?: Record<string, MockupOverlayEntry>;
   templates: TemplateSummary[];
   winners: WinnerDto[];
 }
@@ -179,9 +195,36 @@ export default function AutoQueueClient() {
 
   // Winner expansion selection
   const [winnerPicks, setWinnerPicks] = useState<Record<string, string[]>>({});
+  // Per-card active preview shirt color (defaults to item.selectedColors[0])
+  const [previewColorByItemId, setPreviewColorByItemId] = useState<Record<string, string>>({});
 
-  const fetchQueue = useCallback(async (targetStoreId?: string) => {
-    setLoading(true);
+  const patchItemsInState = useCallback((updatedList: QueueItemDto[]) => {
+    if (updatedList.length === 0) return;
+    const byId = new Map(updatedList.map((u) => [u.id, u]));
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((it) => byId.get(it.id) ?? it),
+          }
+        : prev,
+    );
+  }, []);
+
+  const removeItemsFromState = useCallback((ids: string[]) => {
+    const idSet = new Set(ids);
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.filter((it) => !idSet.has(it.id)),
+          }
+        : prev,
+    );
+  }, []);
+
+  const fetchQueue = useCallback(async (targetStoreId?: string, opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
       const qs = targetStoreId ? `?storeId=${encodeURIComponent(targetStoreId)}` : "";
       const res = await fetch(`/api/auto-queue${qs}`, { cache: "no-store" });
@@ -193,7 +236,7 @@ export default function AutoQueueClient() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi tải Auto Queue");
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, []);
 
@@ -309,7 +352,7 @@ export default function AutoQueueClient() {
           ? "Chế độ an toàn: Đẩy tất cả vào Draft chờ duyệt lô"
           : "Đã bật Confidence Gate: Pass 100% có thể Auto-Active",
       );
-      await fetchQueue(storeId);
+      await fetchQueue(storeId, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi cập nhật");
     } finally {
@@ -331,7 +374,7 @@ export default function AutoQueueClient() {
       });
       if (!res.ok) throw new Error("Không lưu được Lark Table ID");
       toast.success("Đã lưu Lark Table ID cho store");
-      await fetchQueue(storeId);
+      await fetchQueue(storeId, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi lưu cấu hình Lark");
     } finally {
@@ -353,7 +396,7 @@ export default function AutoQueueClient() {
       toast.success(
         `Lark Base: tìm thấy ${json.foundPending} dòng "Cần list", đã nạp ${json.importedCount} mẫu mới${json.errors?.length ? ` (${json.errors.length} cảnh báo)` : ""}`,
       );
-      await fetchQueue(storeId);
+      await fetchQueue(storeId, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi Sync Lark Base");
     } finally {
@@ -379,7 +422,7 @@ export default function AutoQueueClient() {
           `Đã nạp ${json.enqueuedCount} design (${json.readyCount} Pass 100%, ${json.flaggedCount} cờ vàng, ${json.blockedCount} bị chặn)`,
         );
       }
-      await fetchQueue(storeId);
+      await fetchQueue(storeId, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi nạp hàng đợi");
     } finally {
@@ -402,8 +445,12 @@ export default function AutoQueueClient() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Cập nhật thất bại");
       toast.success(successMsg);
+      if (json?.id) {
+        patchItemsInState([json as QueueItemDto]);
+      } else {
+        await fetchQueue(storeId, { silent: true });
+      }
       setEditingItem(null);
-      await fetchQueue(storeId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi cập nhật");
     } finally {
@@ -412,7 +459,7 @@ export default function AutoQueueClient() {
   }
 
   async function handleBatchAction(
-    action: "approve" | "reject" | "update_colors",
+    action: "approve" | "reject" | "delete" | "update_colors",
     ids: string[],
     extra?: { colorMode?: BatchColorMode; colors?: string[] },
   ) {
@@ -431,12 +478,17 @@ export default function AutoQueueClient() {
         toast.success(`Đã duyệt ${json.approvedCount} mẫu sang Wizard Draft sẵn sàng publish!`);
       } else if (action === "reject") {
         toast.success(`Đã từ chối ${json.updatedCount} mẫu`);
+      } else if (action === "delete") {
+        toast.success(`Đã xóa vĩnh viễn ${json.deletedCount} mẫu khỏi hàng đợi`);
+        removeItemsFromState(ids);
       } else {
         toast.success(`Đã cập nhật bộ màu cho ${json.updatedCount} mẫu!`);
         setBatchColorOpen(false);
       }
       setSelectedIds(new Set());
-      await fetchQueue(storeId);
+      if (action !== "delete") {
+        await fetchQueue(storeId, { silent: true });
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi thao tác");
     } finally {
@@ -460,7 +512,7 @@ export default function AutoQueueClient() {
       setWinnerPicks((prev) => ({ ...prev, [listingId]: [] }));
       setActiveTab("review");
       setStatusFilter("READY_DRAFT");
-      await fetchQueue(storeId);
+      await fetchQueue(storeId, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi clone Winner");
     } finally {
@@ -482,8 +534,23 @@ export default function AutoQueueClient() {
       toast.success(
         `Đã sync AI SEO cho ${json.generatedCount} mẫu (${json.provider}/${json.model}${json.cacheHits ? ` · ${json.cacheHits} cache` : ""})`,
       );
-      setEditingItem(null);
-      await fetchQueue(storeId);
+      if (Array.isArray(json.updatedItems) && json.updatedItems.length > 0) {
+        const updatedList = json.updatedItems as QueueItemDto[];
+        patchItemsInState(updatedList);
+        // If modal is open for one of the updated items, refresh modal fields live without closing
+        if (editingItem) {
+          const match = updatedList.find((u) => u.id === editingItem.id);
+          if (match) {
+            setEditingItem(match);
+            setEditDescHtml(match.descriptionHtml || "");
+            setEditTags([...(match.tags || [])]);
+            setEditCollections([...(match.collections || [])]);
+            setEditAltText(match.altText || "");
+          }
+        }
+      } else {
+        await fetchQueue(storeId, { silent: true });
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi chạy AI SEO");
     } finally {
@@ -812,6 +879,15 @@ export default function AutoQueueClient() {
                   >
                     <Ban size={14} /> Từ chối ({selectedIds.size})
                   </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleBatchAction("delete", [...selectedIds])}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-500/20 disabled:opacity-50"
+                    title="Xóa vĩnh viễn các mẫu chưa duyệt khỏi hàng đợi để sync lại"
+                  >
+                    <Trash2 size={14} /> Xóa hẳn ({selectedIds.size})
+                  </button>
                 </>
               )}
               <button
@@ -904,52 +980,131 @@ export default function AutoQueueClient() {
                       </span>
                     </div>
 
-                    {/* Visual & Colors */}
-                    <div className="p-3.5 pb-2">
-                      <div className="relative flex aspect-square max-h-52 w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-tertiary)] p-3">
-                        <img
-                          src={`/api/files/${thumbKey}`}
-                          alt={item.design.name}
-                          className="max-h-full max-w-full object-contain"
-                        />
-                        <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-neutral-900/80 px-2 py-0.5 text-[10px] font-bold text-lime-300">
-                          <ShieldCheck size={11} /> Tool Mockup
-                        </span>
-                        {item.autoTrimmed && (
-                          <span className="absolute top-2 right-2 rounded-md bg-neutral-900/75 px-2 py-0.5 text-[10px] font-bold text-white">
-                            Auto-Trim
-                          </span>
-                        )}
-                      </div>
+                    {/* Visual & Colors (live design overlaid on store shirt mockup) */}
+                    {(() => {
+                      const activeColor =
+                        previewColorByItemId[item.id] &&
+                        item.selectedColors.includes(previewColorByItemId[item.id])
+                          ? previewColorByItemId[item.id]
+                          : item.selectedColors[0] || "";
+                      const activeColorMeta = colorByName.get(activeColor);
+                      const shirtHex = activeColorMeta?.hex || "#e5e7eb";
+                      const mockupMap = data?.mockupByColor ?? {};
+                      const mockup =
+                        (activeColor ? mockupMap[activeColor.trim().toLowerCase()] : undefined) ??
+                        mockupMap.__default__;
+                      const region = mockup?.region;
+                      const refW = region?.imageWidth || mockup?.width || 1000;
+                      const refH = region?.imageHeight || mockup?.height || 1000;
+                      const overlayStyle = region
+                        ? {
+                            left: `${(region.x / refW) * 100}%`,
+                            top: `${(region.y / refH) * 100}%`,
+                            width: `${(region.width / refW) * 100}%`,
+                            height: `${(region.height / refH) * 100}%`,
+                          }
+                        : { left: "30%", top: "25%", width: "40%", height: "42%" };
 
-                      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
-                        {item.selectedColors.slice(0, 10).map((cName) => {
-                          const meta = colorByName.get(cName);
-                          return (
-                            <span
-                              key={cName}
-                              title={cName}
-                              className="h-4 w-4 rounded-full border border-black/20"
-                              style={{ backgroundColor: meta?.hex || "#9ca3af" }}
-                            />
-                          );
-                        })}
-                        {item.selectedColors.length > 10 && (
-                          <span className="text-[11px] font-bold text-[var(--text-secondary)]">
-                            +{item.selectedColors.length - 10}
-                          </span>
-                        )}
-                        {isEditable && (
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(item)}
-                            className="rounded-full border border-dashed border-emerald-600 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-500/20"
-                          >
-                            + Màu
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                      return (
+                        <div className="p-3.5 pb-2">
+                          <div className="relative flex aspect-square max-h-56 w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-tertiary)]">
+                            {mockup ? (
+                              <div
+                                className="relative h-full max-w-full"
+                                style={{ aspectRatio: `${mockup.width} / ${mockup.height}` }}
+                              >
+                                <img
+                                  src={mockup.url}
+                                  alt={`${activeColor || "Shirt"} mockup`}
+                                  className="h-full w-full object-contain"
+                                />
+                                <div
+                                  className="pointer-events-none absolute flex items-center justify-center"
+                                  style={overlayStyle}
+                                >
+                                  <img
+                                    src={`/api/files/${thumbKey}`}
+                                    alt={item.design.name}
+                                    className="max-h-full max-w-full object-contain"
+                                  />
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="relative flex h-full w-full items-center justify-center p-2">
+                                <svg
+                                  viewBox="0 0 240 240"
+                                  className="h-full w-full max-w-[210px] drop-shadow-sm"
+                                  aria-hidden="true"
+                                >
+                                  <path
+                                    d="M72 30 L92 22 C102 36 138 36 148 22 L168 30 L214 66 L192 104 L172 92 L172 216 L68 216 L68 92 L48 104 L26 66 Z"
+                                    fill={shirtHex}
+                                    stroke="rgba(0,0,0,0.16)"
+                                    strokeWidth="2.5"
+                                    strokeLinejoin="round"
+                                  />
+                                </svg>
+                                <div className="pointer-events-none absolute left-[32%] top-[27%] flex h-[40%] w-[36%] items-center justify-center">
+                                  <img
+                                    src={`/api/files/${thumbKey}`}
+                                    alt={item.design.name}
+                                    className="max-h-full max-w-full object-contain"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                            <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-neutral-900/80 px-2 py-0.5 text-[10px] font-bold text-lime-300">
+                              <ShieldCheck size={11} /> {activeColor || "Tool Mockup"}
+                            </span>
+                            {item.autoTrimmed && (
+                              <span className="absolute top-2 right-2 rounded-md bg-neutral-900/75 px-2 py-0.5 text-[10px] font-bold text-white">
+                                Auto-Trim
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                            {item.selectedColors.slice(0, 10).map((cName) => {
+                              const meta = colorByName.get(cName);
+                              const isPreviewActive = cName === activeColor;
+                              return (
+                                <button
+                                  key={cName}
+                                  type="button"
+                                  title={`Xem mockup màu ${cName}`}
+                                  onClick={() =>
+                                    setPreviewColorByItemId((prev) => ({
+                                      ...prev,
+                                      [item.id]: cName,
+                                    }))
+                                  }
+                                  className={`h-4 w-4 rounded-full border transition ${
+                                    isPreviewActive
+                                      ? "scale-110 border-emerald-600 ring-2 ring-emerald-500/40"
+                                      : "border-black/20 hover:scale-110"
+                                  }`}
+                                  style={{ backgroundColor: meta?.hex || "#9ca3af" }}
+                                />
+                              );
+                            })}
+                            {item.selectedColors.length > 10 && (
+                              <span className="text-[11px] font-bold text-[var(--text-secondary)]">
+                                +{item.selectedColors.length - 10}
+                              </span>
+                            )}
+                            {isEditable && (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(item)}
+                                className="rounded-full border border-dashed border-emerald-600 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-500/20"
+                              >
+                                + Màu
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Body */}
                     <div className="flex flex-1 flex-col gap-2 px-3.5 pb-3">
@@ -971,8 +1126,24 @@ export default function AutoQueueClient() {
                         </div>
                       )}
 
-                      {/* Compact SEO Content Preview */}
-                      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] p-2 text-[11px]">
+                      {/* Compact SEO Content Preview (click to open SEO & Color modal) */}
+                      <div
+                        role={isEditable ? "button" : undefined}
+                        tabIndex={isEditable ? 0 : undefined}
+                        onClick={() => {
+                          if (isEditable) openEditModal(item);
+                        }}
+                        onKeyDown={(e) => {
+                          if (isEditable && (e.key === "Enter" || e.key === " ")) {
+                            e.preventDefault();
+                            openEditModal(item);
+                          }
+                        }}
+                        title={isEditable ? "Bấm để sửa SEO Content & Bộ màu" : undefined}
+                        className={`rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] p-2 text-[11px] ${
+                          isEditable ? "cursor-pointer transition hover:border-indigo-400/70" : ""
+                        }`}
+                      >
                         <div className="mb-1 flex items-center justify-between gap-2">
                           <span className="font-bold">
                             {item.aiGenerated ? "✓ AI SEO Content" : "SEO Content (mẫu)"} ·{" "}
@@ -982,7 +1153,10 @@ export default function AutoQueueClient() {
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => void handleGenerateAiSeo([item.id])}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleGenerateAiSeo([item.id]);
+                              }}
                               className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:underline disabled:opacity-50"
                             >
                               <Sparkles size={11} /> Sync AI SEO
@@ -1109,16 +1283,27 @@ export default function AutoQueueClient() {
                           <ExternalLink size={13} /> Mở Wizard Review (Step 5)
                         </Link>
                       ) : item.status === "REJECTED" ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void handleSinglePatch(item.id, { action: "restore" }, "Đã khôi phục mẫu")
-                          }
-                          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
-                        >
-                          Khôi phục
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleSinglePatch(item.id, { action: "restore" }, "Đã khôi phục mẫu")
+                            }
+                            className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
+                          >
+                            Khôi phục
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleBatchAction("delete", [item.id])}
+                            className="inline-flex items-center justify-center rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-500/20 disabled:opacity-50"
+                            title="Xóa vĩnh viễn khỏi hàng đợi"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </>
                       ) : (
                         <>
                           <button

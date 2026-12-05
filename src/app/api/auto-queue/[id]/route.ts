@@ -72,8 +72,26 @@ export async function PATCH(
     const updated = await prisma.autoQueueItem.update({
       where: { id: item.id },
       data: { status: "REJECTED" },
+      include: {
+        design: {
+          select: {
+            id: true,
+            name: true,
+            previewPath: true,
+            storagePath: true,
+            width: true,
+            height: true,
+            dpi: true,
+          },
+        },
+      },
     });
-    return NextResponse.json(updated);
+    return NextResponse.json({
+      ...updated,
+      approvedAt: updated.approvedAt?.toISOString() ?? null,
+      createdAt: updated.createdAt.toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
+    });
   }
 
   const [config, { colors: storeColors, toneMap }, template] = await Promise.all([
@@ -134,7 +152,25 @@ export async function PATCH(
       flaggedKeyword: preflight.flaggedKeyword,
       issueMessage: preflight.issueMessage,
     },
+    include: {
+      design: {
+        select: {
+          id: true,
+          name: true,
+          previewPath: true,
+          storagePath: true,
+          width: true,
+          height: true,
+          dpi: true,
+        },
+      },
+    },
   });
 
-  return NextResponse.json(updated);
+  return NextResponse.json({
+    ...updated,
+    approvedAt: updated.approvedAt?.toISOString() ?? null,
+    createdAt: updated.createdAt.toISOString(),
+    updatedAt: updated.updatedAt.toISOString(),
+  });
 }

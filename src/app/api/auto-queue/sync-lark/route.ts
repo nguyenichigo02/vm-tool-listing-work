@@ -122,7 +122,7 @@ export async function POST(request: Request) {
   let replacedCount = 0;
   const errors: string[] = [];
 
-  // Clean up items imported by the old logic (wrong image / non-T-shirt rows)
+  // Clean up items imported by the old logic (wrong image / upscaled legacy / non-T-shirt rows)
   // that are not approved yet, so they get re-imported with the transparent PNG.
   const legacyItems = await prisma.autoQueueItem.findMany({
     where: {
@@ -130,7 +130,11 @@ export async function POST(request: Request) {
       storeId,
       status: { not: "APPROVED" },
       larkRecordId: { not: null },
-      design: { storagePath: { startsWith: "designs/lark/" } },
+      OR: [
+        { title: { endsWith: "Unisex Graphic Tee" } },
+        { design: { storagePath: { startsWith: "designs/lark/" } } },
+        { design: { previewPath: { startsWith: "designs/lark/" } } },
+      ],
     },
     select: { id: true, designId: true },
   });
@@ -141,7 +145,11 @@ export async function POST(request: Request) {
     await prisma.design.updateMany({
       where: {
         id: { in: [...new Set(legacyItems.map((i) => i.designId))] },
-        storagePath: { startsWith: "designs/lark/" },
+        OR: [
+          { storagePath: { startsWith: "designs/lark/" } },
+          { previewPath: { startsWith: "designs/lark/" } },
+        ],
+        autoQueueItems: { none: {} },
       },
       data: { status: "DELETED", deletedAt: new Date() },
     });
@@ -158,13 +166,19 @@ export async function POST(request: Request) {
           sheetRowKey,
         },
       },
-      select: { id: true, status: true, design: { select: { id: true, storagePath: true } } },
+      select: {
+        id: true,
+        status: true,
+        title: true,
+        design: { select: { id: true, storagePath: true, previewPath: true } },
+      },
     });
     if (exists) {
-      // Items imported by the old logic (wrong image: first attachment, not the
-      // transparent PNG) and not approved yet are re-imported cleanly.
       const isLegacyImport =
-        exists.status !== "APPROVED" && exists.design.storagePath.startsWith("designs/lark/");
+        exists.status !== "APPROVED" &&
+        (exists.title.endsWith("Unisex Graphic Tee") ||
+          exists.design.storagePath.startsWith("designs/lark/") ||
+          Boolean(exists.design.previewPath?.startsWith("designs/lark/")));
       if (!isLegacyImport) {
         skippedCount++;
         continue;
@@ -185,7 +199,10 @@ export async function POST(request: Request) {
         name: { equals: row.ideaTitle, mode: "insensitive" },
         status: "ACTIVE",
         deletedAt: null,
-        NOT: { storagePath: { startsWith: "designs/lark/" } },
+        AND: [
+          { NOT: { storagePath: { startsWith: "designs/lark/" } } },
+          { NOT: { previewPath: { startsWith: "designs/lark/" } } },
+        ],
       },
       select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true },
     });

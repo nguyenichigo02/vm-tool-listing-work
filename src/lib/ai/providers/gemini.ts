@@ -28,10 +28,23 @@ export class GeminiProvider implements ContentGenerator {
   }
 
   async generate(input: ContentInput): Promise<ContentOutput> {
+    const userPrompt = buildListingUserPrompt(input);
+    const contents = input.designImageBase64
+      ? [
+          {
+            inlineData: {
+              mimeType: input.designImageMimeType || "image/webp",
+              data: input.designImageBase64,
+            },
+          },
+          userPrompt,
+        ]
+      : userPrompt;
+
     // Note: Gemini SDK structured output
     const response = await this.ai.models.generateContent({
       model: this.modelName,
-      contents: buildListingUserPrompt(input),
+      contents,
       config: {
         systemInstruction: this.systemPrompt,
         responseMimeType: "application/json",
@@ -44,7 +57,7 @@ export class GeminiProvider implements ContentGenerator {
             },
             description: {
               type: Type.STRING,
-              description: "HTML description, 150-200 words",
+              description: "Rich HTML product description following the exact structure in system instructions",
             },
             tags: {
               type: Type.ARRAY,
