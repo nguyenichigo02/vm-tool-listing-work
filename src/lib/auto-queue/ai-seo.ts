@@ -103,10 +103,8 @@ export async function generateQueueItemSeo(
   const descriptionHtml = formatDescriptionHtml(
     content.description || params.fallbackDescriptionHtml,
   );
-  const tags =
-    Array.isArray(content.tags) && content.tags.length > 0
-      ? content.tags.slice(0, 15)
-      : params.fallbackTags;
+  // Keep tags strictly from the Wizard template / user edits — do not auto-generate AI tags
+  const tags = params.fallbackTags;
   const collections =
     params.existingCollections.length > 0
       ? params.existingCollections
