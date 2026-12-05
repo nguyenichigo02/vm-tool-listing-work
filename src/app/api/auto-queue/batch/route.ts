@@ -15,6 +15,7 @@ import {
   getTemplateWizardDefaults,
 } from "@/lib/auto-queue/service";
 import { prisma } from "@/lib/db";
+import { pairDesigns, parseDesignName } from "@/lib/designs/design-pairing";
 
 const batchSchema = z.object({
   storeId: z.string().min(1),
@@ -46,6 +47,7 @@ export async function POST(request: Request) {
     },
     include: {
       design: { select: { id: true, name: true, dpi: true } },
+      darkDesign: { select: { id: true, name: true } },
     },
   });
 
@@ -188,6 +190,41 @@ export async function POST(request: Request) {
           },
         ];
 
+    // Ensure both light & dark designs carry matching pair markers so Wizard's syncDraftDesignPairs
+    // ALWAYS recognizes them as 1 paired listing (light shirts -> ver sang, dark shirts -> ver toi)
+    let resolvedPairBaseName: string | null = null;
+    if (item.darkDesignId && item.darkDesign) {
+      const stripSuffix = (n: string) =>
+        n
+          .replace(/[\s_-]*(?:ver[\s_-]*)?(?:s[aá]ng|t[oố]i|light|dark)$/i, "")
+          .trim() || item.title;
+      const rootName = stripSuffix(item.design.name);
+
+      let lightName = item.design.name;
+      let darkName = item.darkDesign.name;
+      const parsedLight = parseDesignName(lightName);
+      const parsedDark = parseDesignName(darkName);
+      const initialPairing = pairDesigns([
+        { id: item.designId, name: lightName },
+        { id: item.darkDesignId, name: darkName },
+      ]);
+
+      if (initialPairing.pairs.length === 0 || parsedLight?.type !== "LIGHT" || parsedDark?.type !== "DARK") {
+        lightName = `${rootName}_ver sang`;
+        darkName = `${rootName}_ver toi`;
+        await Promise.all([
+          prisma.design.update({ where: { id: item.designId }, data: { name: lightName } }),
+          prisma.design.update({ where: { id: item.darkDesignId }, data: { name: darkName } }),
+        ]);
+      }
+
+      const finalPairing = pairDesigns([
+        { id: item.designId, name: lightName },
+        { id: item.darkDesignId, name: darkName },
+      ]);
+      resolvedPairBaseName = finalPairing.pairs[0]?.baseName ?? `${rootName} ver`;
+    }
+
     const draft = await prisma.wizardDraft.create({
       data: {
         tenantId: session.tenantId,
@@ -223,7 +260,10 @@ export async function POST(request: Request) {
       const lightRow = draft.draftDesigns.find((d) => d.designId === item.designId);
       const darkRow = draft.draftDesigns.find((d) => d.designId === item.darkDesignId);
       if (lightRow && darkRow) {
-        const baseName = item.design.name.replace(/[\s_-]*ver[\s_-]*s[aá]ng$/i, "").trim() || item.title;
+        const baseName =
+          resolvedPairBaseName ||
+          item.design.name.replace(/[\s_-]*ver[\s_-]*s[aá]ng$/i, "").trim() ||
+          item.title;
         await prisma.wizardDraftDesignPair.create({
           data: {
             draftId: draft.id,
