@@ -1322,13 +1322,30 @@ export default function AutoQueueClient() {
                             <Ban size={14} />
                           </button>
                         </>
-                      ) : item.status === "APPROVED" && item.wizardDraftId ? (
-                        <Link
-                          href={`/wizard/${item.wizardDraftId}/step-5`}
-                          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
-                        >
-                          <ExternalLink size={13} /> Mở Wizard Review (Step 5)
-                        </Link>
+                      ) : item.status === "APPROVED" ? (
+                        <>
+                          {item.wizardDraftId ? (
+                            <Link
+                              href={`/wizard/${item.wizardDraftId}/step-5`}
+                              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
+                            >
+                              <ExternalLink size={13} /> Mở Wizard Review (Step 5)
+                            </Link>
+                          ) : (
+                            <span className="flex-1 text-center text-xs text-[var(--text-secondary)]">
+                              Đã duyệt
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleBatchAction("delete", [item.id])}
+                            className="inline-flex items-center justify-center rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-500/20 disabled:opacity-50"
+                            title="Xóa mẫu này khỏi Auto Queue (và bản nháp Wizard chưa publish)"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </>
                       ) : item.status === "REJECTED" ? (
                         <>
                           <button

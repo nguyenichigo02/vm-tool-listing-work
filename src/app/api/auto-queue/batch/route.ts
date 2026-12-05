@@ -67,14 +67,36 @@ export async function POST(request: Request) {
   }
 
   if (action === "delete") {
-    const deletable = items.filter((i) => i.status !== "APPROVED");
+    const deletable = items;
     const deletableIds = deletable.map((i) => i.id);
     if (deletableIds.length > 0) {
+      const draftIdsToClean = [
+        ...new Set(
+          deletable
+            .map((i) => i.wizardDraftId)
+            .filter((did): did is string => Boolean(did)),
+        ),
+      ];
       await prisma.autoQueueItem.deleteMany({
         where: { id: { in: deletableIds }, tenantId: session.tenantId },
       });
+      // Remove linked unpublished WizardDrafts so deleted approved items don't leave broken drafts behind
+      if (draftIdsToClean.length > 0) {
+        await prisma.wizardDraft.deleteMany({
+          where: {
+            id: { in: draftIdsToClean },
+            tenantId: session.tenantId,
+            status: "DRAFT",
+            listings: { none: {} },
+          },
+        });
+      }
       // Soft-delete auto-downloaded Lark designs that are no longer referenced by any queue item
-      const candidateDesignIds = [...new Set(deletable.map((i) => i.designId))];
+      const candidateDesignIds = [
+        ...new Set(
+          deletable.flatMap((i) => (i.darkDesignId ? [i.designId, i.darkDesignId] : [i.designId])),
+        ),
+      ];
       if (candidateDesignIds.length > 0) {
         await prisma.design.updateMany({
           where: {
@@ -85,8 +107,11 @@ export async function POST(request: Request) {
               { previewPath: { startsWith: "designs/lark/" } },
               { storagePath: { startsWith: "designs/lark-png/" } },
               { previewPath: { startsWith: "designs/lark-png/" } },
+              { storagePath: { startsWith: "designs/upscaled/" } },
             ],
             autoQueueItems: { none: {} },
+            autoQueueDarkItems: { none: {} },
+            draftDesigns: { none: {} },
           },
           data: { status: "DELETED", deletedAt: new Date() },
         });
