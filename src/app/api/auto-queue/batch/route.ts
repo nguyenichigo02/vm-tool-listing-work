@@ -17,7 +17,7 @@ import { prisma } from "@/lib/db";
 
 const batchSchema = z.object({
   storeId: z.string().min(1),
-  action: z.enum(["approve", "reject", "update_colors"]),
+  action: z.enum(["approve", "reject", "delete", "update_colors"]),
   itemIds: z.array(z.string().min(1)).min(1).max(100),
   colorMode: z.enum(["replace", "add", "remove"]).optional(),
   colors: z.array(z.string().min(1)).optional(),
@@ -61,6 +61,35 @@ export async function POST(request: Request) {
       });
     }
     return NextResponse.json({ updatedCount: editableIds.length });
+  }
+
+  if (action === "delete") {
+    const deletable = items.filter((i) => i.status !== "APPROVED");
+    const deletableIds = deletable.map((i) => i.id);
+    if (deletableIds.length > 0) {
+      await prisma.autoQueueItem.deleteMany({
+        where: { id: { in: deletableIds }, tenantId: session.tenantId },
+      });
+      // Soft-delete auto-downloaded Lark designs that are no longer referenced by any queue item
+      const candidateDesignIds = [...new Set(deletable.map((i) => i.designId))];
+      if (candidateDesignIds.length > 0) {
+        await prisma.design.updateMany({
+          where: {
+            id: { in: candidateDesignIds },
+            tenantId: session.tenantId,
+            OR: [
+              { storagePath: { startsWith: "designs/lark/" } },
+              { previewPath: { startsWith: "designs/lark/" } },
+              { storagePath: { startsWith: "designs/lark-png/" } },
+              { previewPath: { startsWith: "designs/lark-png/" } },
+            ],
+            autoQueueItems: { none: {} },
+          },
+          data: { status: "DELETED", deletedAt: new Date() },
+        });
+      }
+    }
+    return NextResponse.json({ deletedCount: deletableIds.length });
   }
 
   const [config, { colors: storeColors, toneMap }] = await Promise.all([

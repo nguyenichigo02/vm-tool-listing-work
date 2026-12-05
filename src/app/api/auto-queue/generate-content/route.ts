@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import sharp from "sharp";
 import { z } from "zod";
 import { generateCacheKey, getCachedContent, saveToCache } from "@/lib/ai/cache";
 import { parseAIError } from "@/lib/ai/errors";
@@ -10,6 +11,7 @@ import { evaluatePreflightGates } from "@/lib/auto-queue/preflight";
 import { getOrCreateAutoQueueConfig, getStoreColorToneMap } from "@/lib/auto-queue/service";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
+import { getStorage } from "@/lib/storage/local-disk";
 import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 
 const generateSchema = z.object({
@@ -37,7 +39,17 @@ export async function POST(request: Request) {
     prisma.autoQueueItem.findMany({
       where: { id: { in: itemIds }, tenantId: session.tenantId, storeId },
       include: {
-        design: { select: { id: true, name: true, dpi: true } },
+        design: {
+          select: {
+            id: true,
+            name: true,
+            dpi: true,
+            storagePath: true,
+            previewPath: true,
+            width: true,
+            height: true,
+          },
+        },
       },
     }),
     prisma.storeMockupTemplate.findMany({
@@ -68,24 +80,50 @@ export async function POST(request: Request) {
   }
 
   const { generator, config: aiConfig } = providerInfo;
+  const storage = getStorage();
   let generatedCount = 0;
   let cacheHits = 0;
   const errors: string[] = [];
+  const updatedItems: Array<Record<string, unknown>> = [];
 
   for (const item of items) {
     if (item.status === "APPROVED") continue;
     const tpl = item.templateId ? templateMap.get(item.templateId) : null;
     const productType = tpl?.blueprintTitle || tpl?.name || "Unisex T-Shirt";
-    const input = {
+
+    // Prepare compact resized design image for multimodal AI (e.g. Gemini Vision)
+    let designImageBase64: string | undefined;
+    let designImageMimeType: string | undefined;
+    try {
+      const imgPath = item.design.previewPath || item.design.storagePath;
+      if (imgPath) {
+        const rawBuf = await storage.getBuffer(imgPath);
+        const resized = await sharp(rawBuf, { limitInputPixels: false })
+          .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
+          .webp({ quality: 82 })
+          .toBuffer();
+        designImageBase64 = resized.toString("base64");
+        designImageMimeType = "image/webp";
+      }
+    } catch {
+      // Fallback to text-only prompt if image read fails
+    }
+
+    const cacheInput = {
       designName: item.design.name,
       productType,
       colors: item.selectedColors,
       placement: "FRONT",
     };
+    const input = {
+      ...cacheInput,
+      designImageBase64,
+      designImageMimeType,
+    };
 
     try {
       const cacheKey = generateCacheKey(
-        input,
+        cacheInput,
         aiConfig.provider,
         aiConfig.model,
         aiConfig.systemPrompt,
@@ -106,12 +144,16 @@ export async function POST(request: Request) {
         cacheHits++;
       }
 
-      const nextTitle = content.title?.trim() || item.title;
+      // Preserve the queue item's "Idea Title + T-shirt" title
+      const nextTitle = item.title;
       const nextDescHtml = formatDescriptionHtml(content.description || item.descriptionHtml);
       const nextTags = Array.isArray(content.tags) ? content.tags.slice(0, 15) : item.tags;
-      const nextCollections = normalizeOrganizationCollections(
-        (content as { collections?: string[] }).collections ?? item.collections,
-      );
+      const nextCollections =
+        item.collections.length > 0
+          ? item.collections
+          : normalizeOrganizationCollections(
+              (content as { collections?: string[] }).collections ?? item.collections,
+            );
       const nextAltText = content.altText?.trim() || item.altText;
 
       const preflight = evaluatePreflightGates({
@@ -129,7 +171,7 @@ export async function POST(request: Request) {
         blockPrintifyMockups: item.blockPrintifyMockups,
       });
 
-      await prisma.autoQueueItem.update({
+      const updated = await prisma.autoQueueItem.update({
         where: { id: item.id },
         data: {
           title: nextTitle,
@@ -144,6 +186,25 @@ export async function POST(request: Request) {
           flaggedKeyword: preflight.flaggedKeyword,
           issueMessage: preflight.issueMessage,
         },
+        include: {
+          design: {
+            select: {
+              id: true,
+              name: true,
+              previewPath: true,
+              storagePath: true,
+              width: true,
+              height: true,
+              dpi: true,
+            },
+          },
+        },
+      });
+      updatedItems.push({
+        ...updated,
+        approvedAt: updated.approvedAt?.toISOString() ?? null,
+        createdAt: updated.createdAt.toISOString(),
+        updatedAt: updated.updatedAt.toISOString(),
       });
 
       await recordAiUsageEvent({
@@ -168,6 +229,7 @@ export async function POST(request: Request) {
     cacheHits,
     provider: aiConfig.provider,
     model: aiConfig.model,
+    updatedItems,
     errors,
   });
 }
