@@ -62,6 +62,17 @@ export async function GET(request: Request) {
             dpi: true,
           },
         },
+        darkDesign: {
+          select: {
+            id: true,
+            name: true,
+            previewPath: true,
+            storagePath: true,
+            width: true,
+            height: true,
+            dpi: true,
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
       take: 100,

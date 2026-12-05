@@ -84,6 +84,17 @@ export async function PATCH(
             dpi: true,
           },
         },
+        darkDesign: {
+          select: {
+            id: true,
+            name: true,
+            previewPath: true,
+            storagePath: true,
+            width: true,
+            height: true,
+            dpi: true,
+          },
+        },
       },
     });
     return NextResponse.json({
@@ -126,7 +137,7 @@ export async function PATCH(
     minDpi: config.minDpi,
     selectedColors: nextColors,
     colorToneMap: toneMap,
-    hasDarkPair: false,
+    hasDarkPair: Boolean(item.darkDesignId),
     trademarkBlacklist: config.trademarkBlacklist,
     retailPriceUsd: nextPrice,
     costPriceUsd: item.costPriceUsd,

@@ -113,7 +113,7 @@ export async function POST(request: Request) {
         minDpi: config.minDpi,
         selectedColors: nextColors,
         colorToneMap: toneMap,
-        hasDarkPair: false,
+        hasDarkPair: Boolean(item.darkDesignId),
         trademarkBlacklist: config.trademarkBlacklist,
         retailPriceUsd: item.retailPriceUsd,
         costPriceUsd: item.costPriceUsd,
@@ -156,6 +156,35 @@ export async function POST(request: Request) {
       .map((name) => colorIdByName.get(name))
       .filter((cid): cid is string => Boolean(cid));
 
+    const aiContentPayload = {
+      title: item.title,
+      description: item.descriptionHtml,
+      tags: item.tags,
+      collections: item.collections,
+      altText: item.altText,
+    };
+
+    const draftDesignCreates = item.darkDesignId
+      ? [
+          {
+            designId: item.designId,
+            sortOrder: 0,
+            aiContent: aiContentPayload,
+          },
+          {
+            designId: item.darkDesignId,
+            sortOrder: 1,
+            aiContent: aiContentPayload,
+          },
+        ]
+      : [
+          {
+            designId: item.designId,
+            sortOrder: 0,
+            aiContent: aiContentPayload,
+          },
+        ];
+
     const draft = await prisma.wizardDraft.create({
       data: {
         tenantId: session.tenantId,
@@ -166,31 +195,40 @@ export async function POST(request: Request) {
         currentStep: 5,
         status: "DRAFT",
         aiContent: {
-          title: item.title,
-          description: item.descriptionHtml,
-          tags: item.tags,
-          collections: item.collections,
-          altText: item.altText,
+          ...aiContentPayload,
           blockPrintifyMockups: item.blockPrintifyMockups,
           source: "auto_queue",
           sheetRowKey: item.sheetRowKey,
         },
         draftDesigns: {
-          create: {
-            designId: item.designId,
-            sortOrder: 0,
-            aiContent: {
-              title: item.title,
-              description: item.descriptionHtml,
-              tags: item.tags,
-              collections: item.collections,
-              altText: item.altText,
-            },
-          },
+          create: draftDesignCreates,
         },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        draftDesigns: { select: { id: true, designId: true } },
+      },
     });
+
+    // When both ver_sang and ver_toi exist, pair them just like Wizard so light/dark shirts get their matching artwork
+    if (item.darkDesignId) {
+      const lightRow = draft.draftDesigns.find((d) => d.designId === item.designId);
+      const darkRow = draft.draftDesigns.find((d) => d.designId === item.darkDesignId);
+      if (lightRow && darkRow) {
+        const baseName = item.design.name.replace(/[\s_-]*ver[\s_-]*s[aá]ng$/i, "").trim() || item.title;
+        await prisma.wizardDraftDesignPair.create({
+          data: {
+            draftId: draft.id,
+            baseName,
+            lightDraftDesignId: lightRow.id,
+            darkDraftDesignId: darkRow.id,
+            sortOrder: 0,
+            enabledColorIds,
+            aiContent: aiContentPayload,
+          },
+        });
+      }
+    }
 
     await prisma.autoQueueItem.update({
       where: { id: item.id },
