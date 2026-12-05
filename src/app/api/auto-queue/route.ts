@@ -46,7 +46,7 @@ export async function GET(request: Request) {
   }
 
   const activeStore = stores.find((s) => s.id === storeIdParam) ?? stores[0];
-  const [config, items, { colors: storeColors }, templates, activeListings] = await Promise.all([
+  const [config, items, templates, activeListings] = await Promise.all([
     getOrCreateAutoQueueConfig(session.tenantId, activeStore.id),
     prisma.autoQueueItem.findMany({
       where: { tenantId: session.tenantId, storeId: activeStore.id },
@@ -77,7 +77,6 @@ export async function GET(request: Request) {
       orderBy: { createdAt: "desc" },
       take: 100,
     }),
-    getStoreColorToneMap(activeStore.id),
     prisma.storeMockupTemplate.findMany({
       where: { storeId: activeStore.id },
       select: { id: true, name: true, isDefault: true, enabledSizes: true },
@@ -104,6 +103,13 @@ export async function GET(request: Request) {
     }),
   ]);
 
+  const defaultTplId = config.defaultTemplateId ?? templates[0]?.id ?? null;
+  const { colors: storeColors, allStoreColors } = await getStoreColorToneMap(
+    activeStore.id,
+    session.tenantId,
+    defaultTplId,
+  );
+
   const designTemplatesMap = new Map<string, Set<string>>();
   for (const lst of activeListings) {
     if (!lst.designId || !lst.templateId) continue;
@@ -117,8 +123,6 @@ export async function GET(request: Request) {
     set.add(q.templateId);
     designTemplatesMap.set(q.designId, set);
   }
-
-  const defaultTplId = config.defaultTemplateId ?? templates[0]?.id ?? null;
 
   // Build colorName (lowercase) -> default template shirt mockup overlay metadata for instant UI preview
   const mockupByColor: Record<
@@ -221,6 +225,7 @@ export async function GET(request: Request) {
       updatedAt: item.updatedAt.toISOString(),
     })),
     storeColors,
+    allStoreColors,
     mockupByColor,
     templates,
     winners,

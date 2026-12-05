@@ -9,6 +9,7 @@ import {
   extractDarkPairBase,
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
+  getTemplateWizardDefaults,
 } from "@/lib/auto-queue/service";
 import {
   DEFAULT_PRINT_DPI,
@@ -62,25 +63,19 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Store not found" }, { status: 404 });
   }
 
-  const [config, { colors: storeColors, toneMap }] = await Promise.all([
-    getOrCreateAutoQueueConfig(session.tenantId, storeId),
-    getStoreColorToneMap(storeId),
+  const config = await getOrCreateAutoQueueConfig(session.tenantId, storeId);
+  const [{ colors: storeColors, toneMap }, wizardDefaults] = await Promise.all([
+    getStoreColorToneMap(storeId, session.tenantId, config.defaultTemplateId),
+    getTemplateWizardDefaults(storeId, config.defaultTemplateId),
   ]);
 
-  const defaultTemplate = config.defaultTemplateId
-    ? await prisma.storeMockupTemplate.findFirst({
-        where: { id: config.defaultTemplateId, storeId },
-        select: { id: true, name: true, enabledSizes: true, defaultTags: true },
-      })
-    : await prisma.storeMockupTemplate.findFirst({
-        where: { storeId },
-        orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
-        select: { id: true, name: true, enabledSizes: true, defaultTags: true },
-      });
-
-  const maxColors = computeMaxColorsForSizes(defaultTemplate?.enabledSizes.length || 8);
-  const defaultColorNames = storeColors.slice(0, Math.min(8, maxColors)).map((c) => c.name);
-  const defaultPrice = Math.max(24.99, Number(store.defaultPriceUsd) || 32.99);
+  const defaultTemplate = wizardDefaults.template;
+  const maxColors = wizardDefaults.maxColors;
+  const defaultColorNames =
+    wizardDefaults.templateColorNames.length > 0
+      ? wizardDefaults.templateColorNames
+      : storeColors.slice(0, maxColors).map((c) => c.name);
+  const defaultPrice = wizardDefaults.basePriceUsd ?? (Number(store.defaultPriceUsd) || 32.99);
 
   // Detect dark-pair bases in store designs
   const allStoreDesigns = await prisma.design.findMany({
@@ -172,8 +167,12 @@ export async function POST(request: Request) {
       summary: `ORIGINAL ${cand.design.width}x${cand.design.height}`,
     };
 
-    // Dual-flow branch: zero-token local upscale for AI-generated / small designs (e.g. 1000x1200 -> 4200x4800)
-    if (flowType === "AI_UPSCALE") {
+    // Ensure every design sent to Printify & mockup uses exact 4200x4800 @ 300 DPI canvas
+    if (
+      flowType === "AI_UPSCALE" ||
+      cand.design.width !== DEFAULT_PRINT_WIDTH ||
+      cand.design.height !== DEFAULT_PRINT_HEIGHT
+    ) {
       try {
         const rawBuffer = await storage.getBuffer(cand.design.storagePath);
         const scaled = await upscaleDesignToPrintSize({
@@ -189,6 +188,7 @@ export async function POST(request: Request) {
           where: { id: cand.design.id },
           data: {
             storagePath: scaledKey,
+            previewPath: scaledKey,
             width: scaled.width,
             height: scaled.height,
             dpi: scaled.dpi,
@@ -240,8 +240,8 @@ export async function POST(request: Request) {
         descriptionHtml: formatDescriptionHtml(
           `<p>Original <strong>${cand.design.name}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
         ),
-        tags: defaultTemplate?.defaultTags ?? [],
-        collections: ["New Arrivals"],
+        tags: wizardDefaults.defaultTags,
+        collections: wizardDefaults.defaultCollections,
         selectedColors: cand.colors,
         retailPriceUsd: cand.retailPriceUsd,
         costPriceUsd: 9.04,

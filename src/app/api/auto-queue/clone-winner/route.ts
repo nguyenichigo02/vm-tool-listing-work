@@ -58,7 +58,7 @@ export async function POST(request: Request) {
 
   const [config, { colors: storeColors, toneMap }, templates] = await Promise.all([
     getOrCreateAutoQueueConfig(session.tenantId, source.storeId),
-    getStoreColorToneMap(source.storeId),
+    getStoreColorToneMap(source.storeId, session.tenantId),
     prisma.storeMockupTemplate.findMany({
       where: { id: { in: targetTemplateIds }, storeId: source.storeId },
       select: { id: true, name: true, enabledSizes: true },

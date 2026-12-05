@@ -5,7 +5,6 @@ import { withRetry } from "@/lib/ai/retry";
 import { recordAiUsageEvent } from "@/lib/ai/usage";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { getStorage } from "@/lib/storage/local-disk";
-import { normalizeOrganizationCollections } from "@/lib/wizard/product-organization";
 
 export interface GenerateQueueItemSeoParams {
   tenantId: string;
@@ -103,14 +102,9 @@ export async function generateQueueItemSeo(
   const descriptionHtml = formatDescriptionHtml(
     content.description || params.fallbackDescriptionHtml,
   );
-  // Keep tags strictly from the Wizard template / user edits — do not auto-generate AI tags
+  // Keep tags & collections strictly from the Wizard/Store template or user edits — do not auto-generate
   const tags = params.fallbackTags;
-  const collections =
-    params.existingCollections.length > 0
-      ? params.existingCollections
-      : normalizeOrganizationCollections(
-          (content as { collections?: string[] }).collections ?? params.existingCollections,
-        );
+  const collections = params.existingCollections;
   const altText = content.altText?.trim() || params.fallbackAltText;
 
   return {

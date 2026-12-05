@@ -12,6 +12,7 @@ import {
 import {
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
+  getTemplateWizardDefaults,
 } from "@/lib/auto-queue/service";
 import { prisma } from "@/lib/db";
 
@@ -92,9 +93,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ deletedCount: deletableIds.length });
   }
 
-  const [config, { colors: storeColors, toneMap }] = await Promise.all([
-    getOrCreateAutoQueueConfig(session.tenantId, storeId),
-    getStoreColorToneMap(storeId),
+  const config = await getOrCreateAutoQueueConfig(session.tenantId, storeId);
+  const [{ allStoreColors, toneMap }, wizardDefaults] = await Promise.all([
+    getStoreColorToneMap(storeId, session.tenantId, config.defaultTemplateId),
+    getTemplateWizardDefaults(storeId, config.defaultTemplateId),
   ]);
 
   if (action === "update_colors") {
@@ -102,7 +104,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "colorMode and colors are required" }, { status: 400 });
     }
     const editable = items.filter((i) => i.status !== "APPROVED" && i.status !== "REJECTED");
-    const maxColors = computeMaxColorsForSizes(8);
+    const maxColors = wizardDefaults.maxColors;
     let updatedCount = 0;
 
     for (const item of editable) {
@@ -148,7 +150,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const colorIdByName = new Map(storeColors.map((c) => [c.name, c.id]));
+  const colorIdByName = new Map(allStoreColors.map((c) => [c.name, c.id]));
+  const tpl = wizardDefaults.template;
   const createdDraftIds: string[] = [];
 
   for (const item of readyItems) {
@@ -190,8 +193,13 @@ export async function POST(request: Request) {
         tenantId: session.tenantId,
         storeId: item.storeId,
         designId: item.designId,
-        templateId: item.templateId,
+        templateId: item.templateId ?? tpl?.id ?? null,
         enabledColorIds,
+        enabledSizes: tpl?.enabledSizes ?? [],
+        enabledSizesByColor: (tpl?.enabledSizesByColor ?? undefined) as object | undefined,
+        placementOverride: (tpl?.defaultPlacement ?? undefined) as object | undefined,
+        priceBySizeOverride: (tpl?.priceBySizeDefault ?? undefined) as object | undefined,
+        mockupSourceMode: "AUTO",
         currentStep: 5,
         status: "DRAFT",
         aiContent: {

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Ban,
   Check,
+  CheckCircle2,
   CheckSquare,
   Edit3,
   ExternalLink,
@@ -152,6 +153,7 @@ interface AutoQueuePayload {
   config: AutoQueueConfigDto | null;
   items: QueueItemDto[];
   storeColors: StoreColorItem[];
+  allStoreColors?: StoreColorItem[];
   mockupByColor?: Record<string, MockupOverlayEntry>;
   templates: TemplateSummary[];
   winners: WinnerDto[];
@@ -297,9 +299,9 @@ export default function AutoQueueClient() {
 
   const colorByName = useMemo(() => {
     const map = new Map<string, StoreColorItem>();
-    for (const c of data?.storeColors ?? []) map.set(c.name, c);
+    for (const c of data?.allStoreColors ?? data?.storeColors ?? []) map.set(c.name, c);
     return map;
-  }, [data?.storeColors]);
+  }, [data?.allStoreColors, data?.storeColors]);
 
   const templateById = useMemo(() => {
     const map = new Map<string, TemplateSummary>();
@@ -1267,6 +1269,22 @@ export default function AutoQueueClient() {
                                 <Palette size={12} /> Lọc giữ áo sáng
                               </button>
                             )}
+                            {item.status === "FLAGGED" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleSinglePatch(
+                                    item.id,
+                                    { action: "ignore_warning" },
+                                    "Đã bỏ qua cảnh báo — mẫu sẵn sàng duyệt!",
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                              >
+                                <CheckCircle2 size={12} /> Bỏ qua cảnh báo
+                              </button>
+                            )}
                           </div>
                         </div>
                       )}
@@ -1643,6 +1661,19 @@ export default function AutoQueueClient() {
                   Bộ màu áo ({editColors.length}/{maxColorsForEdit} màu · tối đa 100 variants Printify)
                 </div>
                 <div className="flex flex-wrap gap-1.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditColors(
+                        (data?.storeColors ?? [])
+                          .slice(0, maxColorsForEdit)
+                          .map((c) => c.name),
+                      )
+                    }
+                    className="rounded-md border border-emerald-500/50 bg-emerald-500/10 px-2.5 py-1 font-semibold text-emerald-700"
+                  >
+                    Mặc định Wizard
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
