@@ -16,6 +16,7 @@ import {
   buildMockupJobGenerationKey,
   createOrReuseGenerationJob,
 } from "@/lib/mockup/generation-request";
+import { buildTemplateMockupPickPlan } from "@/lib/mockup/template-mockup-matching";
 
 function buildGenerationConfiguration(
   context: MockupGenerationContext,
@@ -80,6 +81,69 @@ function toBatchResult(
 }
 
 /**
+ * Auto-seed WizardDraftMockupLibraryPick from the template's active COMPOSITE mockups
+ * when a CUSTOM-mockup draft has 0 picks yet (e.g. drafts created directly at Step 5 from Auto Queue).
+ */
+async function ensureDefaultMockupLibraryPicksForDraft(draftId: string, tenantId: string) {
+  const draft = await prisma.wizardDraft.findFirst({
+    where: { id: draftId, tenantId },
+    select: {
+      id: true,
+      templateId: true,
+      enabledColorIds: true,
+      template: { select: { defaultMockupSource: true } },
+    },
+  });
+  if (
+    !draft ||
+    !draft.templateId ||
+    draft.template?.defaultMockupSource !== "CUSTOM" ||
+    (draft.enabledColorIds?.length ?? 0) === 0
+  ) {
+    return;
+  }
+
+  const existingCount = await prisma.wizardDraftMockupLibraryPick.count({
+    where: { draftId },
+  });
+  if (existingCount > 0) return;
+
+  const templateMockupItems = await prisma.templateMockupItem.findMany({
+    where: {
+      templateId: draft.templateId,
+      archivedAt: null,
+      mockup: { renderMode: "COMPOSITE", isActive: true, deletedAt: null },
+    },
+    select: {
+      id: true,
+      appliesToColorIds: true,
+      sortOrder: true,
+      isPrimary: true,
+      createdAt: true,
+    },
+  });
+  if (templateMockupItems.length === 0) return;
+
+  const plan = buildTemplateMockupPickPlan({
+    selectedColorIds: draft.enabledColorIds ?? [],
+    templateMockupItems,
+    existingPicks: [],
+  });
+  if (plan.create.length === 0) return;
+
+  await prisma.wizardDraftMockupLibraryPick.createMany({
+    data: plan.create.map((entry) => ({
+      draftId,
+      templateMockupItemId: entry.templateMockupItemId,
+      colorId: entry.colorId,
+      sortOrder: entry.sortOrder,
+      isPrimary: entry.isPrimary,
+    })),
+    skipDuplicates: true,
+  });
+}
+
+/**
  * Enqueue (or reuse) batch mockup generation jobs for every design in a WizardDraft.
  * Runs draftDesign job creation in parallel for fast startup.
  */
@@ -90,6 +154,7 @@ export async function enqueueBatchMockupsForDraft(params: {
   requestId?: string;
 }) {
   const mode = params.mode ?? "auto";
+  await ensureDefaultMockupLibraryPicksForDraft(params.draftId, params.tenantId);
   const context = await loadMockupGenerationContext(params.draftId, params.tenantId);
   const prepared = await prepareMockupGeneration(context);
   const draftDesigns = context.draft.draftDesigns;
