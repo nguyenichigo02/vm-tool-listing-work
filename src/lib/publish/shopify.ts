@@ -639,7 +639,25 @@ function addDefaultInventoryQuantity(
   ];
 }
 
+const SHOPIFY_META_CACHE_TTL_MS = 5 * 60_000;
+const defaultLocationCache = new Map<string, { id: string; expiresAt: number }>();
+const publicationsCache = new Map<string, { ids: string[]; expiresAt: number }>();
+
+function getShopifyCacheKey(client: ShopifyClient): string | null {
+  const fn = (client as unknown as { getShopDomain?: () => string }).getShopDomain;
+  if (typeof fn !== "function") return null;
+  const domain = fn.call(client);
+  return domain ? domain.toLowerCase() : null;
+}
+
 async function resolveDefaultLocationId(client: ShopifyClient): Promise<string | null> {
+  const cacheKey = getShopifyCacheKey(client);
+  if (cacheKey) {
+    const hit = defaultLocationCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.id;
+    }
+  }
   try {
     const query = `
       query GetDefaultLocation {
@@ -653,7 +671,11 @@ async function resolveDefaultLocationId(client: ShopifyClient): Promise<string |
     const data = (await client.graphql(query, {})) as {
       locations: { nodes: Array<{ id: string }> };
     };
-    return data.locations.nodes[0]?.id ?? null;
+    const id = data.locations.nodes[0]?.id ?? null;
+    if (cacheKey && id) {
+      defaultLocationCache.set(cacheKey, { id, expiresAt: Date.now() + SHOPIFY_META_CACHE_TTL_MS });
+    }
+    return id;
   } catch (err) {
     console.warn(
       "[Shopify] Failed to resolve default location, omitting inventory quantities:",
@@ -1085,8 +1107,15 @@ export async function attachProductToManualCollections(input: {
   return collectionIds;
 }
 
-/** Fetch every publication ID for the shop, following pagination. */
+/** Fetch every publication ID for the shop, following pagination (cached 5m per store). */
 async function getAllPublicationIds(client: ShopifyClient): Promise<string[]> {
+  const cacheKey = getShopifyCacheKey(client);
+  if (cacheKey) {
+    const hit = publicationsCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.ids;
+    }
+  }
   const query = `
     query Publications($cursor: String) {
       publications(first: 50, after: $cursor) {
@@ -1109,6 +1138,9 @@ async function getAllPublicationIds(client: ShopifyClient): Promise<string[]> {
     for (const node of data.publications.nodes) ids.push(node.id);
     if (!data.publications.pageInfo.hasNextPage) break;
     cursor = data.publications.pageInfo.endCursor;
+  }
+  if (cacheKey && ids.length > 0) {
+    publicationsCache.set(cacheKey, { ids, expiresAt: Date.now() + SHOPIFY_META_CACHE_TTL_MS });
   }
   return ids;
 }

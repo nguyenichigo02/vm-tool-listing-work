@@ -119,8 +119,9 @@ export async function upscaleDesignToPrintSize(params: {
     artworkPipeline = artworkPipeline.sharpen();
   }
 
-  const { data: artworkBuf, info: artworkInfo } = await artworkPipeline
-    .png()
+  const { data: artworkRaw, info: artworkInfo } = await artworkPipeline
+    .ensureAlpha()
+    .raw()
     .toBuffer({ resolveWithObject: true });
 
   const leftPx = Math.max(0, Math.round((targetWidth - artworkInfo.width) / 2));
@@ -133,9 +134,20 @@ export async function upscaleDesignToPrintSize(params: {
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     },
   })
-    .composite([{ input: artworkBuf, left: leftPx, top: topOffsetPx }])
+    .composite([
+      {
+        input: artworkRaw,
+        raw: {
+          width: artworkInfo.width,
+          height: artworkInfo.height,
+          channels: artworkInfo.channels,
+        },
+        left: leftPx,
+        top: topOffsetPx,
+      },
+    ])
     .withMetadata({ density: targetDpi })
-    .png()
+    .png({ compressionLevel: 6 })
     .toBuffer();
 
   return {

@@ -22,11 +22,12 @@ import { parseMockupSourceUrl } from "./source-url";
 
 const concurrency = parseInt(process.env.MOCKUP_WORKER_CONCURRENCY || "8", 10);
 
-// Short-lived LRU buffer cache so 5-8 shirt colors sharing the same 4200x4800 design PNG
-// don't re-read the multi-MB file from disk on every job.
-const DESIGN_BUF_CACHE_MAX = 6;
-const DESIGN_BUF_CACHE_TTL_MS = 60_000;
+// Short-lived LRU buffer cache with in-flight deduplication so 5-8 shirt colors
+// sharing the same 4200x4800 design PNG only read the multi-MB file from disk once.
+const DESIGN_BUF_CACHE_MAX = 8;
+const DESIGN_BUF_CACHE_TTL_MS = 90_000;
 const designBufferCache = new Map<string, { buffer: Buffer; expiresAt: number }>();
+const designInFlight = new Map<string, Promise<Buffer>>();
 
 async function readDesignBufferCached(absPath: string): Promise<Buffer> {
   const now = Date.now();
@@ -34,13 +35,72 @@ async function readDesignBufferCached(absPath: string): Promise<Buffer> {
   if (hit && hit.expiresAt > now) {
     return hit.buffer;
   }
-  const buffer = await readFile(absPath);
-  if (designBufferCache.size >= DESIGN_BUF_CACHE_MAX) {
-    const oldestKey = designBufferCache.keys().next().value;
-    if (oldestKey) designBufferCache.delete(oldestKey);
+  const pending = designInFlight.get(absPath);
+  if (pending) return pending;
+
+  const task = readFile(absPath)
+    .then((buffer) => {
+      if (designBufferCache.size >= DESIGN_BUF_CACHE_MAX) {
+        const oldestKey = designBufferCache.keys().next().value;
+        if (oldestKey) designBufferCache.delete(oldestKey);
+      }
+      designBufferCache.set(absPath, { buffer, expiresAt: Date.now() + DESIGN_BUF_CACHE_TTL_MS });
+      return buffer;
+    })
+    .finally(() => {
+      designInFlight.delete(absPath);
+    });
+
+  designInFlight.set(absPath, task);
+  return task;
+}
+
+// LRU cache + in-flight dedupe for blank shirt mockup source buffers & dimensions
+// so a 20-design x 8-color batch reads & probes each blank template once instead of 20x.
+const MOCKUP_SRC_CACHE_MAX = 24;
+const MOCKUP_SRC_CACHE_TTL_MS = 5 * 60_000;
+interface CachedMockupSource {
+  buffer: Buffer;
+  width: number;
+  height: number;
+  expiresAt: number;
+}
+const mockupSourceCache = new Map<string, CachedMockupSource>();
+const mockupSourceInFlight = new Map<string, Promise<{ buffer: Buffer; width: number; height: number }>>();
+
+async function resolveMockupSourceCached(
+  sourceUrl: string,
+): Promise<{ buffer: Buffer; width: number; height: number }> {
+  const now = Date.now();
+  const hit = mockupSourceCache.get(sourceUrl);
+  if (hit && hit.expiresAt > now) {
+    return { buffer: hit.buffer, width: hit.width, height: hit.height };
   }
-  designBufferCache.set(absPath, { buffer, expiresAt: now + DESIGN_BUF_CACHE_TTL_MS });
-  return buffer;
+  const pending = mockupSourceInFlight.get(sourceUrl);
+  if (pending) return pending;
+
+  const task = (async () => {
+    const buffer = await resolveMockupSourceBuffer(sourceUrl);
+    const meta = await sharp(buffer, SHARP_OPTIONS).metadata();
+    const width = meta.width ?? 1000;
+    const height = meta.height ?? 1000;
+    if (mockupSourceCache.size >= MOCKUP_SRC_CACHE_MAX) {
+      const oldestKey = mockupSourceCache.keys().next().value;
+      if (oldestKey) mockupSourceCache.delete(oldestKey);
+    }
+    mockupSourceCache.set(sourceUrl, {
+      buffer,
+      width,
+      height,
+      expiresAt: Date.now() + MOCKUP_SRC_CACHE_TTL_MS,
+    });
+    return { buffer, width, height };
+  })().finally(() => {
+    mockupSourceInFlight.delete(sourceUrl);
+  });
+
+  mockupSourceInFlight.set(sourceUrl, task);
+  return task;
 }
 
 // HMR-safe singleton — survives Turbopack module re-evaluation
@@ -138,18 +198,17 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
           const outputPath = storage.resolvePath(outputKey);
           await mkdir(dirname(outputPath), { recursive: true });
 
-          // Fetch source buffer & cached design buffer in parallel
-          const [sourceBuffer, designBuffer] = await Promise.all([
-            resolveMockupSourceBuffer(sourceUrl),
+          // Fetch cached blank mockup source (buffer + dimensions) & cached design buffer in parallel
+          const [sourceAsset, designBuffer] = await Promise.all([
+            resolveMockupSourceCached(sourceUrl),
             readDesignBufferCached(storage.resolvePath(designStoragePath)),
           ]);
 
           // Custom placement is expressed directly in source-image pixels and is
           // used only to render listing media. It must not inherit Printify's
           // physical print-area dimensions or placement profiles.
-          const sourceMeta = await sharp(sourceBuffer, SHARP_OPTIONS).metadata();
-          const imgW = sourceMeta.width ?? 1000;
-          const imgH = sourceMeta.height ?? 1000;
+          const imgW = sourceAsset.width;
+          const imgH = sourceAsset.height;
           const effectiveRegion = compositeRegionPx
             ? normalizeCompositeRegionPx(compositeRegionPx)
             : null;
@@ -162,7 +221,7 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
             throw new Error("Custom mockup compositeRegionPx is outside the source image");
           }
 
-          await compositeImageOnCustomMockup(sourceBuffer, designBuffer, region, outputPath, {
+          await compositeImageOnCustomMockup(sourceAsset.buffer, designBuffer, region, outputPath, {
             width: imgW,
             height: imgH,
           });

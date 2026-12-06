@@ -104,6 +104,19 @@ export async function getStoreColorToneMap(
   return { colors, allStoreColors, toneMap };
 }
 
+export function estimateTemplateBaseCostUsd(
+  templateName?: string | null,
+  blueprintTitle?: string | null,
+): number {
+  const combined = `${templateName ?? ""} ${blueprintTitle ?? ""}`.toLowerCase();
+  if (/hoodie/.test(combined)) return 21.5;
+  if (/sweatshirt|crewneck/.test(combined)) return 17.5;
+  if (/comfort\s*colors|1717|garment[-\s]*dyed/.test(combined)) return 13.5;
+  if (/long\s*sleeve/.test(combined)) return 13.0;
+  if (/v[-\s]*neck/.test(combined)) return 10.5;
+  return 9.04;
+}
+
 export async function getTemplateWizardDefaults(storeId: string, templateId?: string | null) {
   const template = templateId
     ? await prisma.storeMockupTemplate.findFirst({
@@ -162,6 +175,7 @@ export async function getTemplateWizardDefaults(storeId: string, templateId?: st
     defaultTags: template?.defaultTags ?? [],
     defaultCollections: template?.defaultCollections ?? [],
     basePriceUsd: template?.basePriceUsd ? Number(template.basePriceUsd) : null,
+    estimatedCostUsd: estimateTemplateBaseCostUsd(template?.name, template?.blueprintTitle),
   };
 }
 

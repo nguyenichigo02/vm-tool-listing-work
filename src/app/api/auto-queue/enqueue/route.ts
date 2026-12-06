@@ -150,8 +150,11 @@ export async function POST(request: Request) {
   }
 
   const storage = getStorage();
-  const created = [];
-  for (const cand of candidates) {
+  const created: Array<{ status: string }> = [];
+  const ENQUEUE_CONCURRENCY = 4;
+  let nextCandIdx = 0;
+
+  const processCandidate = async (cand: (typeof candidates)[number]) => {
     const flowType = detectDesignFlow({
       width: cand.design.width,
       height: cand.design.height,
@@ -226,7 +229,7 @@ export async function POST(request: Request) {
       hasDarkPair,
       trademarkBlacklist: config.trademarkBlacklist,
       retailPriceUsd: cand.retailPriceUsd,
-      costPriceUsd: 9.04,
+      costPriceUsd: wizardDefaults.estimatedCostUsd,
       minMarginUsd: Number(config.minMarginUsd),
       autoTrimmed: config.autoTrimWhitespace,
       blockPrintifyMockups: config.blockPrintifyMockups,
@@ -249,7 +252,7 @@ export async function POST(request: Request) {
         collections: wizardDefaults.defaultCollections,
         selectedColors: cand.colors,
         retailPriceUsd: cand.retailPriceUsd,
-        costPriceUsd: 9.04,
+        costPriceUsd: wizardDefaults.estimatedCostUsd,
         autoTrimmed: config.autoTrimWhitespace,
         blockPrintifyMockups: config.blockPrintifyMockups,
         flowType,
@@ -263,7 +266,19 @@ export async function POST(request: Request) {
       },
     });
     created.push(item);
-  }
+  };
+
+  const runEnqueueWorker = async () => {
+    while (nextCandIdx < candidates.length) {
+      const cand = candidates[nextCandIdx++];
+      await processCandidate(cand);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(ENQUEUE_CONCURRENCY, candidates.length) }, () =>
+      runEnqueueWorker(),
+    ),
+  );
 
   await prisma.autoQueueConfig.update({
     where: { id: config.id },

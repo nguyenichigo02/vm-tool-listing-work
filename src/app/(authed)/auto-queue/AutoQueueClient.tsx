@@ -663,6 +663,9 @@ export default function AutoQueueClient() {
               }
             : undefined,
         );
+        if (typeof json.larkWriteBackWarning === "string" && json.larkWriteBackWarning) {
+          toast.warning(json.larkWriteBackWarning, { duration: 10_000 });
+        }
       } else if (action === "reject") {
         toast.success(`Đã từ chối ${json.updatedCount} mẫu`);
       } else if (action === "delete") {

@@ -47,6 +47,10 @@ export class ShopifyClient {
     this.graphqlUrl = `https://${domain}/admin/api/${apiVersion}/graphql.json`;
   }
 
+  getShopDomain(): string {
+    return this.domain;
+  }
+
   /**
    * Execute GraphQL query/mutation
    */

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { resolveAutoQueueCredentials } from "@/lib/auto-queue/credentials";
-import { markLarkRecordListed } from "@/lib/auto-queue/lark-trello";
+import { markLarkRecordsListedBatch } from "@/lib/auto-queue/lark-trello";
 import {
   applyBatchColorChange,
   computeMaxColorsForSizes,
@@ -533,7 +533,8 @@ export async function POST(request: Request) {
     });
   }
 
-  // Sync status back to Lark Base ("Cần list" -> "Đã list") in parallel across all approved items
+  // Batch-update status back to Lark Base ("Cần list" -> "Đã list") in 3 HTTP calls total
+  let larkWriteBackWarning: string | null = null;
   const creds = await resolveAutoQueueCredentials(session.tenantId).catch(() => null);
   const larkAppId = creds?.larkAppId;
   const larkAppSecret = creds?.larkAppSecret;
@@ -545,19 +546,24 @@ export async function POST(request: Request) {
           .filter((rid): rid is string => Boolean(rid)),
       ),
     ];
-    await Promise.allSettled(
-      larkRecordIds.map((recordId) =>
-        markLarkRecordListed({
-          wikiToken: config.larkWikiToken!,
-          tableId: config.larkTableId!,
-          recordId,
+    if (larkRecordIds.length > 0) {
+      try {
+        const larkRes = await markLarkRecordsListedBatch({
+          wikiToken: config.larkWikiToken,
+          tableId: config.larkTableId,
+          recordIds: larkRecordIds,
           appId: larkAppId,
           appSecret: larkAppSecret,
-        }).catch((err) => {
-          console.warn("[AutoQueue] Lark status write-back failed:", err);
-        }),
-      ),
-    );
+        });
+        if (larkRes.failedRecordIds.length > 0) {
+          larkWriteBackWarning = `Không cập nhật được trạng thái "Đã list" lên Lark cho ${larkRes.failedRecordIds.length} mẫu (${larkRes.error || "lỗi kết nối"}).`;
+          console.warn("[AutoQueue] Lark batch write-back partial failure:", larkWriteBackWarning);
+        }
+      } catch (err) {
+        larkWriteBackWarning = `Không cập nhật được trạng thái "Đã list" lên Lark (${err instanceof Error ? err.message : String(err)}).`;
+        console.warn("[AutoQueue] Lark batch write-back failed:", err);
+      }
+    }
   }
 
   const reqInfo = getRequestInfo(request);
@@ -574,5 +580,6 @@ export async function POST(request: Request) {
   return NextResponse.json({
     approvedCount: readyItems.length,
     draftIds: createdDraftIds,
+    larkWriteBackWarning,
   });
 }
