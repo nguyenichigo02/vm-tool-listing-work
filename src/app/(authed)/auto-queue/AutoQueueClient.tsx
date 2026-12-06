@@ -488,7 +488,22 @@ export default function AutoQueueClient() {
       if (!res.ok) throw new Error(json.error || "Thao tác hàng loạt thất bại");
 
       if (action === "approve") {
-        toast.success(`Đã duyệt ${json.approvedCount} mẫu sang Wizard Draft sẵn sàng publish!`);
+        const firstDraftId = Array.isArray(json.draftIds) ? json.draftIds[0] : null;
+        const draftCount = Array.isArray(json.draftIds) ? json.draftIds.length : 1;
+        toast.success(
+          `Đã duyệt ${json.approvedCount} mẫu vào ${draftCount} Wizard Draft & đang tự ghép mockup!`,
+          firstDraftId
+            ? {
+                action: {
+                  label: "Mở Wizard Review",
+                  onClick: () => {
+                    window.location.href = `/wizard/${firstDraftId}/step-5`;
+                  },
+                },
+                duration: 10_000,
+              }
+            : undefined,
+        );
       } else if (action === "reject") {
         toast.success(`Đã từ chối ${json.updatedCount} mẫu`);
       } else if (action === "delete") {

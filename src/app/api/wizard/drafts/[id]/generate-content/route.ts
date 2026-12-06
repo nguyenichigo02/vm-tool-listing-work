@@ -139,7 +139,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         description: content.description,
         tags: content.tags,
         collections: normalizeOrganizationCollections((content as any).collections ?? []),
-        altText: content.altText,
+        altText: "",
       };
 
       await recordAiUsageEvent({

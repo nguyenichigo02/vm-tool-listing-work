@@ -591,7 +591,7 @@ export default function Step5ReviewPage() {
 function ActiveStep5ReviewPage() {
   const { draftId } = useParams<{ draftId: string }>();
   const router = useRouter();
-  const { draft, checklist: storeChecklist } = useWizardStore();
+  const { draft, checklist: storeChecklist, loadDraft } = useWizardStore();
 
   // Derive loading from zustand — layout already loads the draft
   const loading = !draft || draft.id !== draftId;
@@ -619,6 +619,7 @@ function ActiveStep5ReviewPage() {
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const listingIdToDesignIdRef = useRef<Map<string, string>>(new Map());
+  const autoTriggeredMockupsRef = useRef<string | null>(null);
 
   useEffect(() => {
     publishStateByDesignIdRef.current = publishStateByDesignId;
@@ -727,6 +728,68 @@ function ActiveStep5ReviewPage() {
       eventSourceRef.current?.close();
     };
   }, []);
+
+  const hasPendingMockupJobs = useMemo(
+    () =>
+      selectedDesignJobs.some((job) => {
+        const status = String(job.status).toUpperCase();
+        return status === "PENDING" || status === "RUNNING" || status === "PROCESSING";
+      }),
+    [selectedDesignJobs],
+  );
+
+  // Auto-trigger batch mockup generation directly from Step 5 if draft has 0 mockup jobs yet
+  useEffect(() => {
+    if (
+      !draftId ||
+      loading ||
+      !draft ||
+      draft.assetRetentionState !== "RETAINED" ||
+      selectedDraftDesigns.length === 0 ||
+      selectedDesignJobs.length > 0 ||
+      autoTriggeredMockupsRef.current === draftId
+    ) {
+      return;
+    }
+
+    autoTriggeredMockupsRef.current = draftId;
+    let cancelled = false;
+    void fetch("/api/mockup-jobs/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ draftId, mode: "auto" }),
+    })
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          void loadDraft(draftId, "sizes,quota");
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    draftId,
+    loading,
+    draft,
+    selectedDraftDesigns.length,
+    selectedDesignJobs.length,
+    loadDraft,
+  ]);
+
+  // Poll draft while mockup jobs are rendering so Step 5 updates live without bouncing back to Step 3
+  useEffect(() => {
+    if (!draftId || loading || !hasPendingMockupJobs) return;
+
+    const timer = setInterval(() => {
+      void loadDraft(draftId, "sizes,quota");
+    }, 2000);
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [draftId, loading, hasPendingMockupJobs, loadDraft]);
 
   // Stable scalar deps to avoid cascade re-fetches when draft object reference changes.
   const stableStoreId = draft?.storeId ?? null;

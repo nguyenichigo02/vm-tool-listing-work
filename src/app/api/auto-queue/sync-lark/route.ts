@@ -722,7 +722,7 @@ export async function POST(request: Request) {
                 existingCollections: defaultCollections,
                 fallbackDescriptionHtml: descriptionHtml,
                 fallbackTags: tags,
-                fallbackAltText: `${title} graphic design`,
+                fallbackAltText: "",
               });
               descriptionHtml = seo.descriptionHtml;
               altText = seo.altText;

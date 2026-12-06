@@ -107,7 +107,8 @@ export async function generateQueueItemSeo(
   // Keep tags & collections strictly from the Wizard/Store template or user edits — do not auto-generate
   const tags = params.fallbackTags;
   const collections = params.existingCollections;
-  const altText = content.altText?.trim() || params.fallbackAltText;
+  // Keep Alt Text (SEO) strictly from explicit user input / fallback — do not auto-fill via AI
+  const altText = params.fallbackAltText;
 
   return {
     descriptionHtml,

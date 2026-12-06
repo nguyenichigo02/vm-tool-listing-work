@@ -97,9 +97,11 @@ export async function compositeImageOnCustomMockup(
   designBuffer: Buffer,
   region: CustomCompositeRegion,
   outputPath: string,
+  mockupDimensions?: { width: number; height: number },
 ): Promise<void> {
-  // Get actual mockup dimensions to clamp region safely
-  const { width: mockupW = 9999, height: mockupH = 9999 } = await sharp(mockupBuffer, SHARP_OPTIONS).metadata();
+  // Get actual mockup dimensions to clamp region safely (skip metadata read if caller already probed it)
+  const { width: mockupW = 9999, height: mockupH = 9999 } =
+    mockupDimensions ?? (await sharp(mockupBuffer, SHARP_OPTIONS).metadata());
 
   const left = Math.max(0, Math.min(Math.round(region.x), mockupW - 1));
   const top  = Math.max(0, Math.min(Math.round(region.y), mockupH - 1));
@@ -112,8 +114,7 @@ export async function compositeImageOnCustomMockup(
       fit: "contain",
       withoutEnlargement: false,
       background: { r: 0, g: 0, b: 0, alpha: 0 },
-    })
-    .png();
+    });
 
   if (region.rotationDeg !== 0) {
     design = design.rotate(region.rotationDeg, {
@@ -121,10 +122,25 @@ export async function compositeImageOnCustomMockup(
     });
   }
 
-  const overlay = await design.toBuffer();
+  // Pass raw RGBA directly to composite (avoids slow PNG encode + immediate decode round-trip)
+  const { data: overlayData, info: overlayInfo } = await design
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
 
   await sharp(mockupBuffer, SHARP_OPTIONS)
-    .composite([{ input: overlay, left, top }])
-    .webp({ quality: 90 })
+    .composite([
+      {
+        input: overlayData,
+        raw: {
+          width: overlayInfo.width,
+          height: overlayInfo.height,
+          channels: overlayInfo.channels,
+        },
+        left,
+        top,
+      },
+    ])
+    .webp({ quality: 86, effort: 2 })
     .toFile(outputPath);
 }
