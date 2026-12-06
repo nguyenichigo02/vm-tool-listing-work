@@ -59,11 +59,16 @@ export async function GET(request: Request) {
     });
     const retryFailed = new URL(request.url).searchParams.get("retry") === "1";
     const syncJobs = result.missingRanges.length
-      ? await enqueueMissingTripleWhaleRanges({
-          tenantId: session.tenantId,
-          ranges: result.missingRanges,
-          retryFailed,
-        })
+      ? await Promise.race([
+          enqueueMissingTripleWhaleRanges({
+            tenantId: session.tenantId,
+            ranges: result.missingRanges,
+            retryFailed,
+          }).catch(() => []),
+          new Promise<Awaited<ReturnType<typeof enqueueMissingTripleWhaleRanges>>>((resolve) =>
+            setTimeout(() => resolve([]), 3_000),
+          ),
+        ])
       : [];
     const hasActiveSyncJobs = syncJobs.some((job) =>
       ["queued", "syncing", "rate_limited"].includes(job.status),

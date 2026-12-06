@@ -633,7 +633,7 @@ export default function AutoQueueClient() {
   async function handleBatchAction(
     action: "approve" | "reject" | "delete" | "update_colors",
     ids: string[],
-    extra?: { colorMode?: BatchColorMode; colors?: string[] },
+    extra?: { colorMode?: BatchColorMode; colors?: string[]; autoPublish?: boolean },
   ) {
     if (!storeId || ids.length === 0) return;
     setBusy(true);
@@ -641,7 +641,13 @@ export default function AutoQueueClient() {
       const res = await fetch("/api/auto-queue/batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ storeId, action, itemIds: ids, ...extra }),
+        body: JSON.stringify({
+          storeId,
+          action,
+          itemIds: ids,
+          colorMode: extra?.colorMode,
+          colors: extra?.colors,
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Thao tác hàng loạt thất bại");
@@ -649,6 +655,17 @@ export default function AutoQueueClient() {
       if (action === "approve") {
         const firstDraftId = Array.isArray(json.draftIds) ? json.draftIds[0] : null;
         const draftCount = Array.isArray(json.draftIds) ? json.draftIds.length : 1;
+        if (typeof json.larkWriteBackWarning === "string" && json.larkWriteBackWarning) {
+          toast.warning(json.larkWriteBackWarning, { duration: 10_000 });
+        }
+        if (extra?.autoPublish && firstDraftId) {
+          toast.success(
+            `Đã duyệt ${json.approvedCount} mẫu! Đang chuyển sang Wizard để tự động Publish ngay khi ghép xong mockup...`,
+          );
+          setSelectedIds(new Set());
+          window.location.href = `/wizard/${firstDraftId}/step-5?autoPublish=1`;
+          return;
+        }
         toast.success(
           `Đã duyệt ${json.approvedCount} mẫu vào ${draftCount} Wizard Draft & đang tự ghép mockup!`,
           firstDraftId
@@ -663,9 +680,6 @@ export default function AutoQueueClient() {
               }
             : undefined,
         );
-        if (typeof json.larkWriteBackWarning === "string" && json.larkWriteBackWarning) {
-          toast.warning(json.larkWriteBackWarning, { duration: 10_000 });
-        }
       } else if (action === "reject") {
         toast.success(`Đã từ chối ${json.updatedCount} mẫu`);
       } else if (action === "delete") {
@@ -1194,8 +1208,19 @@ export default function AutoQueueClient() {
                 onClick={() => void handleBatchAction("approve", selectedReadyIds)}
                 className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
               >
-                <Rocket size={14} /> Approve &amp; Đẩy Publish ({selectedReadyIds.length}
+                <Rocket size={14} /> Approve → Wizard ({selectedReadyIds.length}
                 {selectedReadyVariants > 0 ? ` · ${selectedReadyVariants} var` : ""})
+              </button>
+              <button
+                type="button"
+                disabled={busy || selectedReadyIds.length === 0}
+                onClick={() =>
+                  void handleBatchAction("approve", selectedReadyIds, { autoPublish: true })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                title="Duyệt mẫu, ghép mockup và tự động đẩy Printify + Shopify ngay khi ghép xong (tự dừng nếu vượt quota)"
+              >
+                <Zap size={14} /> Tự Publish ngay ({selectedReadyIds.length})
               </button>
             </div>
           </div>

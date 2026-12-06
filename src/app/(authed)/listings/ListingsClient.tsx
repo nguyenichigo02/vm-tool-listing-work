@@ -138,6 +138,13 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
   const [editingDesignListing, setEditingDesignListing] = useState<Listing | null>(null);
   const [historyListing, setHistoryListing] = useState<Listing | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedRetryIds, setSelectedRetryIds] = useState<Set<string>>(new Set());
+  const [bulkRetrying, setBulkRetrying] = useState(false);
+
+  const retryableListings = listings.filter(
+    (l) => l.status === "FAILED" || l.status === "PARTIAL_FAILURE",
+  );
 
   const fromDate = daysAgo(29);
   const toDate = toDateInputValue(new Date());
@@ -186,7 +193,12 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
     return () => controller.abort();
   }, [filter, fromDate, listings, selectedListingId, selectedStoreId, toDate, total]);
 
-  async function fetchListings(status: string, storeId = selectedStoreId, nextPage = page) {
+  async function fetchListings(
+    status: string,
+    storeId = selectedStoreId,
+    nextPage = page,
+    q = searchQuery,
+  ) {
     setLoading(true);
     try {
       const params = new URLSearchParams({
@@ -195,6 +207,7 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
         limit: String(PAGE_SIZE),
       });
       if (storeId) params.set("storeId", storeId);
+      if (q.trim()) params.set("q", q.trim());
 
       const url = `/api/listings?${params.toString()}`;
       const res = await fetch(url);
@@ -203,6 +216,7 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
         setListings(data.listings);
         setTotal(data.total);
         setPage(data.page);
+        setSelectedRetryIds(new Set());
       }
     } catch {
       // ignore
@@ -214,18 +228,75 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
   function handleFilterChange(key: string) {
     setFilter(key);
     setPage(1);
-    fetchListings(key, selectedStoreId, 1);
+    fetchListings(key, selectedStoreId, 1, searchQuery);
   }
 
   function handleStoreChange(storeId: string) {
     setSelectedStoreId(storeId);
     setPage(1);
-    fetchListings(filter, storeId, 1);
+    fetchListings(filter, storeId, 1, searchQuery);
+  }
+
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setPage(1);
+    fetchListings(filter, selectedStoreId, 1, searchQuery);
   }
 
   function handlePageChange(nextPage: number) {
     if (nextPage < 1 || nextPage > totalPages || nextPage === page) return;
-    fetchListings(filter, selectedStoreId, nextPage);
+    fetchListings(filter, selectedStoreId, nextPage, searchQuery);
+  }
+
+  function toggleRetrySelect(id: string) {
+    setSelectedRetryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function handleBulkRetry() {
+    const targets = retryableListings.filter((l) => selectedRetryIds.has(l.id));
+    if (targets.length === 0) return;
+    setBulkRetrying(true);
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      const CONCURRENCY = 3;
+      let idx = 0;
+      const runWorker = async () => {
+        while (idx < targets.length) {
+          const item = targets[idx++];
+          const endpoint =
+            item.status === "PARTIAL_FAILURE"
+              ? `/api/listings/${item.id}/retry-printify`
+              : `/api/listings/${item.id}/force-republish`;
+          try {
+            const res = await fetch(endpoint, { method: "POST" });
+            if (res.ok) okCount++;
+            else failCount++;
+          } catch {
+            failCount++;
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => runWorker()),
+      );
+      if (okCount > 0 && failCount === 0) {
+        toast.success(`Đã kích hoạt retry cho ${okCount} listing lỗi!`);
+      } else if (okCount > 0) {
+        toast.warning(`Đã retry ${okCount} listing, ${failCount} listing chưa kích hoạt được.`);
+      } else {
+        toast.error(`Không retry được ${failCount} listing đã chọn.`);
+      }
+      setSelectedRetryIds(new Set());
+      await fetchListings(filter, selectedStoreId, page, searchQuery);
+    } finally {
+      setBulkRetrying(false);
+    }
   }
 
   async function handleQuickSync(listing: Listing) {
@@ -327,33 +398,131 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
           ))}
         </div>
 
-        <label className="flex items-center gap-2" style={{ fontSize: "0.8rem" }}>
-          <span style={{ opacity: 0.6 }}>Store</span>
-          <select
-            aria-label="Filter listings by store"
-            value={selectedStoreId}
-            onChange={(event) => handleStoreChange(event.target.value)}
-            style={{
-              minWidth: 190,
-              maxWidth: "min(260px, 70vw)",
-              padding: "7px 30px 7px 10px",
-              borderRadius: "var(--radius-sm)",
-              border: "1px solid var(--border-default)",
-              background: "var(--bg-primary)",
-              color: "inherit",
-              fontSize: "0.8rem",
-              cursor: "pointer",
-            }}
-          >
-            <option value="">All stores</option>
-            {stores.map((store) => (
-              <option key={store.id} value={store.id}>
-                {store.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
+          <form onSubmit={handleSearchSubmit} className="flex items-center gap-1.5">
+            <div style={{ position: "relative" }}>
+              <Search
+                size={14}
+                style={{
+                  position: "absolute",
+                  left: 10,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  opacity: 0.45,
+                  pointerEvents: "none",
+                }}
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  if (val === "") {
+                    setPage(1);
+                    fetchListings(filter, selectedStoreId, 1, "");
+                  }
+                }}
+                placeholder="Tìm tiêu đề hoặc SKU..."
+                style={{
+                  width: 210,
+                  padding: "6px 10px 6px 30px",
+                  borderRadius: "var(--radius-sm)",
+                  border: "1px solid var(--border-default)",
+                  background: "var(--bg-primary)",
+                  color: "inherit",
+                  fontSize: "0.8rem",
+                }}
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-secondary"
+              style={{ padding: "6px 10px", fontSize: "0.78rem" }}
+            >
+              Tìm
+            </button>
+          </form>
+
+          <label className="flex items-center gap-2" style={{ fontSize: "0.8rem" }}>
+            <span style={{ opacity: 0.6 }}>Store</span>
+            <select
+              aria-label="Filter listings by store"
+              value={selectedStoreId}
+              onChange={(event) => handleStoreChange(event.target.value)}
+              style={{
+                minWidth: 190,
+                maxWidth: "min(260px, 70vw)",
+                padding: "7px 30px 7px 10px",
+                borderRadius: "var(--radius-sm)",
+                border: "1px solid var(--border-default)",
+                background: "var(--bg-primary)",
+                color: "inherit",
+                fontSize: "0.8rem",
+                cursor: "pointer",
+              }}
+            >
+              <option value="">All stores</option>
+              {stores.map((store) => (
+                <option key={store.id} value={store.id}>
+                  {store.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
+
+      {retryableListings.length > 0 && (
+        <div
+          className="flex items-center justify-between gap-3"
+          style={{
+            marginBottom: 14,
+            padding: "10px 14px",
+            borderRadius: "var(--radius-sm)",
+            border: "1px solid rgba(245, 158, 11, 0.35)",
+            backgroundColor: "rgba(245, 158, 11, 0.08)",
+            fontSize: "0.8rem",
+            flexWrap: "wrap",
+          }}
+        >
+          <div className="flex items-center gap-3">
+            <span style={{ fontWeight: 600 }}>
+              Có {retryableListings.length} listing lỗi / chưa hoàn tất trên trang này
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedRetryIds.size === retryableListings.length) {
+                  setSelectedRetryIds(new Set());
+                } else {
+                  setSelectedRetryIds(new Set(retryableListings.map((l) => l.id)));
+                }
+              }}
+              className="btn btn-secondary"
+              style={{ padding: "4px 10px", fontSize: "0.75rem" }}
+            >
+              {selectedRetryIds.size === retryableListings.length
+                ? "Bỏ chọn tất cả"
+                : `Chọn tất cả (${retryableListings.length})`}
+            </button>
+          </div>
+          <button
+            type="button"
+            disabled={selectedRetryIds.size === 0 || bulkRetrying}
+            onClick={handleBulkRetry}
+            className="btn btn-primary"
+            style={{ padding: "5px 12px", fontSize: "0.78rem" }}
+          >
+            {bulkRetrying ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : (
+              <RefreshCw size={13} />
+            )}
+            Retry đã chọn ({selectedRetryIds.size})
+          </button>
+        </div>
+      )}
 
       <div className="card" style={{ padding: 20, marginBottom: 20 }}>
         <div className="flex items-center justify-between gap-4" style={{ flexWrap: "wrap" }}>
@@ -609,15 +778,26 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                       onClick={() => router.push(`/listings/${listing.id}`)}
                     >
                       <td style={{ padding: "12px 16px" }}>
-                        <div className="flex flex-col gap-1">
-                          <Link
-                            href={`/listings/${listing.id}`}
-                            onClick={(e) => e.stopPropagation()}
-                            className="hover:underline"
-                            style={{ fontWeight: 600, fontSize: "0.9rem", color: "inherit" }}
-                          >
-                            {listing.title || "Untitled"}
-                          </Link>
+                        <div className="flex items-start gap-2.5">
+                          {(listing.status === "FAILED" || listing.status === "PARTIAL_FAILURE") && (
+                            <input
+                              type="checkbox"
+                              checked={selectedRetryIds.has(listing.id)}
+                              onChange={() => toggleRetrySelect(listing.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label={`Chọn retry ${listing.title}`}
+                              style={{ marginTop: 4, cursor: "pointer" }}
+                            />
+                          )}
+                          <div className="flex flex-col gap-1">
+                            <Link
+                              href={`/listings/${listing.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="hover:underline"
+                              style={{ fontWeight: 600, fontSize: "0.9rem", color: "inherit" }}
+                            >
+                              {listing.title || "Untitled"}
+                            </Link>
                           <div className="flex flex-wrap items-center gap-1.5">
                             {listing.blockPrintifyMockups !== false && (
                               <span
@@ -634,6 +814,7 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                                   {listing.currentDesignVersion}
                                 </span>
                               )}
+                            </div>
                           </div>
                         </div>
                       </td>

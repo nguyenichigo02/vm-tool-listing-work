@@ -68,11 +68,16 @@ async function handler(
 
   if (isHtml) {
     const { orgId } = await getToken(session.tenantId);
-    // Strip Cloudflare challenge/RUM scripts that fail with 404/MIME errors when proxied
-    body = body.replace(
-      /<script\b[^>]*\/cdn-cgi\/[^>]*>[\s\S]*?<\/script>/gi,
-      "",
-    );
+    // Strip Cloudflare challenge & RUM beacon scripts (both external and inline)
+    // that fail with 404/MIME errors when proxied through our origin.
+    body = body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, (tag) => {
+      if (/\/cdn-cgi\/|cloudflareinsights\.com|__CF\$cv\$params/i.test(tag)) {
+        return "";
+      }
+      return tag;
+    });
+    // Rewrite /cf-fonts/ references so Cloudflare fonts resolve through upstream
+    body = body.replace(/(["'(])\/cf-fonts\//gi, "$1/api/inkhub-proxy/cf-fonts/");
     body = rewriteAbsolutePaths(body, "/api/inkhub-proxy");
     // Never expose the tenant's real InkHub Bearer token to browser JS;
     // /api/inkhub-api attaches the real Authorization header server-side.
