@@ -682,7 +682,7 @@ async function enableInventoryTrackingAndSetStock(
     return;
   }
 
-  // 1. Enable tracking (Promise.allSettled)
+  // 1. Enable tracking with bounded concurrency (4) + retry to respect Shopify GraphQL bucket
   const trackMutation = `
     mutation inventoryItemUpdate($id: ID!, $input: InventoryItemInput!) {
       inventoryItemUpdate(id: $id, input: $input) {
@@ -692,9 +692,49 @@ async function enableInventoryTrackingAndSetStock(
     }
   `;
 
-  await Promise.allSettled(
-    inventoryItemIds.map((id) => client.graphql(trackMutation, { id, input: { tracked: true } })),
+  const TRACK_CONCURRENCY = 4;
+  let nextIdx = 0;
+  const failedTrackIds: string[] = [];
+  const runTrackWorker = async () => {
+    while (nextIdx < inventoryItemIds.length) {
+      const id = inventoryItemIds[nextIdx++];
+      let ok = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await client.graphql<{
+            inventoryItemUpdate?: { userErrors?: Array<{ message: string }> };
+          }>(trackMutation, { id, input: { tracked: true } });
+          const userErrors = res.inventoryItemUpdate?.userErrors ?? [];
+          if (userErrors.length === 0) {
+            ok = true;
+            break;
+          }
+          if (attempt === 1) {
+            console.warn(
+              `[Shopify] inventoryItemUpdate userErrors for ${id}: ${userErrors.map((e) => e.message).join("; ")}`,
+            );
+          }
+        } catch (err) {
+          if (attempt === 1) {
+            console.warn(`[Shopify] inventoryItemUpdate failed for ${id}:`, err);
+          } else {
+            await new Promise((r) => setTimeout(r, 600));
+          }
+        }
+      }
+      if (!ok) failedTrackIds.push(id);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(TRACK_CONCURRENCY, inventoryItemIds.length) }, () =>
+      runTrackWorker(),
+    ),
   );
+  if (failedTrackIds.length > 0) {
+    console.warn(
+      `[Shopify] Failed to enable inventory tracking for ${failedTrackIds.length}/${inventoryItemIds.length} item(s)`,
+    );
+  }
 
   // 2. Resolve location to set stock
   const locationId = await resolveDefaultLocationId(client);
@@ -713,7 +753,9 @@ async function enableInventoryTrackingAndSetStock(
   `;
 
   try {
-    await client.graphql(setQuantitiesMutation, {
+    const qtyRes = await client.graphql<{
+      inventorySetQuantities?: { userErrors?: Array<{ message: string }> };
+    }>(setQuantitiesMutation, {
       input: {
         name: "available",
         ignoreCompareQuantity: true,
@@ -725,9 +767,16 @@ async function enableInventoryTrackingAndSetStock(
         })),
       },
     });
-    console.log(
-      `[Shopify] Enabled tracking and set stock to ${DEFAULT_SHOPIFY_INVENTORY_QUANTITY} for ${inventoryItemIds.length} item(s)`,
-    );
+    const qtyErrors = qtyRes.inventorySetQuantities?.userErrors ?? [];
+    if (qtyErrors.length > 0) {
+      console.warn(
+        `[Shopify] inventorySetQuantities userErrors: ${qtyErrors.map((e) => e.message).join("; ")}`,
+      );
+    } else {
+      console.log(
+        `[Shopify] Enabled tracking and set stock to ${DEFAULT_SHOPIFY_INVENTORY_QUANTITY} for ${inventoryItemIds.length} item(s)`,
+      );
+    }
   } catch (err) {
     console.warn("[Shopify] Failed to set inventory quantities:", err);
   }

@@ -116,6 +116,7 @@ export async function getLarkTenantAccessToken(appId: string, appSecret: string)
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+    signal: AbortSignal.timeout(25_000),
   });
   const json = (await res.json()) as { code?: number; msg?: string; tenant_access_token?: string };
   if (!res.ok || json.code !== 0 || !json.tenant_access_token) {
@@ -132,6 +133,7 @@ export async function resolveLarkWikiBitableToken(
     `${LARK_API_BASE}/wiki/v2/spaces/get_node?token=${encodeURIComponent(wikiToken)}`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(25_000),
     },
   );
   const json = (await res.json()) as {
@@ -170,6 +172,7 @@ export async function fetchLarkPendingRows(params: {
       `${LARK_API_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(params.tableId)}/records?${qs.toString()}`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(25_000),
       },
     );
     const json = (await res.json()) as {
@@ -248,6 +251,7 @@ export async function markLarkRecordListed(params: {
           "Listing Status": "Đã list",
         },
       }),
+      signal: AbortSignal.timeout(25_000),
     },
   );
   const json = (await res.json()) as { code?: number; msg?: string };
@@ -269,19 +273,19 @@ export async function fetchTrelloCardImageAttachments(params: {
   const [attRes, cardRes, commentsRes] = await Promise.all([
     fetch(
       `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url,date`,
-      { headers: { Authorization: authHeader } },
+      { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
     ),
     params.onlyDark
       ? Promise.resolve(null)
       : fetch(
           `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}?fields=desc`,
-          { headers: { Authorization: authHeader } },
+          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
         ).catch(() => null),
     params.onlyDark
       ? Promise.resolve(null)
       : fetch(
           `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/actions?filter=commentCard&limit=20`,
-          { headers: { Authorization: authHeader } },
+          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
         ).catch(() => null),
   ]);
   if (!attRes.ok) {

@@ -105,7 +105,7 @@ export async function upscaleDesignToPrintSize(params: {
     }
   }
 
-  let artworkPipeline = sharp(workingBuffer);
+  let artworkPipeline = sharp(workingBuffer, { limitInputPixels: false });
   if (params.autoTrim !== false) {
     artworkPipeline = artworkPipeline.trim();
   }

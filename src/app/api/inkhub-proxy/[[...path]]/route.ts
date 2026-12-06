@@ -29,27 +29,50 @@ async function handler(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
   );
 
-  const upstream = await fetch(upstreamUrl, {
-    method: "GET",
-    headers: reqHeaders,
-    redirect: "follow",
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetch(upstreamUrl, {
+      method: "GET",
+      headers: reqHeaders,
+      redirect: "follow",
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (err) {
+    const isTimeout = err instanceof DOMException && err.name === "TimeoutError";
+    return new Response(isTimeout ? "Upstream Inkhub timeout" : "Upstream Inkhub unreachable", {
+      status: isTimeout ? 504 : 502,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
 
   const contentType = upstream.headers.get("content-type") ?? "";
   const responseHeaders = new Headers();
   responseHeaders.set("content-type", contentType);
+
+  const isHtml = contentType.includes("text/html");
+  if (!isHtml) {
+    const cacheControl = upstream.headers.get("cache-control");
+    const etag = upstream.headers.get("etag");
+    if (cacheControl) responseHeaders.set("cache-control", cacheControl);
+    if (etag) responseHeaders.set("etag", etag);
+  }
 
   if (!isTextContent(contentType)) {
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   }
 
   const host = getPublicOrigin(request.nextUrl.origin, request.headers);
-  const { orgId } = await getToken(session.tenantId);
   let body = await upstream.text();
 
   body = rewriteApiUrls(body, host);
 
-  if (contentType.includes("text/html")) {
+  if (isHtml) {
+    const { orgId } = await getToken(session.tenantId);
+    // Strip Cloudflare challenge/RUM scripts that fail with 404/MIME errors when proxied
+    body = body.replace(
+      /<script\b[^>]*\/cdn-cgi\/[^>]*>[\s\S]*?<\/script>/gi,
+      "",
+    );
     body = rewriteAbsolutePaths(body, "/api/inkhub-proxy");
     // Never expose the tenant's real InkHub Bearer token to browser JS;
     // /api/inkhub-api attaches the real Authorization header server-side.

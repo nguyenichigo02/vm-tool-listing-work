@@ -43,6 +43,22 @@ interface Listing {
   }>;
 }
 
+const SIZE_ORDER = ["XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "ONE_SIZE"];
+
+function formatListingDescriptionForDisplay(raw: string): string {
+  if (!raw) return "";
+  let html = raw
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  if (!/<(p|ul|ol|div|br|h[1-6])\b/i.test(html)) {
+    html = html
+      .split(/\n{2,}/)
+      .map((p) => `<p>${p.replace(/\n/g, "<br/>")}</p>`)
+      .join("");
+  }
+  return html;
+}
+
 export default function ListingDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [listing, setListing] = useState<Listing | null>(null);
@@ -154,8 +170,10 @@ export default function ListingDetailPage() {
               Description
             </h3>
             <div
-              style={{ fontSize: "0.85rem", lineHeight: 1.5 }}
-              dangerouslySetInnerHTML={{ __html: listing.descriptionHtml }}
+              style={{ fontSize: "0.85rem", lineHeight: 1.6 }}
+              dangerouslySetInnerHTML={{
+                __html: formatListingDescriptionForDisplay(listing.descriptionHtml),
+              }}
             />
           </div>
 
@@ -219,7 +237,18 @@ export default function ListingDetailPage() {
               Variants ({listing.variants.length})
             </h3>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {listing.variants.map((v) => (
+              {[...listing.variants]
+                .sort((a, b) => {
+                  const colorCmp = a.colorName.localeCompare(b.colorName);
+                  if (colorCmp !== 0) return colorCmp;
+                  const idxA = SIZE_ORDER.indexOf(a.size.toUpperCase());
+                  const idxB = SIZE_ORDER.indexOf(b.size.toUpperCase());
+                  if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+                  if (idxA !== -1) return -1;
+                  if (idxB !== -1) return 1;
+                  return a.size.localeCompare(b.size);
+                })
+                .map((v) => (
                 <div
                   key={v.id}
                   className="flex items-center gap-3"

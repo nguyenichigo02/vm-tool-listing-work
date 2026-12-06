@@ -29,6 +29,13 @@ class SSEChannelManager {
     }
   }
 
+  cleanupIfEmpty(channelId: string): void {
+    const emitter = this.emitters.get(channelId);
+    if (emitter && emitter.listenerCount("message") === 0) {
+      this.emitters.delete(channelId);
+    }
+  }
+
   remove(channelId: string): void {
     const emitter = this.emitters.get(channelId);
     if (emitter) {

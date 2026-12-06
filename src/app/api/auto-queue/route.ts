@@ -148,7 +148,11 @@ export async function GET(request: Request) {
   > = {};
   if (defaultTplId) {
     const tplMockups = await prisma.templateMockupItem.findMany({
-      where: { templateId: defaultTplId, archivedAt: null },
+      where: {
+        templateId: defaultTplId,
+        archivedAt: null,
+        mockup: { isActive: true, deletedAt: null },
+      },
       include: {
         mockup: {
           select: {

@@ -82,13 +82,15 @@ export async function POST(request: Request) {
     where: { tenantId: session.tenantId, storeId, status: "ACTIVE", deletedAt: null },
     select: { id: true, name: true, dpi: true, width: true, height: true, storagePath: true },
     orderBy: { createdAt: "desc" },
-    take: 200,
+    take: 2000,
   });
 
-  const darkBases = new Set<string>();
+  const darkDesignByBase = new Map<string, string>();
   for (const d of allStoreDesigns) {
     const info = extractDarkPairBase(d.name);
-    if (info.mode === "dark") darkBases.add(info.base);
+    if (info.mode === "dark" && !darkDesignByBase.has(info.base)) {
+      darkDesignByBase.set(info.base, d.id);
+    }
   }
 
   const existingQueued = await prisma.autoQueueItem.findMany({
@@ -212,7 +214,9 @@ export async function POST(request: Request) {
     }
 
     const pairInfo = extractDarkPairBase(cand.design.name);
-    const hasDarkPair = pairInfo.mode === "light" && darkBases.has(pairInfo.base);
+    const matchedDarkDesignId =
+      pairInfo.mode === "light" ? (darkDesignByBase.get(pairInfo.base) ?? null) : null;
+    const hasDarkPair = Boolean(matchedDarkDesignId);
     const preflight = evaluatePreflightGates({
       title: cand.title,
       dpi: effectiveDpi,
@@ -233,6 +237,7 @@ export async function POST(request: Request) {
         tenantId: session.tenantId,
         storeId,
         designId: cand.design.id,
+        darkDesignId: matchedDarkDesignId,
         templateId: defaultTemplate?.id ?? null,
         sheetRowKey: cand.sheetRowKey,
         status: preflight.status,

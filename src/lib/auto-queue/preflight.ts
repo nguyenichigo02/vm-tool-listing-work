@@ -73,10 +73,11 @@ export function evaluatePreflightGates(input: PreflightInput): PreflightResult {
   const minMargin = input.minMarginUsd ?? 12;
   const blacklist = input.trademarkBlacklist ?? DEFAULT_TRADEMARK_BLACKLIST;
 
-  const lowerTitle = input.title.toLowerCase();
   const hitKeyword = blacklist.find((kw) => {
-    const clean = kw.trim().toLowerCase();
-    return clean.length > 0 && lowerTitle.includes(clean);
+    const clean = kw.trim();
+    if (!clean) return false;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`\\b${escaped}\\b`, "i").test(input.title);
   });
 
   const dpiOk = input.dpi == null || input.dpi >= minDpi;

@@ -17,6 +17,7 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
@@ -609,9 +610,14 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                     >
                       <td style={{ padding: "12px 16px" }}>
                         <div className="flex flex-col gap-1">
-                          <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+                          <Link
+                            href={`/listings/${listing.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="hover:underline"
+                            style={{ fontWeight: 600, fontSize: "0.9rem", color: "inherit" }}
+                          >
                             {listing.title || "Untitled"}
-                          </span>
+                          </Link>
                           <div className="flex flex-wrap items-center gap-1.5">
                             {listing.blockPrintifyMockups !== false && (
                               <span
@@ -632,26 +638,37 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                         </div>
                       </td>
                       <td style={{ padding: "12px 16px" }}>
-                        <div className="flex gap-1">
-                          {listing.variants.slice(0, 5).map((v) => (
-                            <div
-                              key={v.id}
-                              title={v.colorName}
-                              style={{
-                                width: 20,
-                                height: 20,
-                                borderRadius: "50%",
-                                backgroundColor: v.colorHex,
-                                border: "1px solid var(--border-default)",
-                              }}
-                            />
-                          ))}
-                          {listing.variants.length > 5 && (
-                            <span style={{ fontSize: "0.75rem", opacity: 0.5 }}>
-                              +{listing.variants.length - 5}
-                            </span>
-                          )}
-                        </div>
+                        {(() => {
+                          const seen = new Set<string>();
+                          const uniqueColors = listing.variants.filter((v) => {
+                            const key = v.colorName.trim().toLowerCase();
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                          });
+                          return (
+                            <div className="flex items-center gap-1">
+                              {uniqueColors.slice(0, 5).map((v) => (
+                                <div
+                                  key={v.id}
+                                  title={v.colorName}
+                                  style={{
+                                    width: 20,
+                                    height: 20,
+                                    borderRadius: "50%",
+                                    backgroundColor: v.colorHex,
+                                    border: "1px solid var(--border-default)",
+                                  }}
+                                />
+                              ))}
+                              {uniqueColors.length > 5 && (
+                                <span style={{ fontSize: "0.75rem", opacity: 0.5 }}>
+                                  +{uniqueColors.length - 5}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td style={{ padding: "12px 16px" }}>
                         <span
@@ -693,6 +710,7 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                         ${listing.priceUsd.toFixed(2)}
                       </td>
                       <td
+                        suppressHydrationWarning
                         style={{
                           padding: "12px 16px",
                           textAlign: "right",
@@ -700,7 +718,9 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
                           opacity: 0.5,
                         }}
                       >
-                        {new Date(listing.createdAt).toLocaleDateString("vi-VN")}
+                        {new Date(listing.createdAt).toLocaleDateString("vi-VN", {
+                          timeZone: "Asia/Ho_Chi_Minh",
+                        })}
                       </td>
                       <td style={{ padding: "12px 16px", textAlign: "right" }}>
                         <div className="flex items-center justify-end gap-1.5">
