@@ -416,17 +416,23 @@ export async function POST(request: Request) {
       );
     }
 
-    await prisma.autoQueueItem.updateMany({
-      where: {
-        id: { in: batch.items.map((i) => i.id) },
-        tenantId: session.tenantId,
-      },
-      data: {
-        status: "APPROVED",
-        wizardDraftId: draft.id,
-        approvedAt: new Date(),
-      },
-    });
+    await Promise.all(
+      batch.items.map((item) => {
+        const prevGates = (item.gates && typeof item.gates === "object"
+          ? { ...(item.gates as Record<string, unknown>) }
+          : {}) as Record<string, unknown>;
+        delete prevGates.returnedReason;
+        return prisma.autoQueueItem.update({
+          where: { id: item.id },
+          data: {
+            status: "APPROVED",
+            wizardDraftId: draft.id,
+            approvedAt: new Date(),
+            gates: prevGates as unknown as object,
+          },
+        });
+      }),
+    );
     createdDraftIds.push(draft.id);
 
     // Start rendering mockups immediately for ALL listings in this batch draft

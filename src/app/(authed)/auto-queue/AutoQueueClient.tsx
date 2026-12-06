@@ -21,6 +21,7 @@ import {
   Wand2,
   X,
   Zap,
+  ZoomIn,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -73,6 +74,8 @@ interface QueueItemDto {
   templateId: string | null;
   wizardDraftId: string | null;
   publishedListingId: string | null;
+  publishState?: "NONE" | "IN_WIZARD" | "PUBLISHED";
+  publishedAt?: string | null;
   sheetRowKey: string;
   status: "READY_DRAFT" | "FLAGGED" | "BLOCKED" | "APPROVED" | "REJECTED";
   title: string;
@@ -97,7 +100,10 @@ interface QueueItemDto {
     engine: string;
     summary: string;
   } | null;
-  gates: AutoQueueGates;
+  gates: AutoQueueGates & {
+    ignoredWarning?: boolean;
+    returnedReason?: string;
+  };
   issueType: string | null;
   flaggedKeyword: string | null;
   issueMessage: string | null;
@@ -147,6 +153,19 @@ interface MockupOverlayEntry {
   } | null;
 }
 
+interface StoreQuotaDto {
+  applies: boolean;
+  checkFailed: boolean;
+  totalVariants: number | null;
+  budget: number;
+  needed: number;
+  used: number;
+  remaining: number;
+  resetAt: string | null;
+  decision: "NOW" | "SCHEDULE" | "TOO_LARGE";
+  scheduledFor: string | null;
+}
+
 interface AutoQueuePayload {
   stores: StoreSummary[];
   activeStoreId: string | null;
@@ -157,6 +176,7 @@ interface AutoQueuePayload {
   mockupByColor?: Record<string, MockupOverlayEntry>;
   templates: TemplateSummary[];
   winners: WinnerDto[];
+  storeQuota?: StoreQuotaDto | null;
 }
 
 export default function AutoQueueClient() {
@@ -165,10 +185,12 @@ export default function AutoQueueClient() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<"review" | "winners">("review");
+  const [activeTab, setActiveTab] = useState<"review" | "published" | "winners">("review");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [lastClickedItemId, setLastClickedItemId] = useState<string | null>(null);
+  const [lightboxItem, setLightboxItem] = useState<QueueItemDto | null>(null);
 
   // Modals
   const [editingItem, setEditingItem] = useState<QueueItemDto | null>(null);
@@ -298,6 +320,20 @@ export default function AutoQueueClient() {
     void fetchCredsStatus();
   }, [fetchQueue, fetchCredsStatus]);
 
+  // Close open modals / lightbox with Escape key
+  useEffect(() => {
+    if (!lightboxItem && !editingItem && !batchColorOpen && !credsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (lightboxItem) setLightboxItem(null);
+      else if (editingItem) setEditingItem(null);
+      else if (batchColorOpen) setBatchColorOpen(false);
+      else if (credsOpen) setCredsOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxItem, editingItem, batchColorOpen, credsOpen]);
+
   const colorByName = useMemo(() => {
     const map = new Map<string, StoreColorItem>();
     for (const c of data?.allStoreColors ?? data?.storeColors ?? []) map.set(c.name, c);
@@ -310,7 +346,15 @@ export default function AutoQueueClient() {
     return map;
   }, [data?.templates]);
 
-  const items = data?.items ?? [];
+  const allItems = data?.items ?? [];
+  const publishedItems = useMemo(
+    () => allItems.filter((i) => i.publishState === "PUBLISHED"),
+    [allItems],
+  );
+  const items = useMemo(
+    () => allItems.filter((i) => i.publishState !== "PUBLISHED"),
+    [allItems],
+  );
   const readyItems = useMemo(() => items.filter((i) => i.status === "READY_DRAFT"), [items]);
   const needsFixItems = useMemo(
     () => items.filter((i) => i.status === "FLAGGED" || i.status === "BLOCKED"),
@@ -318,6 +362,34 @@ export default function AutoQueueClient() {
   );
   const approvedItems = useMemo(() => items.filter((i) => i.status === "APPROVED"), [items]);
   const aiUpscaledItems = useMemo(() => items.filter((i) => i.flowType === "AI_UPSCALE"), [items]);
+  const storeQuota = data?.storeQuota ?? null;
+
+  const getItemVariantCount = useCallback(
+    (item: QueueItemDto) => {
+      const tpl = item.templateId ? templateById.get(item.templateId) : null;
+      const sizeCount = tpl?.enabledSizes.length || 8;
+      return item.selectedColors.length * sizeCount;
+    },
+    [templateById],
+  );
+
+  const selectedReadyItems = useMemo(
+    () => readyItems.filter((r) => selectedIds.has(r.id)),
+    [selectedIds, readyItems],
+  );
+  const selectedReadyVariants = useMemo(
+    () => selectedReadyItems.reduce((sum, item) => sum + getItemVariantCount(item), 0),
+    [selectedReadyItems, getItemVariantCount],
+  );
+  const defaultTemplateVariantEstimate = useMemo(() => {
+    const defTpl =
+      (data?.config?.defaultTemplateId
+        ? templateById.get(data.config.defaultTemplateId)
+        : data?.templates[0]) ?? null;
+    const sizeCount = defTpl?.enabledSizes.length || 8;
+    const colorCount = Math.min(data?.storeColors.length || 5, 8);
+    return Math.max(1, colorCount * sizeCount);
+  }, [data?.config?.defaultTemplateId, data?.templates, data?.storeColors.length, templateById]);
   const winners = data?.winners ?? [];
   const scalableWinners = useMemo(
     () => winners.filter((w) => w.availableTemplates.length > 0),
@@ -345,9 +417,70 @@ export default function AutoQueueClient() {
   }, [items, search, statusFilter]);
 
   const selectedReadyIds = useMemo(
-    () => [...selectedIds].filter((id) => readyItems.some((r) => r.id === id)),
-    [selectedIds, readyItems],
+    () => selectedReadyItems.map((r) => r.id),
+    [selectedReadyItems],
   );
+
+  const toggleItemSelection = useCallback(
+    (item: QueueItemDto, shiftKey: boolean) => {
+      const isEditable = item.status !== "APPROVED" && item.status !== "REJECTED";
+      if (!isEditable) return;
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastClickedItemId && lastClickedItemId !== item.id) {
+          const idxA = filteredItems.findIndex((x) => x.id === lastClickedItemId);
+          const idxB = filteredItems.findIndex((x) => x.id === item.id);
+          if (idxA !== -1 && idxB !== -1) {
+            const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+            const shouldSelect = !prev.has(item.id);
+            for (let i = start; i <= end; i++) {
+              const target = filteredItems[i];
+              if (target.status !== "APPROVED" && target.status !== "REJECTED") {
+                if (shouldSelect) next.add(target.id);
+                else next.delete(target.id);
+              }
+            }
+            return next;
+          }
+        }
+        if (next.has(item.id)) next.delete(item.id);
+        else next.add(item.id);
+        return next;
+      });
+      setLastClickedItemId(item.id);
+    },
+    [filteredItems, lastClickedItemId],
+  );
+
+  const selectFirstNReady = useCallback(
+    (count: number) => {
+      const pool = filteredItems.filter((i) => i.status === "READY_DRAFT");
+      const source = pool.length > 0 ? pool : readyItems;
+      setSelectedIds(new Set(source.slice(0, count).map((i) => i.id)));
+    },
+    [filteredItems, readyItems],
+  );
+
+  const selectReadyToFitQuota = useCallback(() => {
+    if (!storeQuota?.applies || storeQuota.remaining <= 0) return;
+    const pool = filteredItems.filter((i) => i.status === "READY_DRAFT");
+    const source = pool.length > 0 ? pool : readyItems;
+    const picked: string[] = [];
+    let accVariants = 0;
+    for (const item of source) {
+      const v = getItemVariantCount(item);
+      if (accVariants + v <= storeQuota.remaining) {
+        picked.push(item.id);
+        accVariants += v;
+      }
+    }
+    setSelectedIds(new Set(picked));
+    if (picked.length === 0) {
+      toast.warning(`Quota còn lại (${storeQuota.remaining} var) không đủ cho 1 mẫu đầy đủ.`);
+    } else {
+      toast.success(`Đã chọn ${picked.length} mẫu (${accVariants}/${storeQuota.remaining} quota còn lại)`);
+    }
+  }, [filteredItems, readyItems, storeQuota, getItemVariantCount]);
 
   async function handleModeChange(mode: "draft_batch" | "auto_active_gated") {
     if (!storeId) return;
@@ -779,11 +912,19 @@ export default function AutoQueueClient() {
           <div className="text-xs text-[var(--text-secondary)]">Trademark, Low DPI, Màu</div>
         </button>
 
-        <div className="card p-4">
-          <div className="text-xs font-medium text-[var(--text-secondary)]">Đã duyệt sang Publish</div>
-          <div className="mt-1 text-2xl font-bold">{approvedItems.length}</div>
-          <div className="text-xs text-[var(--text-secondary)]">Đã tạo Wizard Draft</div>
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab("published")}
+          className="card p-4 text-left transition hover:border-emerald-500/60"
+        >
+          <div className="text-xs font-medium text-[var(--text-secondary)]">Đã list xong</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-600">{publishedItems.length}</div>
+          <div className="text-xs text-[var(--text-secondary)]">
+            {approvedItems.length > 0
+              ? `${approvedItems.length} đang ở Wizard`
+              : "Đã publish lên Shopify"}
+          </div>
+        </button>
 
         <button
           type="button"
@@ -796,30 +937,80 @@ export default function AutoQueueClient() {
         </button>
       </div>
 
-      {/* Main Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-3">
-        <button
-          type="button"
-          onClick={() => setActiveTab("review")}
-          className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
-            activeTab === "review"
-              ? "bg-neutral-900 text-white"
-              : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
-          }`}
-        >
-          <Layers size={15} /> Hàng đợi duyệt lô ({items.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("winners")}
-          className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
-            activeTab === "winners"
-              ? "bg-neutral-900 text-white"
-              : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
-          }`}
-        >
-          <TrendingUp size={15} /> Mở rộng Winner ({scalableWinners.length})
-        </button>
+      {/* Main Tabs & Store Quota Indicator */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("review")}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
+              activeTab === "review"
+                ? "bg-neutral-900 text-white"
+                : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
+            }`}
+          >
+            <Layers size={15} /> Hàng đợi duyệt lô ({items.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("published")}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
+              activeTab === "published"
+                ? "bg-emerald-700 text-white"
+                : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
+            }`}
+          >
+            <CheckCircle2 size={15} /> Đã list xong ({publishedItems.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("winners")}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
+              activeTab === "winners"
+                ? "bg-neutral-900 text-white"
+                : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
+            }`}
+          >
+            <TrendingUp size={15} /> Mở rộng Winner ({scalableWinners.length})
+          </button>
+        </div>
+
+        {storeQuota && (
+          <div
+            className={`inline-flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+              storeQuota.applies && storeQuota.remaining <= 0
+                ? "border-red-300 bg-red-50 text-red-700"
+                : storeQuota.applies && storeQuota.remaining < defaultTemplateVariantEstimate * 2
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : "border-emerald-300 bg-emerald-50 text-emerald-800"
+            }`}
+          >
+            <span>Quota Store:</span>
+            {storeQuota.checkFailed ? (
+              <span>Không đọc được từ Shopify</span>
+            ) : storeQuota.applies ? (
+              <>
+                <strong>
+                  Còn {storeQuota.remaining}/{storeQuota.budget} var
+                </strong>
+                <span className="font-normal opacity-80">
+                  (~{Math.floor(storeQuota.remaining / defaultTemplateVariantEstimate)} mẫu)
+                </span>
+                {storeQuota.resetAt && (
+                  <span className="font-normal opacity-75">
+                    · Reset{" "}
+                    {new Date(storeQuota.resetAt).toLocaleTimeString("vi-VN", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span>Không giới hạn (&lt; 50.000 variants)</span>
+            )}
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -870,27 +1061,68 @@ export default function AutoQueueClient() {
 
           {/* Batch Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {storeQuota?.applies && storeQuota.remaining > 0 && readyItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={selectReadyToFitQuota}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-500/20"
+                  title="Tự động chọn tối đa số mẫu Pass 100% vừa khít với Quota còn lại của Store"
+                >
+                  <Zap size={13} /> Chọn vừa đủ Quota
+                </button>
+              )}
+              {readyItems.length > 0 && (
+                <div className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-0.5 text-xs font-semibold">
+                  <span className="px-2 text-[11px] text-[var(--text-secondary)]">Chọn nhanh:</span>
+                  {[3, 5, 10].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      disabled={readyItems.length === 0}
+                      onClick={() => selectFirstNReady(n)}
+                      className="rounded px-2 py-1 hover:bg-[var(--bg-tertiary)] disabled:opacity-40"
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 type="button"
                 disabled={readyItems.length === 0}
                 onClick={() => setSelectedIds(new Set(readyItems.map((i) => i.id)))}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50"
               >
-                <CheckSquare size={14} /> Chọn tất cả Pass 100% ({readyItems.length})
+                <CheckSquare size={14} /> Tất cả Pass 100% ({readyItems.length})
               </button>
               {selectedIds.size > 0 && (
                 <button
                   type="button"
                   onClick={() => setSelectedIds(new Set())}
-                  className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:underline"
+                  className="rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:underline"
                 >
                   Bỏ chọn ({selectedIds.size})
                 </button>
               )}
+              <span className="hidden text-[11px] text-[var(--text-secondary)] xl:inline">
+                · Mẹo: giữ <kbd className="rounded border border-[var(--border)] px-1">Shift</kbd> + click để chọn nhanh theo dải
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {selectedReadyIds.length > 0 && storeQuota?.applies && (
+                <span
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                    selectedReadyVariants > storeQuota.remaining
+                      ? "bg-red-500/15 text-red-700"
+                      : "bg-emerald-500/10 text-emerald-700"
+                  }`}
+                >
+                  {selectedReadyVariants}/{storeQuota.remaining} var
+                  {selectedReadyVariants > storeQuota.remaining ? " (vượt quota!)" : ""}
+                </span>
+              )}
               {selectedIds.size > 0 && (
                 <>
                   <button
@@ -921,7 +1153,7 @@ export default function AutoQueueClient() {
                     disabled={busy}
                     onClick={() => void handleBatchAction("delete", [...selectedIds])}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-500/20 disabled:opacity-50"
-                    title="Xóa vĩnh viễn các mẫu chưa duyệt khỏi hàng đợi để sync lại"
+                    title="Xóa vĩnh viễn các mẫu khỏi hàng đợi để sync lại"
                   >
                     <Trash2 size={14} /> Xóa hẳn ({selectedIds.size})
                   </button>
@@ -933,7 +1165,8 @@ export default function AutoQueueClient() {
                 onClick={() => void handleBatchAction("approve", selectedReadyIds)}
                 className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
               >
-                <Rocket size={14} /> Approve &amp; Đẩy Publish ({selectedReadyIds.length})
+                <Rocket size={14} /> Approve &amp; Đẩy Publish ({selectedReadyIds.length}
+                {selectedReadyVariants > 0 ? ` · ${selectedReadyVariants} var` : ""})
               </button>
             </div>
           </div>
@@ -991,18 +1224,30 @@ export default function AutoQueueClient() {
                       isSelected ? "ring-2 ring-emerald-500" : ""
                     }`}
                   >
-                    {/* Card Top */}
-                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3.5 py-2.5">
-                      <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                    {/* Card Top (click anywhere or Shift+Click to range-select) */}
+                    <div
+                      onClick={(e) => {
+                        if (!isEditable) return;
+                        toggleItemSelection(item, e.shiftKey);
+                      }}
+                      title={
+                        isEditable
+                          ? "Bấm để chọn (giữ Shift + bấm để chọn nhanh nhiều mẫu liên tiếp)"
+                          : undefined
+                      }
+                      className={`flex items-center justify-between gap-2 border-b border-[var(--border)] px-3.5 py-2.5 select-none ${
+                        isEditable ? "cursor-pointer hover:bg-[var(--bg-secondary)]" : ""
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-xs font-bold">
                         <input
                           type="checkbox"
                           disabled={!isEditable}
                           checked={isSelected}
-                          onChange={(e) => {
-                            const next = new Set(selectedIds);
-                            if (e.target.checked) next.add(item.id);
-                            else next.delete(item.id);
-                            setSelectedIds(next);
+                          onChange={() => {}}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleItemSelection(item, e.shiftKey);
                           }}
                         />
                         <code className="rounded bg-[var(--bg-tertiary)] px-1.5 py-0.5">
@@ -1016,7 +1261,7 @@ export default function AutoQueueClient() {
                             AI Upscaled 4×
                           </span>
                         )}
-                      </label>
+                      </div>
 
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -1073,7 +1318,19 @@ export default function AutoQueueClient() {
 
                       return (
                         <div className="p-3.5 pb-2">
-                          <div className="relative flex aspect-square max-h-56 w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-tertiary)]">
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => setLightboxItem(item)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setLightboxItem(item);
+                              }
+                            }}
+                            title="Bấm để phóng to xem rõ mockup & design"
+                            className="group relative flex aspect-square max-h-56 w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-tertiary)]"
+                          >
                             {mockup ? (
                               <div
                                 className="relative h-full max-w-full"
@@ -1133,6 +1390,9 @@ export default function AutoQueueClient() {
                                 Auto-Trim
                               </span>
                             )}
+                            <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-neutral-900/75 px-2 py-0.5 text-[10px] font-semibold text-white opacity-0 transition group-hover:opacity-100">
+                              <ZoomIn size={11} /> Phóng to
+                            </span>
                           </div>
 
                           <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
@@ -1264,6 +1524,12 @@ export default function AutoQueueClient() {
                           </span>
                         ))}
                       </div>
+
+                      {gates.returnedReason && item.status === "READY_DRAFT" && (
+                        <div className="rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-2 text-[11px] text-sky-900">
+                          <span className="font-bold">↩ Chưa được list:</span> {gates.returnedReason}
+                        </div>
+                      )}
 
                       {item.issueMessage && (item.status === "FLAGGED" || item.status === "BLOCKED") && (
                         <div
@@ -1437,6 +1703,132 @@ export default function AutoQueueClient() {
             </div>
           )}
         </div>
+      ) : activeTab === "published" ? (
+        <div className="space-y-4">
+          {publishedItems.length === 0 ? (
+            <div className="card p-10 text-center text-sm text-[var(--text-secondary)]">
+              Chưa có mẫu nào publish thành công từ Auto Queue trong store này.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {publishedItems.map((item) => {
+                const tpl = item.templateId ? templateById.get(item.templateId) : null;
+                const sizeCount = tpl?.enabledSizes.length || 8;
+                const thumbKey = item.design.previewPath || item.design.storagePath;
+                const activeColor = previewColorByItemId[item.id] || item.selectedColors[0] || "";
+                const activeColorMeta = colorByName.get(activeColor);
+                const useDarkArtwork = activeColorMeta?.tone === "dark" && Boolean(item.darkDesign);
+                const activeDesignThumbKey = useDarkArtwork
+                  ? item.darkDesign!.previewPath || item.darkDesign!.storagePath
+                  : thumbKey;
+                const mockupMap = data?.mockupByColor ?? {};
+                const mockup =
+                  (activeColor ? mockupMap[activeColor.trim().toLowerCase()] : undefined) ??
+                  mockupMap.__default__;
+                const region = mockup?.region;
+                const refW = region?.imageWidth || mockup?.width || 1000;
+                const refH = region?.imageHeight || mockup?.height || 1000;
+                const overlayStyle = region
+                  ? {
+                      left: `${(region.x / refW) * 100}%`,
+                      top: `${(region.y / refH) * 100 + (item.flowType === "AI_UPSCALE" ? 0 : 1.5)}%`,
+                      width: `${(region.width / refW) * 100}%`,
+                      height: `${(region.height / refH) * 100}%`,
+                    }
+                  : { left: "30%", top: "23.5%", width: "40%", height: "42%" };
+
+                return (
+                  <article key={item.id} className="card flex flex-col overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3.5 py-2.5">
+                      <code className="rounded bg-[var(--bg-tertiary)] px-1.5 py-0.5 text-xs font-bold">
+                        {item.sheetRowKey}
+                      </code>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                        <CheckCircle2 size={12} /> Đã list xong
+                      </span>
+                    </div>
+
+                    <div className="p-3.5 pb-2">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setLightboxItem(item)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setLightboxItem(item);
+                          }
+                        }}
+                        className="group relative flex aspect-square max-h-56 w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-tertiary)]"
+                      >
+                        {mockup ? (
+                          <div
+                            className="relative h-full max-w-full"
+                            style={{ aspectRatio: `${mockup.width} / ${mockup.height}` }}
+                          >
+                            <img
+                              src={mockup.url}
+                              alt={`${activeColor || "Shirt"} mockup`}
+                              className="h-full w-full object-contain"
+                            />
+                            <div
+                              className="pointer-events-none absolute flex items-start justify-center"
+                              style={overlayStyle}
+                            >
+                              <img
+                                src={`/api/files/${activeDesignThumbKey}`}
+                                alt={item.title}
+                                className="max-h-full max-w-full object-contain"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <img
+                            src={`/api/files/${activeDesignThumbKey}`}
+                            alt={item.title}
+                            className="max-h-full max-w-full object-contain p-4"
+                          />
+                        )}
+                        <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-neutral-900/75 px-2 py-0.5 text-[10px] font-semibold text-white opacity-0 transition group-hover:opacity-100">
+                          <ZoomIn size={11} /> Phóng to
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-1 flex-col gap-1.5 px-3.5 pb-3">
+                      <h3 className="line-clamp-2 text-sm font-bold leading-snug">{item.title}</h3>
+                      <div className="text-xs text-[var(--text-secondary)]">
+                        {tpl?.name || "T-shirt"} · {item.selectedColors.length} màu ·{" "}
+                        {item.selectedColors.length * sizeCount} var
+                        {item.publishedAt
+                          ? ` · ${new Date(item.publishedAt).toLocaleString("vi-VN")}`
+                          : ""}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 border-t border-[var(--border)] bg-[var(--bg-secondary)] px-3.5 py-2.5">
+                      {item.publishedListingId ? (
+                        <Link
+                          href={`/listings/${item.publishedListingId}`}
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20"
+                        >
+                          <ExternalLink size={13} /> Xem Listing đã publish
+                        </Link>
+                      ) : item.wizardDraftId ? (
+                        <Link
+                          href={`/wizard/${item.wizardDraftId}/step-5`}
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 text-xs font-semibold"
+                        >
+                          <ExternalLink size={13} /> Xem Wizard Step 5
+                        </Link>
+                      ) : null}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
       ) : (
         /* TAB 2: Winner Expansion */
         <div className="space-y-3">
@@ -1520,7 +1912,12 @@ export default function AutoQueueClient() {
 
       {/* Modal: Edit Item & Customize Colors */}
       {editingItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingItem(null);
+          }}
+        >
           <div className="card max-h-[90vh] w-full max-w-3xl overflow-y-auto p-5">
             <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold">
@@ -1885,7 +2282,12 @@ export default function AutoQueueClient() {
 
       {/* Modal: Batch Color Update */}
       {batchColorOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setBatchColorOpen(false);
+          }}
+        >
           <div className="card max-h-[90vh] w-full max-w-2xl overflow-y-auto p-5">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-lg font-bold">Đổi bộ màu hàng loạt ({selectedIds.size} mẫu)</h2>
@@ -2096,6 +2498,131 @@ export default function AutoQueueClient() {
           </div>
         </div>
       )}
+      {/* Lightbox: Full-size Mockup & Design Viewer */}
+      {lightboxItem && (() => {
+        const activeColor =
+          previewColorByItemId[lightboxItem.id] &&
+          lightboxItem.selectedColors.includes(previewColorByItemId[lightboxItem.id])
+            ? previewColorByItemId[lightboxItem.id]
+            : lightboxItem.selectedColors[0] || "";
+        const activeColorMeta = colorByName.get(activeColor);
+        const useDarkArtwork = activeColorMeta?.tone === "dark" && Boolean(lightboxItem.darkDesign);
+        const activeDesignKey = useDarkArtwork
+          ? lightboxItem.darkDesign!.previewPath || lightboxItem.darkDesign!.storagePath
+          : lightboxItem.design.previewPath || lightboxItem.design.storagePath;
+        const mockupMap = data?.mockupByColor ?? {};
+        const mockup =
+          (activeColor ? mockupMap[activeColor.trim().toLowerCase()] : undefined) ??
+          mockupMap.__default__;
+        const region = mockup?.region;
+        const refW = region?.imageWidth || mockup?.width || 1000;
+        const refH = region?.imageHeight || mockup?.height || 1000;
+        const overlayStyle = region
+          ? {
+              left: `${(region.x / refW) * 100}%`,
+              top: `${(region.y / refH) * 100 + (lightboxItem.flowType === "AI_UPSCALE" ? 0 : 1.5)}%`,
+              width: `${(region.width / refW) * 100}%`,
+              height: `${(region.height / refH) * 100}%`,
+            }
+          : { left: "30%", top: "23.5%", width: "40%", height: "42%" };
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setLightboxItem(null);
+            }}
+          >
+            <div className="card relative flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden p-4 shadow-2xl">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold">{lightboxItem.title}</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {lightboxItem.sheetRowKey} · {activeColor || "Mockup"}
+                    {lightboxItem.darkDesign
+                      ? useDarkArtwork
+                        ? " · ver tối"
+                        : " · ver sáng"
+                      : ""}
+                    {" · Nhấn Esc hoặc bấm ra ngoài để đóng"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLightboxItem(null)}
+                  className="rounded-lg p-1.5 hover:bg-[var(--bg-tertiary)]"
+                  title="Đóng (Esc)"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="relative flex min-h-[360px] flex-1 items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-tertiary)]">
+                {mockup ? (
+                  <div
+                    className="relative max-h-[68vh] max-w-full"
+                    style={{ aspectRatio: `${mockup.width} / ${mockup.height}`, height: "68vh" }}
+                  >
+                    <img
+                      src={mockup.url}
+                      alt={`${activeColor || "Shirt"} mockup`}
+                      className="h-full w-full object-contain"
+                    />
+                    <div
+                      className="pointer-events-none absolute flex items-start justify-center"
+                      style={overlayStyle}
+                    >
+                      <img
+                        src={`/api/files/${activeDesignKey}`}
+                        alt={lightboxItem.title}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    src={`/api/files/${activeDesignKey}`}
+                    alt={lightboxItem.title}
+                    className="max-h-[68vh] max-w-full object-contain p-4"
+                  />
+                )}
+              </div>
+
+              {lightboxItem.selectedColors.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  {lightboxItem.selectedColors.map((cName) => {
+                    const meta = colorByName.get(cName);
+                    const isActive = cName === activeColor;
+                    return (
+                      <button
+                        key={cName}
+                        type="button"
+                        onClick={() =>
+                          setPreviewColorByItemId((prev) => ({
+                            ...prev,
+                            [lightboxItem.id]: cName,
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+                          isActive
+                            ? "border-emerald-600 bg-emerald-500/15 text-emerald-700"
+                            : "border-[var(--border)] bg-[var(--bg-primary)]"
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 rounded-full border border-black/20"
+                          style={{ backgroundColor: meta?.hex || "#9ca3af" }}
+                        />
+                        <span>{cName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
