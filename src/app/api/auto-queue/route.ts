@@ -4,6 +4,11 @@ import { requireFeature } from "@/lib/auth/guards";
 import { getOrCreateAutoQueueConfig, getStoreColorToneMap } from "@/lib/auto-queue/service";
 import { prisma } from "@/lib/db";
 import { normalizeCompositeRegionPx } from "@/lib/mockup/custom-library";
+import type { VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
+import {
+  evaluateStoreVariantQuota,
+  loadStoreVariantQuotaSnapshot,
+} from "@/lib/publish/shopify-variant-quota-source";
 
 const updateConfigSchema = z.object({
   storeId: z.string().min(1),
@@ -205,6 +210,207 @@ export async function GET(request: Request) {
     })
     .sort((a, b) => b.ordersCount - a.ordersCount);
 
+  // Reconcile queue items against WizardDrafts & all published Listings in this store:
+  // 1) Any item (including previously published ones) with an ACTIVE / shopify-linked Listing
+  //    for the same draft OR same (designId/darkDesignId + templateId) -> publishState = "PUBLISHED"
+  //    (moves automatically to "Đã list xong" tab)
+  // 2) APPROVED item removed from its WizardDraft (e.g., to fit store quota) or draft deleted
+  //    without being published -> auto-revert to READY_DRAFT with returnedReason.
+  const approvedDraftIds = [
+    ...new Set(
+      items
+        .filter((i) => i.status === "APPROVED" && i.wizardDraftId)
+        .map((i) => i.wizardDraftId!),
+    ),
+  ];
+  const allItemDesignIds = [
+    ...new Set(
+      items.flatMap((i) => (i.darkDesignId ? [i.designId, i.darkDesignId] : [i.designId])),
+    ),
+  ];
+  const now = new Date();
+  const [linkedDrafts, publishedStoreListings, storeQuota] = await Promise.all([
+    approvedDraftIds.length > 0
+      ? prisma.wizardDraft.findMany({
+          where: { id: { in: approvedDraftIds }, tenantId: session.tenantId },
+          select: {
+            id: true,
+            draftDesigns: { select: { designId: true } },
+          },
+        })
+      : Promise.resolve([]),
+    allItemDesignIds.length > 0 || approvedDraftIds.length > 0
+      ? prisma.listing.findMany({
+          where: {
+            tenantId: session.tenantId,
+            storeId: activeStore.id,
+            archivedAt: null,
+            OR: [{ status: "ACTIVE" }, { shopifyProductId: { not: null } }],
+            AND: [
+              {
+                OR: [
+                  ...(approvedDraftIds.length > 0
+                    ? [{ wizardDraftId: { in: approvedDraftIds } }]
+                    : []),
+                  ...(allItemDesignIds.length > 0
+                    ? [
+                        { designId: { in: allItemDesignIds } },
+                        { wizardDraftDesign: { designId: { in: allItemDesignIds } } },
+                        {
+                          wizardDraftDesignPair: {
+                            OR: [
+                              { lightDesign: { designId: { in: allItemDesignIds } } },
+                              { darkDesign: { designId: { in: allItemDesignIds } } },
+                            ],
+                          },
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            ],
+          },
+          select: {
+            id: true,
+            designId: true,
+            templateId: true,
+            wizardDraftId: true,
+            status: true,
+            shopifyProductId: true,
+            publishedAt: true,
+            createdAt: true,
+            wizardDraftDesign: { select: { designId: true } },
+            wizardDraftDesignPair: {
+              select: {
+                lightDesign: { select: { designId: true } },
+                darkDesign: { select: { designId: true } },
+              },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+        })
+      : Promise.resolve([]),
+    (async (): Promise<VariantQuotaView | null> => {
+      try {
+        const snapshot = await loadStoreVariantQuotaSnapshot(activeStore.id, now);
+        return await evaluateStoreVariantQuota({
+          db: prisma,
+          storeId: activeStore.id,
+          needed: 0,
+          now,
+          snapshot,
+        });
+      } catch {
+        return null;
+      }
+    })(),
+  ]);
+
+  const draftById = new Map(linkedDrafts.map((d) => [d.id, d]));
+  const publishedListingsMeta = publishedStoreListings.map((l) => {
+    const designIds = new Set<string>();
+    if (l.designId) designIds.add(l.designId);
+    if (l.wizardDraftDesign?.designId) designIds.add(l.wizardDraftDesign.designId);
+    if (l.wizardDraftDesignPair?.lightDesign?.designId) {
+      designIds.add(l.wizardDraftDesignPair.lightDesign.designId);
+    }
+    if (l.wizardDraftDesignPair?.darkDesign?.designId) {
+      designIds.add(l.wizardDraftDesignPair.darkDesign.designId);
+    }
+    return {
+      id: l.id,
+      templateId: l.templateId,
+      wizardDraftId: l.wizardDraftId,
+      publishedAt: (l.publishedAt ?? l.createdAt).toISOString(),
+      designIds,
+    };
+  });
+  const revertedUpdates: Array<Promise<unknown>> = [];
+
+  const enrichedItems = items.map((item) => {
+    let status = item.status;
+    let wizardDraftId = item.wizardDraftId;
+    let approvedAt = item.approvedAt;
+    let gates = item.gates;
+    let publishState: "NONE" | "IN_WIZARD" | "PUBLISHED" = "NONE";
+    let publishedListingId: string | null = null;
+    let publishedAt: string | null = null;
+
+    const itemDesignIds = item.darkDesignId
+      ? [item.designId, item.darkDesignId]
+      : [item.designId];
+    const matchedPublishedListing =
+      item.status !== "REJECTED"
+        ? publishedListingsMeta.find((l) => {
+            const sharesDesign = itemDesignIds.some((id) => l.designIds.has(id));
+            if (!sharesDesign) return false;
+            if (item.wizardDraftId && l.wizardDraftId === item.wizardDraftId) return true;
+            if (item.templateId && l.templateId && item.templateId !== l.templateId) {
+              return false;
+            }
+            return true;
+          })
+        : undefined;
+
+    if (matchedPublishedListing) {
+      publishState = "PUBLISHED";
+      publishedListingId = matchedPublishedListing.id;
+      publishedAt = matchedPublishedListing.publishedAt;
+    } else if (item.status === "APPROVED" && item.wizardDraftId) {
+      const draft = draftById.get(item.wizardDraftId);
+      const stillInDraft = Boolean(
+        draft && draft.draftDesigns.some((dd) => itemDesignIds.includes(dd.designId)),
+      );
+      if (!stillInDraft) {
+        const reason = draft
+          ? "Chưa được list — đã gỡ khỏi Wizard Draft (ví dụ để giảm quota). Bấm Approve để list lại."
+          : "Chưa được list — bản nháp Wizard đã bị xóa. Bấm Approve để list lại.";
+        const nextGates = {
+          ...((item.gates && typeof item.gates === "object" ? item.gates : {}) as Record<
+            string,
+            unknown
+          >),
+          returnedReason: reason,
+        };
+        status = "READY_DRAFT";
+        wizardDraftId = null;
+        approvedAt = null;
+        gates = nextGates as unknown as typeof item.gates;
+        publishState = "NONE";
+        revertedUpdates.push(
+          prisma.autoQueueItem.update({
+            where: { id: item.id },
+            data: {
+              status: "READY_DRAFT",
+              wizardDraftId: null,
+              approvedAt: null,
+              gates: nextGates as unknown as object,
+            },
+          }),
+        );
+      } else {
+        publishState = "IN_WIZARD";
+      }
+    }
+
+    return {
+      ...item,
+      status,
+      wizardDraftId,
+      gates,
+      publishState,
+      publishedListingId,
+      publishedAt,
+      approvedAt: approvedAt?.toISOString() ?? null,
+      createdAt: item.createdAt.toISOString(),
+      updatedAt: item.updatedAt.toISOString(),
+    };
+  });
+
+  if (revertedUpdates.length > 0) {
+    await Promise.allSettled(revertedUpdates);
+  }
+
   return NextResponse.json({
     stores: stores.map((s) => ({
       id: s.id,
@@ -218,17 +424,13 @@ export async function GET(request: Request) {
       minMarginUsd: Number(config.minMarginUsd),
       lastSyncedAt: config.lastSyncedAt?.toISOString() ?? null,
     },
-    items: items.map((item) => ({
-      ...item,
-      approvedAt: item.approvedAt?.toISOString() ?? null,
-      createdAt: item.createdAt.toISOString(),
-      updatedAt: item.updatedAt.toISOString(),
-    })),
+    items: enrichedItems,
     storeColors,
     allStoreColors,
     mockupByColor,
     templates,
     winners,
+    storeQuota,
   });
 }
 
