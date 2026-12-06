@@ -620,6 +620,16 @@ function ActiveStep5ReviewPage() {
   const eventSourceRef = useRef<EventSource | null>(null);
   const listingIdToDesignIdRef = useRef<Map<string, string>>(new Map());
   const autoTriggeredMockupsRef = useRef<string | null>(null);
+  const [autoPublishArmed, setAutoPublishArmed] = useState(false);
+  const autoPublishFiredRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("autoPublish") === "1") {
+      setAutoPublishArmed(true);
+    }
+  }, [draftId]);
 
   useEffect(() => {
     publishStateByDesignIdRef.current = publishStateByDesignId;
@@ -1201,6 +1211,41 @@ function ActiveStep5ReviewPage() {
       setRetryingBatch(false);
     }
   }
+
+  // Auto-publish once when ?autoPublish=1 is armed and all mockups/checklist are green
+  useEffect(() => {
+    if (!autoPublishArmed || autoPublishFiredRef.current) return;
+    if (loading || publishing) return;
+    if (persistedPublishListings.length > 0) {
+      autoPublishFiredRef.current = true;
+      setAutoPublishArmed(false);
+      return;
+    }
+    if (!localChecklist?.readyToPublish || selectedDraftDesigns.length === 0) return;
+
+    if (variantQuota?.applies && variantQuota.remaining < variantQuota.needed) {
+      autoPublishFiredRef.current = true;
+      setAutoPublishArmed(false);
+      toast.warning(
+        `Tạm dừng Tự động Publish vì vượt Quota Store (${variantQuota.needed} var cần / còn ${variantQuota.remaining} var). Bạn có thể gỡ bớt mẫu hoặc hẹn giờ refill.`,
+        { duration: 10_000 },
+      );
+      return;
+    }
+
+    autoPublishFiredRef.current = true;
+    setAutoPublishArmed(false);
+    toast.success("⚡ Đã ghép xong toàn bộ mockup — đang tự động đẩy lên Printify & Shopify!");
+    void handlePublish();
+  }, [
+    autoPublishArmed,
+    loading,
+    publishing,
+    persistedPublishListings.length,
+    localChecklist?.readyToPublish,
+    selectedDraftDesigns.length,
+    variantQuota,
+  ]);
 
   async function handlePublish() {
     if (!localChecklist?.readyToPublish || selectedDraftDesigns.length === 0) return;
