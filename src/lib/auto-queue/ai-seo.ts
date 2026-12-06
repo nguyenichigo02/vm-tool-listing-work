@@ -16,6 +16,7 @@ export interface GenerateQueueItemSeoParams {
   };
   designName: string;
   designImagePath: string | null;
+  designImageBuffer?: Buffer;
   productType: string;
   selectedColors: string[];
   existingCollections: string[];
@@ -42,10 +43,11 @@ export async function generateQueueItemSeo(
   let designImageBase64: string | undefined;
   let designImageMimeType: string | undefined;
 
-  if (params.designImagePath) {
+  if (params.designImageBuffer || params.designImagePath) {
     try {
-      const storage = getStorage();
-      const rawBuf = await storage.getBuffer(params.designImagePath);
+      const rawBuf =
+        params.designImageBuffer ??
+        (await getStorage().getBuffer(params.designImagePath!));
       const resized = await sharp(rawBuf, { limitInputPixels: false })
         .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
         .webp({ quality: 82 })

@@ -208,6 +208,7 @@ export default function AutoQueueClient() {
   const [winnerPicks, setWinnerPicks] = useState<Record<string, string[]>>({});
   // Per-card active preview shirt color (defaults to item.selectedColors[0])
   const [previewColorByItemId, setPreviewColorByItemId] = useState<Record<string, string>>({});
+  const [lastSyncErrors, setLastSyncErrors] = useState<string[]>([]);
 
   const patchItemsInState = useCallback((updatedList: QueueItemDto[]) => {
     if (updatedList.length === 0) return;
@@ -404,6 +405,7 @@ export default function AutoQueueClient() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Sync Lark thất bại");
+      setLastSyncErrors(Array.isArray(json.errors) ? json.errors : []);
       toast.success(
         `Lark Base: tìm thấy ${json.foundPending} dòng "Cần list", đã nạp ${json.importedCount} mẫu mới${json.errors?.length ? ` (${json.errors.length} cảnh báo)` : ""}`,
       );
@@ -920,6 +922,30 @@ export default function AutoQueueClient() {
               </button>
             </div>
           </div>
+
+          {lastSyncErrors.length > 0 && (
+            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle size={14} />
+                  <span>Cảnh báo đồng bộ Lark / Trello / Drive ({lastSyncErrors.length} mẫu):</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLastSyncErrors([])}
+                  className="rounded p-0.5 hover:bg-amber-200/60"
+                  title="Đóng thông báo"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <ul className="list-disc space-y-1 pl-5">
+                {lastSyncErrors.map((msg, idx) => (
+                  <li key={`${idx}-${msg}`}>{msg}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* Grid */}
           {filteredItems.length === 0 ? (
