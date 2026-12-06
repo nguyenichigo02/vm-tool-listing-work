@@ -16,6 +16,7 @@ import {
 } from "@/lib/auto-queue/service";
 import { prisma } from "@/lib/db";
 import { pairDesigns, parseDesignName } from "@/lib/designs/design-pairing";
+import { enqueueBatchMockupsForDraft } from "@/lib/mockup/batch-enqueue";
 
 const batchSchema = z.object({
   storeId: z.string().min(1),
@@ -80,16 +81,26 @@ export async function POST(request: Request) {
       await prisma.autoQueueItem.deleteMany({
         where: { id: { in: deletableIds }, tenantId: session.tenantId },
       });
-      // Remove linked unpublished WizardDrafts so deleted approved items don't leave broken drafts behind
+      // Remove linked unpublished WizardDrafts ONLY if no other AutoQueueItem still references them
       if (draftIdsToClean.length > 0) {
-        await prisma.wizardDraft.deleteMany({
-          where: {
-            id: { in: draftIdsToClean },
-            tenantId: session.tenantId,
-            status: "DRAFT",
-            listings: { none: {} },
-          },
+        const stillReferenced = await prisma.autoQueueItem.findMany({
+          where: { wizardDraftId: { in: draftIdsToClean } },
+          select: { wizardDraftId: true },
         });
+        const referencedSet = new Set(
+          stillReferenced.map((r) => r.wizardDraftId).filter((did): did is string => Boolean(did)),
+        );
+        const orphanDraftIds = draftIdsToClean.filter((did) => !referencedSet.has(did));
+        if (orphanDraftIds.length > 0) {
+          await prisma.wizardDraft.deleteMany({
+            where: {
+              id: { in: orphanDraftIds },
+              tenantId: session.tenantId,
+              status: "DRAFT",
+              listings: { none: {} },
+            },
+          });
+        }
       }
       // Soft-delete auto-downloaded Lark designs that are no longer referenced by any queue item
       const candidateDesignIds = [
@@ -181,97 +192,195 @@ export async function POST(request: Request) {
   const tpl = wizardDefaults.template;
   const createdDraftIds: string[] = [];
 
+  // Group approved items into 1 shared WizardDraft per template (splitting only if a designId collides)
+  type ReadyItem = (typeof readyItems)[number];
+  const draftBatches: Array<{ templateId: string | null; items: ReadyItem[] }> = [];
   for (const item of readyItems) {
-    const enabledColorIds = item.selectedColors
-      .map((name) => colorIdByName.get(name))
-      .filter((cid): cid is string => Boolean(cid));
+    const effectiveTplId = item.templateId ?? tpl?.id ?? null;
+    const itemDesignIds = item.darkDesignId ? [item.designId, item.darkDesignId] : [item.designId];
+    const targetBatch = draftBatches.find((batch) => {
+      if (batch.templateId !== effectiveTplId) return false;
+      const used = new Set(
+        batch.items.flatMap((b) => (b.darkDesignId ? [b.designId, b.darkDesignId] : [b.designId])),
+      );
+      return itemDesignIds.every((did) => !used.has(did));
+    });
+    if (targetBatch) {
+      targetBatch.items.push(item);
+    } else {
+      draftBatches.push({ templateId: effectiveTplId, items: [item] });
+    }
+  }
 
-    const aiContentPayload = {
-      title: item.title,
-      description: item.descriptionHtml,
-      tags: item.tags,
-      collections: item.collections,
-      altText: item.altText,
-    };
+  for (const batch of draftBatches) {
+    const batchTemplate =
+      batch.templateId && batch.templateId !== tpl?.id
+        ? await prisma.storeMockupTemplate.findFirst({
+            where: { id: batch.templateId, storeId },
+            select: {
+              id: true,
+              enabledSizes: true,
+              enabledSizesByColor: true,
+              defaultPlacement: true,
+              priceBySizeDefault: true,
+            },
+          })
+        : tpl;
 
-    const draftDesignCreates = item.darkDesignId
-      ? [
+    const draftDesignCreates: Array<{
+      designId: string;
+      sortOrder: number;
+      enabledColorIds: string[];
+      aiContent: {
+        title: string;
+        description: string;
+        tags: string[];
+        collections: string[];
+        altText: string;
+      };
+    }> = [];
+    const pairMetaList: Array<{
+      lightDesignId: string;
+      darkDesignId: string;
+      baseName: string;
+      sortOrder: number;
+      enabledColorIds: string[];
+      aiContent: {
+        title: string;
+        description: string;
+        tags: string[];
+        collections: string[];
+        altText: string;
+      };
+    }> = [];
+    const allBatchColorIds = new Set<string>();
+    const usedPairBaseNames = new Set<string>();
+    let designSortOrder = 0;
+
+    for (let idx = 0; idx < batch.items.length; idx++) {
+      const item = batch.items[idx];
+      const enabledColorIds = item.selectedColors
+        .map((name) => colorIdByName.get(name))
+        .filter((cid): cid is string => Boolean(cid));
+      for (const cid of enabledColorIds) allBatchColorIds.add(cid);
+
+      const aiContentPayload = {
+        title: item.title,
+        description: item.descriptionHtml,
+        tags: item.tags,
+        collections: item.collections,
+        altText: item.altText,
+      };
+
+      if (item.darkDesignId && item.darkDesign) {
+        // Ensure both light & dark designs carry matching pair markers so Wizard's syncDraftDesignPairs
+        // ALWAYS recognizes them as 1 paired listing (light shirts -> ver sang, dark shirts -> ver toi)
+        const stripSuffix = (n: string) =>
+          n
+            .replace(/[\s_-]*(?:ver[\s_-]*)?(?:s[aá]ng|t[oố]i|light|dark)$/i, "")
+            .trim() || item.title;
+        const rootName = stripSuffix(item.design.name);
+
+        let lightName = item.design.name;
+        let darkName = item.darkDesign.name;
+        const parsedLight = parseDesignName(lightName);
+        const parsedDark = parseDesignName(darkName);
+        const initialPairing = pairDesigns([
+          { id: item.designId, name: lightName },
+          { id: item.darkDesignId, name: darkName },
+        ]);
+
+        if (
+          initialPairing.pairs.length === 0 ||
+          parsedLight?.type !== "LIGHT" ||
+          parsedDark?.type !== "DARK"
+        ) {
+          lightName = `${rootName}_ver sang`;
+          darkName = `${rootName}_ver toi`;
+          await Promise.all([
+            prisma.design.update({ where: { id: item.designId }, data: { name: lightName } }),
+            prisma.design.update({ where: { id: item.darkDesignId }, data: { name: darkName } }),
+          ]);
+        }
+
+        let finalPairing = pairDesigns([
+          { id: item.designId, name: lightName },
+          { id: item.darkDesignId, name: darkName },
+        ]);
+        let pairBaseName = finalPairing.pairs[0]?.baseName ?? `${rootName} ver`;
+
+        // Disambiguate if two different items in the same batch somehow share the same baseName
+        if (usedPairBaseNames.has(pairBaseName.toLowerCase())) {
+          lightName = `${rootName} ${idx + 1}_ver sang`;
+          darkName = `${rootName} ${idx + 1}_ver toi`;
+          await Promise.all([
+            prisma.design.update({ where: { id: item.designId }, data: { name: lightName } }),
+            prisma.design.update({ where: { id: item.darkDesignId }, data: { name: darkName } }),
+          ]);
+          finalPairing = pairDesigns([
+            { id: item.designId, name: lightName },
+            { id: item.darkDesignId, name: darkName },
+          ]);
+          pairBaseName = finalPairing.pairs[0]?.baseName ?? `${rootName} ${idx + 1} ver`;
+        }
+        usedPairBaseNames.add(pairBaseName.toLowerCase());
+
+        draftDesignCreates.push(
           {
             designId: item.designId,
-            sortOrder: 0,
+            sortOrder: designSortOrder++,
             enabledColorIds,
             aiContent: aiContentPayload,
           },
           {
             designId: item.darkDesignId,
-            sortOrder: 1,
+            sortOrder: designSortOrder++,
             enabledColorIds,
             aiContent: aiContentPayload,
           },
-        ]
-      : [
-          {
-            designId: item.designId,
-            sortOrder: 0,
-            enabledColorIds,
-            aiContent: aiContentPayload,
-          },
-        ];
-
-    // Ensure both light & dark designs carry matching pair markers so Wizard's syncDraftDesignPairs
-    // ALWAYS recognizes them as 1 paired listing (light shirts -> ver sang, dark shirts -> ver toi)
-    let resolvedPairBaseName: string | null = null;
-    if (item.darkDesignId && item.darkDesign) {
-      const stripSuffix = (n: string) =>
-        n
-          .replace(/[\s_-]*(?:ver[\s_-]*)?(?:s[aá]ng|t[oố]i|light|dark)$/i, "")
-          .trim() || item.title;
-      const rootName = stripSuffix(item.design.name);
-
-      let lightName = item.design.name;
-      let darkName = item.darkDesign.name;
-      const parsedLight = parseDesignName(lightName);
-      const parsedDark = parseDesignName(darkName);
-      const initialPairing = pairDesigns([
-        { id: item.designId, name: lightName },
-        { id: item.darkDesignId, name: darkName },
-      ]);
-
-      if (initialPairing.pairs.length === 0 || parsedLight?.type !== "LIGHT" || parsedDark?.type !== "DARK") {
-        lightName = `${rootName}_ver sang`;
-        darkName = `${rootName}_ver toi`;
-        await Promise.all([
-          prisma.design.update({ where: { id: item.designId }, data: { name: lightName } }),
-          prisma.design.update({ where: { id: item.darkDesignId }, data: { name: darkName } }),
-        ]);
+        );
+        pairMetaList.push({
+          lightDesignId: item.designId,
+          darkDesignId: item.darkDesignId,
+          baseName: pairBaseName,
+          sortOrder: pairMetaList.length,
+          enabledColorIds,
+          aiContent: aiContentPayload,
+        });
+      } else {
+        draftDesignCreates.push({
+          designId: item.designId,
+          sortOrder: designSortOrder++,
+          enabledColorIds,
+          aiContent: aiContentPayload,
+        });
       }
-
-      const finalPairing = pairDesigns([
-        { id: item.designId, name: lightName },
-        { id: item.darkDesignId, name: darkName },
-      ]);
-      resolvedPairBaseName = finalPairing.pairs[0]?.baseName ?? `${rootName} ver`;
     }
 
+    const firstItem = batch.items[0];
     const draft = await prisma.wizardDraft.create({
       data: {
         tenantId: session.tenantId,
-        storeId: item.storeId,
-        designId: item.designId,
-        templateId: item.templateId ?? tpl?.id ?? null,
-        enabledColorIds,
-        enabledSizes: tpl?.enabledSizes ?? [],
-        enabledSizesByColor: (tpl?.enabledSizesByColor ?? undefined) as object | undefined,
-        placementOverride: (tpl?.defaultPlacement ?? undefined) as object | undefined,
-        priceBySizeOverride: (tpl?.priceBySizeDefault ?? undefined) as object | undefined,
+        storeId,
+        designId: firstItem.designId,
+        templateId: batch.templateId,
+        enabledColorIds: [...allBatchColorIds],
+        enabledSizes: batchTemplate?.enabledSizes ?? [],
+        enabledSizesByColor: (batchTemplate?.enabledSizesByColor ?? undefined) as object | undefined,
+        placementOverride: (batchTemplate?.defaultPlacement ?? undefined) as object | undefined,
+        priceBySizeOverride: (batchTemplate?.priceBySizeDefault ?? undefined) as object | undefined,
         mockupSourceMode: "AUTO",
         currentStep: 5,
         status: "DRAFT",
         aiContent: {
-          ...aiContentPayload,
-          blockPrintifyMockups: item.blockPrintifyMockups,
+          title: firstItem.title,
+          description: firstItem.descriptionHtml,
+          tags: firstItem.tags,
+          collections: firstItem.collections,
+          altText: firstItem.altText,
+          blockPrintifyMockups: firstItem.blockPrintifyMockups,
           source: "auto_queue",
-          sheetRowKey: item.sheetRowKey,
+          batchCount: batch.items.length,
         },
         draftDesigns: {
           create: draftDesignCreates,
@@ -283,31 +392,35 @@ export async function POST(request: Request) {
       },
     });
 
-    // When both ver_sang and ver_toi exist, pair them just like Wizard so light/dark shirts get their matching artwork
-    if (item.darkDesignId) {
-      const lightRow = draft.draftDesigns.find((d) => d.designId === item.designId);
-      const darkRow = draft.draftDesigns.find((d) => d.designId === item.darkDesignId);
-      if (lightRow && darkRow) {
-        const baseName =
-          resolvedPairBaseName ||
-          item.design.name.replace(/[\s_-]*ver[\s_-]*s[aá]ng$/i, "").trim() ||
-          item.title;
-        await prisma.wizardDraftDesignPair.create({
-          data: {
-            draftId: draft.id,
-            baseName,
-            lightDraftDesignId: lightRow.id,
-            darkDraftDesignId: darkRow.id,
-            sortOrder: 0,
-            enabledColorIds,
-            aiContent: aiContentPayload,
-          },
-        });
-      }
+    if (pairMetaList.length > 0) {
+      const draftDesignIdByDesignId = new Map(
+        draft.draftDesigns.map((d) => [d.designId, d.id]),
+      );
+      await Promise.all(
+        pairMetaList.map((pair) => {
+          const lightDraftDesignId = draftDesignIdByDesignId.get(pair.lightDesignId);
+          const darkDraftDesignId = draftDesignIdByDesignId.get(pair.darkDesignId);
+          if (!lightDraftDesignId || !darkDraftDesignId) return Promise.resolve();
+          return prisma.wizardDraftDesignPair.create({
+            data: {
+              draftId: draft.id,
+              baseName: pair.baseName,
+              lightDraftDesignId,
+              darkDraftDesignId,
+              sortOrder: pair.sortOrder,
+              enabledColorIds: pair.enabledColorIds,
+              aiContent: pair.aiContent,
+            },
+          });
+        }),
+      );
     }
 
-    await prisma.autoQueueItem.update({
-      where: { id: item.id },
+    await prisma.autoQueueItem.updateMany({
+      where: {
+        id: { in: batch.items.map((i) => i.id) },
+        tenantId: session.tenantId,
+      },
       data: {
         status: "APPROVED",
         wizardDraftId: draft.id,
@@ -316,21 +429,41 @@ export async function POST(request: Request) {
     });
     createdDraftIds.push(draft.id);
 
-    // Sync status back to Lark Base ("Cần list" -> "Đã list") when linked
-    const creds = await resolveAutoQueueCredentials(session.tenantId).catch(() => null);
-    const larkAppId = creds?.larkAppId;
-    const larkAppSecret = creds?.larkAppSecret;
-    if (item.larkRecordId && config.larkWikiToken && config.larkTableId && larkAppId && larkAppSecret) {
-      await markLarkRecordListed({
-        wikiToken: config.larkWikiToken,
-        tableId: config.larkTableId,
-        recordId: item.larkRecordId,
-        appId: larkAppId,
-        appSecret: larkAppSecret,
-      }).catch((err) => {
-        console.warn("[AutoQueue] Lark status write-back failed:", err);
-      });
-    }
+    // Start rendering mockups immediately for ALL listings in this batch draft
+    await enqueueBatchMockupsForDraft({
+      draftId: draft.id,
+      tenantId: session.tenantId,
+      mode: "auto",
+    }).catch((err) => {
+      console.warn("[AutoQueue] Auto-enqueue mockups on approve warning:", err);
+    });
+  }
+
+  // Sync status back to Lark Base ("Cần list" -> "Đã list") in parallel across all approved items
+  const creds = await resolveAutoQueueCredentials(session.tenantId).catch(() => null);
+  const larkAppId = creds?.larkAppId;
+  const larkAppSecret = creds?.larkAppSecret;
+  if (config.larkWikiToken && config.larkTableId && larkAppId && larkAppSecret) {
+    const larkRecordIds = [
+      ...new Set(
+        readyItems
+          .map((i) => i.larkRecordId)
+          .filter((rid): rid is string => Boolean(rid)),
+      ),
+    ];
+    await Promise.allSettled(
+      larkRecordIds.map((recordId) =>
+        markLarkRecordListed({
+          wikiToken: config.larkWikiToken!,
+          tableId: config.larkTableId!,
+          recordId,
+          appId: larkAppId,
+          appSecret: larkAppSecret,
+        }).catch((err) => {
+          console.warn("[AutoQueue] Lark status write-back failed:", err);
+        }),
+      ),
+    );
   }
 
   const reqInfo = getRequestInfo(request);
@@ -340,12 +473,12 @@ export async function POST(request: Request) {
     action: "auto_queue.batch_approve",
     resourceType: "store",
     resourceId: storeId,
-    metadata: { count: createdDraftIds.length, draftIds: createdDraftIds },
+    metadata: { count: readyItems.length, draftIds: createdDraftIds },
     ...reqInfo,
   });
 
   return NextResponse.json({
-    approvedCount: createdDraftIds.length,
+    approvedCount: readyItems.length,
     draftIds: createdDraftIds,
   });
 }

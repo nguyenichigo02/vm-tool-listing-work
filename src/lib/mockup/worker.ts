@@ -20,7 +20,28 @@ import { MOCKUP_QUEUE_NAME, type MockupJobPayload } from "./queue";
 import { resolveMockupSourceBuffer } from "./source";
 import { parseMockupSourceUrl } from "./source-url";
 
-const concurrency = parseInt(process.env.MOCKUP_WORKER_CONCURRENCY || "5", 10);
+const concurrency = parseInt(process.env.MOCKUP_WORKER_CONCURRENCY || "8", 10);
+
+// Short-lived LRU buffer cache so 5-8 shirt colors sharing the same 4200x4800 design PNG
+// don't re-read the multi-MB file from disk on every job.
+const DESIGN_BUF_CACHE_MAX = 6;
+const DESIGN_BUF_CACHE_TTL_MS = 60_000;
+const designBufferCache = new Map<string, { buffer: Buffer; expiresAt: number }>();
+
+async function readDesignBufferCached(absPath: string): Promise<Buffer> {
+  const now = Date.now();
+  const hit = designBufferCache.get(absPath);
+  if (hit && hit.expiresAt > now) {
+    return hit.buffer;
+  }
+  const buffer = await readFile(absPath);
+  if (designBufferCache.size >= DESIGN_BUF_CACHE_MAX) {
+    const oldestKey = designBufferCache.keys().next().value;
+    if (oldestKey) designBufferCache.delete(oldestKey);
+  }
+  designBufferCache.set(absPath, { buffer, expiresAt: now + DESIGN_BUF_CACHE_TTL_MS });
+  return buffer;
+}
 
 // HMR-safe singleton — survives Turbopack module re-evaluation
 const globalForMockupWorker = globalThis as unknown as {
@@ -117,9 +138,11 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
           const outputPath = storage.resolvePath(outputKey);
           await mkdir(dirname(outputPath), { recursive: true });
 
-          // Fetch source buffer first — needed for both composite and default region fallback
-          const sourceBuffer = await resolveMockupSourceBuffer(sourceUrl);
-          const designBuffer = await readFile(storage.resolvePath(designStoragePath));
+          // Fetch source buffer & cached design buffer in parallel
+          const [sourceBuffer, designBuffer] = await Promise.all([
+            resolveMockupSourceBuffer(sourceUrl),
+            readDesignBufferCached(storage.resolvePath(designStoragePath)),
+          ]);
 
           // Custom placement is expressed directly in source-image pixels and is
           // used only to render listing media. It must not inherit Printify's
@@ -139,7 +162,10 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
             throw new Error("Custom mockup compositeRegionPx is outside the source image");
           }
 
-          await compositeImageOnCustomMockup(sourceBuffer, designBuffer, region, outputPath);
+          await compositeImageOnCustomMockup(sourceBuffer, designBuffer, region, outputPath, {
+            width: imgW,
+            height: imgH,
+          });
 
           // Write to MockupImage.compositeUrl only — no write to CustomMockupSource.outputPath
           await markImageCompleted(mockupImageId, outputKey);
@@ -157,11 +183,12 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
         await mkdir(dirname(absolutePath), { recursive: true });
 
         // 3. Composite image using existing engine
-        const sourceBuffer = await resolveMockupSourceBuffer(sourceUrl, {
-          colorHex: colorOverlayHex,
-        });
-
-        const designBuffer = await readFile(storage.resolvePath(designStoragePath));
+        const [sourceBuffer, designBuffer] = await Promise.all([
+          resolveMockupSourceBuffer(sourceUrl, {
+            colorHex: colorOverlayHex,
+          }),
+          readDesignBufferCached(storage.resolvePath(designStoragePath)),
+        ]);
 
         await compositeImage({
           mockupBuffer: sourceBuffer,
