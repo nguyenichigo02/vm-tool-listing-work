@@ -82,13 +82,15 @@ export async function POST(request: Request) {
     where: { tenantId: session.tenantId, storeId, status: "ACTIVE", deletedAt: null },
     select: { id: true, name: true, dpi: true, width: true, height: true, storagePath: true },
     orderBy: { createdAt: "desc" },
-    take: 200,
+    take: 2000,
   });
 
-  const darkBases = new Set<string>();
+  const darkDesignByBase = new Map<string, string>();
   for (const d of allStoreDesigns) {
     const info = extractDarkPairBase(d.name);
-    if (info.mode === "dark") darkBases.add(info.base);
+    if (info.mode === "dark" && !darkDesignByBase.has(info.base)) {
+      darkDesignByBase.set(info.base, d.id);
+    }
   }
 
   const existingQueued = await prisma.autoQueueItem.findMany({
@@ -148,8 +150,11 @@ export async function POST(request: Request) {
   }
 
   const storage = getStorage();
-  const created = [];
-  for (const cand of candidates) {
+  const created: Array<{ status: string }> = [];
+  const ENQUEUE_CONCURRENCY = 4;
+  let nextCandIdx = 0;
+
+  const processCandidate = async (cand: (typeof candidates)[number]) => {
     const flowType = detectDesignFlow({
       width: cand.design.width,
       height: cand.design.height,
@@ -212,7 +217,9 @@ export async function POST(request: Request) {
     }
 
     const pairInfo = extractDarkPairBase(cand.design.name);
-    const hasDarkPair = pairInfo.mode === "light" && darkBases.has(pairInfo.base);
+    const matchedDarkDesignId =
+      pairInfo.mode === "light" ? (darkDesignByBase.get(pairInfo.base) ?? null) : null;
+    const hasDarkPair = Boolean(matchedDarkDesignId);
     const preflight = evaluatePreflightGates({
       title: cand.title,
       dpi: effectiveDpi,
@@ -222,7 +229,7 @@ export async function POST(request: Request) {
       hasDarkPair,
       trademarkBlacklist: config.trademarkBlacklist,
       retailPriceUsd: cand.retailPriceUsd,
-      costPriceUsd: 9.04,
+      costPriceUsd: wizardDefaults.estimatedCostUsd,
       minMarginUsd: Number(config.minMarginUsd),
       autoTrimmed: config.autoTrimWhitespace,
       blockPrintifyMockups: config.blockPrintifyMockups,
@@ -233,6 +240,7 @@ export async function POST(request: Request) {
         tenantId: session.tenantId,
         storeId,
         designId: cand.design.id,
+        darkDesignId: matchedDarkDesignId,
         templateId: defaultTemplate?.id ?? null,
         sheetRowKey: cand.sheetRowKey,
         status: preflight.status,
@@ -244,7 +252,7 @@ export async function POST(request: Request) {
         collections: wizardDefaults.defaultCollections,
         selectedColors: cand.colors,
         retailPriceUsd: cand.retailPriceUsd,
-        costPriceUsd: 9.04,
+        costPriceUsd: wizardDefaults.estimatedCostUsd,
         autoTrimmed: config.autoTrimWhitespace,
         blockPrintifyMockups: config.blockPrintifyMockups,
         flowType,
@@ -258,7 +266,19 @@ export async function POST(request: Request) {
       },
     });
     created.push(item);
-  }
+  };
+
+  const runEnqueueWorker = async () => {
+    while (nextCandIdx < candidates.length) {
+      const cand = candidates[nextCandIdx++];
+      await processCandidate(cand);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(ENQUEUE_CONCURRENCY, candidates.length) }, () =>
+      runEnqueueWorker(),
+    ),
+  );
 
   await prisma.autoQueueConfig.update({
     where: { id: config.id },

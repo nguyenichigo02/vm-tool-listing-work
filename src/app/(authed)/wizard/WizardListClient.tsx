@@ -197,10 +197,20 @@ function getDraftStoreLabel(draft: Draft): string | null {
   return store.name || store.printifyShopTitle || store.shopifyDomain || null;
 }
 
+const DRAFTS_PAGE_SIZE = 20;
+
 export default function WizardListClient({ initialDrafts }: Props) {
   const router = useRouter();
   const [drafts, setDrafts] = useState<Draft[]>(initialDrafts);
   const [creating, setCreating] = useState(false);
+  const [page, setPage] = useState(1);
+
+  const totalPages = Math.max(1, Math.ceil(drafts.length / DRAFTS_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const visibleDrafts = drafts.slice(
+    (safePage - 1) * DRAFTS_PAGE_SIZE,
+    safePage * DRAFTS_PAGE_SIZE,
+  );
 
   async function fetchDrafts() {
     try {
@@ -285,7 +295,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
 
       {drafts.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {drafts.map((d) => {
+          {visibleDrafts.map((d) => {
             const displayStatus = getDraftPublishDisplayStatus(d);
             const access = getWizardAccessState({ draftStatus: d.status, listings: d.listings });
             const statusInfo = STATUS_LABELS[displayStatus.key] || STATUS_LABELS.DRAFT;
@@ -377,6 +387,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
                         {statusInfo.label}
                       </span>
                       <span
+                        suppressHydrationWarning
                         style={{
                           opacity: 0.4,
                           whiteSpace: "nowrap",
@@ -384,7 +395,9 @@ export default function WizardListClient({ initialDrafts }: Props) {
                           borderLeft: "1px solid var(--border-default)",
                         }}
                       >
-                        {new Date(d.updatedAt).toLocaleDateString("vi-VN")}
+                        {new Date(d.updatedAt).toLocaleDateString("vi-VN", {
+                          timeZone: "Asia/Ho_Chi_Minh",
+                        })}
                       </span>
                     </div>
                   </div>
@@ -433,6 +446,40 @@ export default function WizardListClient({ initialDrafts }: Props) {
               </div>
             );
           })}
+          {totalPages > 1 && (
+            <div
+              className="flex items-center justify-between"
+              style={{ marginTop: 8, fontSize: "0.85rem" }}
+            >
+              <span style={{ opacity: 0.6 }}>
+                Hiển thị {(safePage - 1) * DRAFTS_PAGE_SIZE + 1}–
+                {Math.min(safePage * DRAFTS_PAGE_SIZE, drafts.length)} / {drafts.length} bản nháp
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: "6px 12px", fontSize: "0.8rem" }}
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  ← Trang trước
+                </button>
+                <span style={{ fontWeight: 600 }}>
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: "6px 12px", fontSize: "0.8rem" }}
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Trang sau →
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

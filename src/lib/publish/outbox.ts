@@ -158,9 +158,11 @@ export async function markPublishOutboxDead(id: string, error: unknown): Promise
 
 export function startPublishOutboxDispatcher(): { close: () => Promise<void> } {
   let closed = false;
+  let inFlight = false;
   let lastWaitingExternalRescueAt = 0;
   const tick = async () => {
-    if (closed) return;
+    if (closed || inFlight) return;
+    inFlight = true;
     try {
       await rescueStaleDispatchingPublishOutbox();
       await dispatchPendingPublishOutbox();
@@ -170,6 +172,8 @@ export function startPublishOutboxDispatcher(): { close: () => Promise<void> } {
       }
     } catch (error) {
       console.error("[PublishOutbox] Dispatcher tick failed:", error);
+    } finally {
+      inFlight = false;
     }
   };
   const timer = setInterval(() => {

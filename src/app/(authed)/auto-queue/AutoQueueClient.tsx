@@ -24,7 +24,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AutoQueueGates, BatchColorMode, ColorTone } from "@/lib/auto-queue/preflight";
 import { computeMaxColorsForSizes } from "@/lib/auto-queue/preflight";
@@ -257,20 +257,43 @@ export default function AutoQueueClient() {
     );
   }, []);
 
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const fetchSeqRef = useRef(0);
+  const activeStoreIdRef = useRef<string | null>(null);
+
   const fetchQueue = useCallback(async (targetStoreId?: string, opts?: { silent?: boolean }) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+    const seq = ++fetchSeqRef.current;
+
     if (!opts?.silent) setLoading(true);
     try {
       const qs = targetStoreId ? `?storeId=${encodeURIComponent(targetStoreId)}` : "";
-      const res = await fetch(`/api/auto-queue${qs}`, { cache: "no-store" });
+      const res = await fetch(`/api/auto-queue${qs}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error("Không tải được dữ liệu Auto Queue");
       const json: AutoQueuePayload = await res.json();
+      if (seq !== fetchSeqRef.current) return;
+      if (activeStoreIdRef.current && activeStoreIdRef.current !== json.activeStoreId) {
+        setSelectedIds(new Set());
+        setLastClickedItemId(null);
+        setWinnerPicks({});
+        setPreviewColorByItemId({});
+        setLastSyncErrors([]);
+      }
+      activeStoreIdRef.current = json.activeStoreId;
       setData(json);
       if (json.activeStoreId) setStoreId(json.activeStoreId);
       setLarkTableInput(json.config?.larkTableId ?? "");
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq !== fetchSeqRef.current) return;
       toast.error(err instanceof Error ? err.message : "Lỗi tải Auto Queue");
     } finally {
-      if (!opts?.silent) setLoading(false);
+      if (!opts?.silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -318,6 +341,9 @@ export default function AutoQueueClient() {
   useEffect(() => {
     void fetchQueue();
     void fetchCredsStatus();
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [fetchQueue, fetchCredsStatus]);
 
   // Close open modals / lightbox with Escape key
@@ -637,6 +663,9 @@ export default function AutoQueueClient() {
               }
             : undefined,
         );
+        if (typeof json.larkWriteBackWarning === "string" && json.larkWriteBackWarning) {
+          toast.warning(json.larkWriteBackWarning, { duration: 10_000 });
+        }
       } else if (action === "reject") {
         toast.success(`Đã từ chối ${json.updatedCount} mẫu`);
       } else if (action === "delete") {

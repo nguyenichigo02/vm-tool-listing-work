@@ -98,13 +98,20 @@ export default function StoresClient({
       ) : (
         <div style={{ display: "grid", gap: "16px" }}>
           {stores.map((store) => (
-            <div key={store.id} className="card" style={{ padding: "24px" }}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4" style={{ flex: 1 }}>
+            <div key={store.id} className="card" style={{ padding: "20px 24px", overflow: "hidden" }}>
+              <div
+                className="flex items-center justify-between gap-4"
+                style={{ flexWrap: "wrap" }}
+              >
+                <div
+                  className="flex items-center gap-4"
+                  style={{ flex: "1 1 360px", minWidth: 0, flexWrap: "wrap" }}
+                >
                   <div
                     style={{
                       width: 48,
                       height: 48,
+                      flexShrink: 0,
                       borderRadius: "var(--radius-md)",
                       backgroundColor: "var(--bg-tertiary)",
                       display: "flex",
@@ -115,44 +122,79 @@ export default function StoresClient({
                     <Store size={22} style={{ opacity: 0.6 }} />
                   </div>
 
-                  <div style={{ flex: 1 }}>
-                    <div className="flex items-center gap-3" style={{ marginBottom: "4px" }}>
-                      <span style={{ fontWeight: 700, fontSize: "1.1rem" }}>{store.name}</span>
+                  <div style={{ flex: "1 1 200px", minWidth: 0 }}>
+                    <div
+                      className="flex items-center gap-2"
+                      style={{ marginBottom: "4px", flexWrap: "wrap" }}
+                    >
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          fontSize: "1.05rem",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {store.name}
+                      </span>
                       <StatusBadge status={store.status} />
                     </div>
-                    <div style={{ fontSize: "0.875rem", opacity: 0.6 }}>
+                    <div
+                      style={{
+                        fontSize: "0.875rem",
+                        opacity: 0.6,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
                       {isAdmin ? (
                         <a
                           href={`https://${store.shopifyDomain}/admin`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="flex items-center gap-1"
-                          style={{ color: "inherit", textDecoration: "none" }}
+                          className="inline-flex items-center gap-1"
+                          style={{ color: "inherit", textDecoration: "none", maxWidth: "100%" }}
                         >
-                          {store.shopifyDomain}
-                          <ExternalLink size={12} />
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {store.shopifyDomain}
+                          </span>
+                          <ExternalLink size={12} style={{ flexShrink: 0 }} />
                         </a>
                       ) : (
                         <span>{store.shopifyDomain}</span>
                       )}
                     </div>
                     {store.inkhubShopId !== null && (
-                      <div style={{ fontSize: "0.76rem", opacity: 0.55, marginTop: 4 }}>
+                      <div
+                        style={{
+                          fontSize: "0.76rem",
+                          opacity: 0.55,
+                          marginTop: 4,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
                         Inkhub: {store.inkhubShopLabel || `Shop #${store.inkhubShopId}`} · #{store.inkhubShopId}
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-6" style={{ fontSize: "0.875rem" }}>
-                    <div className="flex items-center gap-2" style={{ opacity: 0.6 }}>
+                  <div
+                    className="flex items-center gap-4"
+                    style={{ fontSize: "0.84rem", flexWrap: "wrap" }}
+                  >
+                    <div className="flex items-center gap-1.5" style={{ opacity: 0.6, whiteSpace: "nowrap" }}>
                       <Palette size={14} />
                       <span>{store.colors.filter((c) => c.enabled !== false).length} màu</span>
                     </div>
-                    <div style={{ opacity: 0.6 }}>
+                    <div style={{ opacity: 0.6, whiteSpace: "nowrap" }}>
                       {store.printifyShopId ? "✅ Printify" : "❌ Chưa kết nối Printify"}
                     </div>
                     {store.presetStatus && (
-                      <div style={{ minWidth: 110 }}>
+                      <div style={{ minWidth: 100 }}>
                         <div
                           style={{
                             display: "flex",
@@ -190,14 +232,20 @@ export default function StoresClient({
                       </div>
                     )}
                     {store.lastHealthCheck && (
-                      <div style={{ opacity: 0.4, fontSize: "0.8rem" }}>
-                        Check: {new Date(store.lastHealthCheck).toLocaleDateString("vi-VN")}
+                      <div
+                        style={{ opacity: 0.4, fontSize: "0.8rem", whiteSpace: "nowrap" }}
+                        suppressHydrationWarning
+                      >
+                        Check:{" "}
+                        {new Date(store.lastHealthCheck).toLocaleDateString("vi-VN", {
+                          timeZone: "Asia/Ho_Chi_Minh",
+                        })}
                       </div>
                     )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2" style={{ flexShrink: 0 }}>
                   {isAdmin && (
                     <>
                       <Link

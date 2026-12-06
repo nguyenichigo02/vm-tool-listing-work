@@ -9,6 +9,7 @@
  */
 
 import { validateSession } from "@/lib/auth/session";
+import { prisma } from "@/lib/db";
 import { sseChannels, type SSEEvent } from "@/lib/sse/channel";
 
 export const runtime = "nodejs";
@@ -24,6 +25,14 @@ export async function GET(
   }
 
   const { id: draftId } = await params;
+
+  const draft = await prisma.wizardDraft.findFirst({
+    where: { id: draftId, tenantId: session.tenantId },
+    select: { id: true },
+  });
+  if (!draft) {
+    return new Response("Not Found", { status: 404 });
+  }
 
   const encoder = new TextEncoder();
 
@@ -68,6 +77,7 @@ export async function GET(
         request.signal.addEventListener("abort", () => {
           closed = true;
           emitter.off("message", onMessage);
+          sseChannels.cleanupIfEmpty(draftId);
           clearInterval(heartbeat);
           try { controller.close(); } catch { /* already closed */ }
         });

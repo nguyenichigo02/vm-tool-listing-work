@@ -639,7 +639,25 @@ function addDefaultInventoryQuantity(
   ];
 }
 
+const SHOPIFY_META_CACHE_TTL_MS = 5 * 60_000;
+const defaultLocationCache = new Map<string, { id: string; expiresAt: number }>();
+const publicationsCache = new Map<string, { ids: string[]; expiresAt: number }>();
+
+function getShopifyCacheKey(client: ShopifyClient): string | null {
+  const fn = (client as unknown as { getShopDomain?: () => string }).getShopDomain;
+  if (typeof fn !== "function") return null;
+  const domain = fn.call(client);
+  return domain ? domain.toLowerCase() : null;
+}
+
 async function resolveDefaultLocationId(client: ShopifyClient): Promise<string | null> {
+  const cacheKey = getShopifyCacheKey(client);
+  if (cacheKey) {
+    const hit = defaultLocationCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.id;
+    }
+  }
   try {
     const query = `
       query GetDefaultLocation {
@@ -653,7 +671,11 @@ async function resolveDefaultLocationId(client: ShopifyClient): Promise<string |
     const data = (await client.graphql(query, {})) as {
       locations: { nodes: Array<{ id: string }> };
     };
-    return data.locations.nodes[0]?.id ?? null;
+    const id = data.locations.nodes[0]?.id ?? null;
+    if (cacheKey && id) {
+      defaultLocationCache.set(cacheKey, { id, expiresAt: Date.now() + SHOPIFY_META_CACHE_TTL_MS });
+    }
+    return id;
   } catch (err) {
     console.warn(
       "[Shopify] Failed to resolve default location, omitting inventory quantities:",
@@ -682,7 +704,7 @@ async function enableInventoryTrackingAndSetStock(
     return;
   }
 
-  // 1. Enable tracking (Promise.allSettled)
+  // 1. Enable tracking with bounded concurrency (4) + retry to respect Shopify GraphQL bucket
   const trackMutation = `
     mutation inventoryItemUpdate($id: ID!, $input: InventoryItemInput!) {
       inventoryItemUpdate(id: $id, input: $input) {
@@ -692,9 +714,49 @@ async function enableInventoryTrackingAndSetStock(
     }
   `;
 
-  await Promise.allSettled(
-    inventoryItemIds.map((id) => client.graphql(trackMutation, { id, input: { tracked: true } })),
+  const TRACK_CONCURRENCY = 4;
+  let nextIdx = 0;
+  const failedTrackIds: string[] = [];
+  const runTrackWorker = async () => {
+    while (nextIdx < inventoryItemIds.length) {
+      const id = inventoryItemIds[nextIdx++];
+      let ok = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await client.graphql<{
+            inventoryItemUpdate?: { userErrors?: Array<{ message: string }> };
+          }>(trackMutation, { id, input: { tracked: true } });
+          const userErrors = res.inventoryItemUpdate?.userErrors ?? [];
+          if (userErrors.length === 0) {
+            ok = true;
+            break;
+          }
+          if (attempt === 1) {
+            console.warn(
+              `[Shopify] inventoryItemUpdate userErrors for ${id}: ${userErrors.map((e) => e.message).join("; ")}`,
+            );
+          }
+        } catch (err) {
+          if (attempt === 1) {
+            console.warn(`[Shopify] inventoryItemUpdate failed for ${id}:`, err);
+          } else {
+            await new Promise((r) => setTimeout(r, 600));
+          }
+        }
+      }
+      if (!ok) failedTrackIds.push(id);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(TRACK_CONCURRENCY, inventoryItemIds.length) }, () =>
+      runTrackWorker(),
+    ),
   );
+  if (failedTrackIds.length > 0) {
+    console.warn(
+      `[Shopify] Failed to enable inventory tracking for ${failedTrackIds.length}/${inventoryItemIds.length} item(s)`,
+    );
+  }
 
   // 2. Resolve location to set stock
   const locationId = await resolveDefaultLocationId(client);
@@ -713,7 +775,9 @@ async function enableInventoryTrackingAndSetStock(
   `;
 
   try {
-    await client.graphql(setQuantitiesMutation, {
+    const qtyRes = await client.graphql<{
+      inventorySetQuantities?: { userErrors?: Array<{ message: string }> };
+    }>(setQuantitiesMutation, {
       input: {
         name: "available",
         ignoreCompareQuantity: true,
@@ -725,9 +789,16 @@ async function enableInventoryTrackingAndSetStock(
         })),
       },
     });
-    console.log(
-      `[Shopify] Enabled tracking and set stock to ${DEFAULT_SHOPIFY_INVENTORY_QUANTITY} for ${inventoryItemIds.length} item(s)`,
-    );
+    const qtyErrors = qtyRes.inventorySetQuantities?.userErrors ?? [];
+    if (qtyErrors.length > 0) {
+      console.warn(
+        `[Shopify] inventorySetQuantities userErrors: ${qtyErrors.map((e) => e.message).join("; ")}`,
+      );
+    } else {
+      console.log(
+        `[Shopify] Enabled tracking and set stock to ${DEFAULT_SHOPIFY_INVENTORY_QUANTITY} for ${inventoryItemIds.length} item(s)`,
+      );
+    }
   } catch (err) {
     console.warn("[Shopify] Failed to set inventory quantities:", err);
   }
@@ -1036,8 +1107,15 @@ export async function attachProductToManualCollections(input: {
   return collectionIds;
 }
 
-/** Fetch every publication ID for the shop, following pagination. */
+/** Fetch every publication ID for the shop, following pagination (cached 5m per store). */
 async function getAllPublicationIds(client: ShopifyClient): Promise<string[]> {
+  const cacheKey = getShopifyCacheKey(client);
+  if (cacheKey) {
+    const hit = publicationsCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.ids;
+    }
+  }
   const query = `
     query Publications($cursor: String) {
       publications(first: 50, after: $cursor) {
@@ -1060,6 +1138,9 @@ async function getAllPublicationIds(client: ShopifyClient): Promise<string[]> {
     for (const node of data.publications.nodes) ids.push(node.id);
     if (!data.publications.pageInfo.hasNextPage) break;
     cursor = data.publications.pageInfo.endCursor;
+  }
+  if (cacheKey && ids.length > 0) {
+    publicationsCache.set(cacheKey, { ids, expiresAt: Date.now() + SHOPIFY_META_CACHE_TTL_MS });
   }
   return ids;
 }

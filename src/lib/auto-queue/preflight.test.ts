@@ -46,6 +46,18 @@ test("evaluatePreflightGates blocks trademark keywords and sanitizeTrademarkTitl
 
   const cleaned = sanitizeTrademarkTitle("Disney Inspired Vintage Forest Tee", "disney");
   assert.equal(cleaned, "Vintage Forest Tee");
+
+  // Substrings inside normal words (e.g. "nfl" in "Sunflower") must NOT trigger trademark block
+  const sunflower = evaluatePreflightGates({
+    title: "Vintage Sunflower Garden T-shirt",
+    dpi: 300,
+    selectedColors: ["White"],
+    colorToneMap: TONE_MAP,
+    retailPriceUsd: 32.99,
+    costPriceUsd: 9.04,
+  });
+  assert.equal(sunflower.status, "READY_DRAFT");
+  assert.equal(sunflower.gates.trademark, "pass");
 });
 
 test("evaluatePreflightGates flags dark shirts without dark pair and filterLightColors resolves it", () => {

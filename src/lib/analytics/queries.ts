@@ -32,7 +32,7 @@ export async function getDashboardSummary(tenantId: string) {
 
   const [designsCount, listingsCount, ordersToday, revenueToday] = await Promise.all([
     prisma.design.count({ where: { tenantId, deletedAt: null } }),
-    prisma.listing.count({ where: { tenantId, status: "ACTIVE" } }),
+    prisma.listing.count({ where: { tenantId, status: "ACTIVE", archivedAt: null } }),
     prisma.order.count({ where: { tenantId, createdAt: { gte: todayStart } } }),
     prisma.order.aggregate({
       where: { tenantId, createdAt: { gte: todayStart } },
@@ -114,7 +114,7 @@ export async function getTopDesigns(tenantId: string, limit = 10) {
      AND l.tenant_id = ${tenantId}
     LEFT JOIN wizard_drafts wd ON wd.id = l.wizard_draft_id
     LEFT JOIN designs d
-      ON d.id = wd.design_id
+      ON d.id = COALESCE(l.design_id, wd.design_id)
      AND d.tenant_id = ${tenantId}
     WHERE o.tenant_id = ${tenantId}
       AND o.listing_id IS NOT NULL
@@ -148,51 +148,50 @@ export async function getDesignStats(designId: string) {
 
   if (!design) return null;
 
-  // Find drafts using this design
-  const drafts = await prisma.wizardDraft.findMany({
-    where: { designId },
-    select: { id: true },
+  // Find listings directly linked to this design (handles multi-design batch drafts & pairs accurately)
+  const listings = await prisma.listing.findMany({
+    where: {
+      tenantId: design.tenantId,
+      archivedAt: null,
+      OR: [
+        { designId },
+        { wizardDraftDesign: { designId } },
+        {
+          wizardDraftDesignPair: {
+            OR: [{ lightDesign: { designId } }, { darkDesign: { designId } }],
+          },
+        },
+      ],
+    },
+    select: { id: true, title: true, status: true, shopifyProductId: true },
   });
-
-  const draftIds = drafts.map((d) => d.id);
-
-  // Find listings from these drafts
-  const listings = draftIds.length > 0
-    ? await prisma.listing.findMany({
-        where: { wizardDraftId: { in: draftIds } },
-        select: { id: true, title: true, status: true, shopifyProductId: true },
-      })
-    : [];
 
   const listingIds = listings.map((l) => l.id);
 
-  // Orders for these listings
-  const orders = listingIds.length > 0
-    ? await prisma.order.findMany({
-        where: { listingId: { in: listingIds } },
-        select: {
-          id: true,
-          shopifyOrderNumber: true,
-          totalUsd: true,
-          customerEmail: true,
-          createdAt: true,
-          fulfillmentStatus: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: 20,
-      })
-    : [];
-
-  const totalOrders = listingIds.length > 0
-    ? await prisma.order.count({ where: { listingId: { in: listingIds } } })
-    : 0;
-
-  const totalRevenue = listingIds.length > 0
-    ? await prisma.order.aggregate({
-        where: { listingId: { in: listingIds } },
-        _sum: { totalUsd: true },
-      })
-    : { _sum: { totalUsd: 0 } };
+  // Orders for these listings (in parallel)
+  const [orders, totalOrders, totalRevenue] =
+    listingIds.length > 0
+      ? await Promise.all([
+          prisma.order.findMany({
+            where: { listingId: { in: listingIds } },
+            select: {
+              id: true,
+              shopifyOrderNumber: true,
+              totalUsd: true,
+              customerEmail: true,
+              createdAt: true,
+              fulfillmentStatus: true,
+            },
+            orderBy: { createdAt: "desc" },
+            take: 20,
+          }),
+          prisma.order.count({ where: { listingId: { in: listingIds } } }),
+          prisma.order.aggregate({
+            where: { listingId: { in: listingIds } },
+            _sum: { totalUsd: true },
+          }),
+        ])
+      : [[], 0, { _sum: { totalUsd: 0 } }];
 
   return {
     design,

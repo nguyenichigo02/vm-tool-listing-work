@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getRequestInfo, logAudit } from "@/lib/audit";
 import { requireFeature } from "@/lib/auth/guards";
 import { resolveAutoQueueCredentials } from "@/lib/auto-queue/credentials";
-import { markLarkRecordListed } from "@/lib/auto-queue/lark-trello";
+import { markLarkRecordsListedBatch } from "@/lib/auto-queue/lark-trello";
 import {
   applyBatchColorChange,
   computeMaxColorsForSizes,
@@ -145,7 +145,7 @@ export async function POST(request: Request) {
     const maxColors = wizardDefaults.maxColors;
     let updatedCount = 0;
 
-    for (const item of editable) {
+    const updates = editable.map((item) => {
       const nextColors = applyBatchColorChange(item.selectedColors, colors, colorMode, maxColors);
       const preflight = evaluatePreflightGates({
         title: item.title,
@@ -162,29 +162,77 @@ export async function POST(request: Request) {
         blockPrintifyMockups: item.blockPrintifyMockups,
       });
 
-      await prisma.autoQueueItem.update({
+      const prevGates =
+        item.gates && typeof item.gates === "object"
+          ? (item.gates as Record<string, unknown>)
+          : {};
+      const wasIgnored = prevGates.ignoredWarning === true;
+      const keepReady = wasIgnored && preflight.status === "FLAGGED";
+      const nextGates = keepReady
+        ? { ...preflight.gates, ignoredWarning: true }
+        : preflight.gates;
+
+      return prisma.autoQueueItem.update({
         where: { id: item.id },
         data: {
           selectedColors: nextColors,
-          status: preflight.status,
-          gates: preflight.gates as unknown as object,
-          issueType: preflight.issueType,
-          flaggedKeyword: preflight.flaggedKeyword,
-          issueMessage: preflight.issueMessage,
+          status: keepReady ? "READY_DRAFT" : preflight.status,
+          gates: nextGates as unknown as object,
+          issueType: keepReady ? null : preflight.issueType,
+          flaggedKeyword: keepReady ? null : preflight.flaggedKeyword,
+          issueMessage: keepReady ? null : preflight.issueMessage,
         },
       });
-      updatedCount++;
-    }
+    });
+
+    await Promise.all(updates);
+    updatedCount = updates.length;
 
     return NextResponse.json({ updatedCount });
   }
 
-  // action === "approve": create WizardDraft per approved item so existing publish pipeline executes cleanly
-  const readyItems = items.filter((i) => i.status === "READY_DRAFT");
-  if (readyItems.length === 0) {
+  // action === "approve": atomically claim READY_DRAFT items to prevent duplicate drafts on double-click
+  const candidateReady = items.filter((i) => i.status === "READY_DRAFT");
+  if (candidateReady.length === 0) {
     return NextResponse.json(
       { error: "Không có mẫu READY_DRAFT hợp lệ để approve" },
       { status: 400 },
+    );
+  }
+
+  const claimTimestamp = new Date();
+  const claimResult = await prisma.autoQueueItem.updateMany({
+    where: {
+      id: { in: candidateReady.map((i) => i.id) },
+      tenantId: session.tenantId,
+      storeId,
+      status: "READY_DRAFT",
+      wizardDraftId: null,
+    },
+    data: {
+      status: "APPROVED",
+      approvedAt: claimTimestamp,
+    },
+  });
+  if (claimResult.count === 0) {
+    return NextResponse.json(
+      { error: "Các mẫu này đã được duyệt ở thao tác khác. Vui lòng tải lại trang." },
+      { status: 409 },
+    );
+  }
+  const claimedRows = await prisma.autoQueueItem.findMany({
+    where: {
+      id: { in: candidateReady.map((i) => i.id) },
+      approvedAt: claimTimestamp,
+    },
+    select: { id: true },
+  });
+  const claimedIdSet = new Set(claimedRows.map((r) => r.id));
+  const readyItems = candidateReady.filter((i) => claimedIdSet.has(i.id));
+  if (readyItems.length === 0) {
+    return NextResponse.json(
+      { error: "Các mẫu này đã được duyệt ở thao tác khác." },
+      { status: 409 },
     );
   }
 
@@ -358,39 +406,79 @@ export async function POST(request: Request) {
     }
 
     const firstItem = batch.items[0];
-    const draft = await prisma.wizardDraft.create({
-      data: {
-        tenantId: session.tenantId,
-        storeId,
-        designId: firstItem.designId,
-        templateId: batch.templateId,
-        enabledColorIds: [...allBatchColorIds],
-        enabledSizes: batchTemplate?.enabledSizes ?? [],
-        enabledSizesByColor: (batchTemplate?.enabledSizesByColor ?? undefined) as object | undefined,
-        placementOverride: (batchTemplate?.defaultPlacement ?? undefined) as object | undefined,
-        priceBySizeOverride: (batchTemplate?.priceBySizeDefault ?? undefined) as object | undefined,
-        mockupSourceMode: "AUTO",
-        currentStep: 5,
-        status: "DRAFT",
-        aiContent: {
-          title: firstItem.title,
-          description: firstItem.descriptionHtml,
-          tags: firstItem.tags,
-          collections: firstItem.collections,
-          altText: firstItem.altText,
-          blockPrintifyMockups: firstItem.blockPrintifyMockups,
-          source: "auto_queue",
-          batchCount: batch.items.length,
+    const templatePriceMap =
+      batchTemplate?.priceBySizeDefault &&
+      typeof batchTemplate.priceBySizeDefault === "object" &&
+      !Array.isArray(batchTemplate.priceBySizeDefault)
+        ? (batchTemplate.priceBySizeDefault as Record<string, number>)
+        : null;
+    const defaultTplBasePrice = wizardDefaults.basePriceUsd;
+    let resolvedPriceBySizeOverride: Record<string, number> | undefined = templatePriceMap
+      ? { ...templatePriceMap }
+      : undefined;
+    if (
+      firstItem.retailPriceUsd > 0 &&
+      defaultTplBasePrice != null &&
+      Math.abs(firstItem.retailPriceUsd - defaultTplBasePrice) > 0.005
+    ) {
+      const delta = Number((firstItem.retailPriceUsd - defaultTplBasePrice).toFixed(2));
+      const sizes = batchTemplate?.enabledSizes ?? [];
+      if (templatePriceMap && Object.keys(templatePriceMap).length > 0) {
+        resolvedPriceBySizeOverride = Object.fromEntries(
+          Object.entries(templatePriceMap).map(([sz, p]) => [
+            sz,
+            Math.max(0.01, Number((Number(p) + delta).toFixed(2))),
+          ]),
+        );
+      } else if (sizes.length > 0) {
+        resolvedPriceBySizeOverride = Object.fromEntries(
+          sizes.map((sz) => [sz, Number(firstItem.retailPriceUsd.toFixed(2))]),
+        );
+      }
+    }
+
+    let draft: { id: string; draftDesigns: Array<{ id: string; designId: string }> };
+    try {
+      draft = await prisma.wizardDraft.create({
+        data: {
+          tenantId: session.tenantId,
+          storeId,
+          designId: firstItem.designId,
+          templateId: batch.templateId,
+          enabledColorIds: [...allBatchColorIds],
+          enabledSizes: batchTemplate?.enabledSizes ?? [],
+          enabledSizesByColor: (batchTemplate?.enabledSizesByColor ?? undefined) as object | undefined,
+          placementOverride: (batchTemplate?.defaultPlacement ?? undefined) as object | undefined,
+          priceBySizeOverride: (resolvedPriceBySizeOverride ?? undefined) as object | undefined,
+          mockupSourceMode: "AUTO",
+          currentStep: 5,
+          status: "DRAFT",
+          aiContent: {
+            title: firstItem.title,
+            description: firstItem.descriptionHtml,
+            tags: firstItem.tags,
+            collections: firstItem.collections,
+            altText: firstItem.altText,
+            blockPrintifyMockups: firstItem.blockPrintifyMockups,
+            source: "auto_queue",
+            batchCount: batch.items.length,
+          },
+          draftDesigns: {
+            create: draftDesignCreates,
+          },
         },
-        draftDesigns: {
-          create: draftDesignCreates,
+        select: {
+          id: true,
+          draftDesigns: { select: { id: true, designId: true } },
         },
-      },
-      select: {
-        id: true,
-        draftDesigns: { select: { id: true, designId: true } },
-      },
-    });
+      });
+    } catch (err) {
+      await prisma.autoQueueItem.updateMany({
+        where: { id: { in: batch.items.map((i) => i.id) }, approvedAt: claimTimestamp },
+        data: { status: "READY_DRAFT", approvedAt: null, wizardDraftId: null },
+      });
+      throw err;
+    }
 
     if (pairMetaList.length > 0) {
       const draftDesignIdByDesignId = new Map(
@@ -445,7 +533,8 @@ export async function POST(request: Request) {
     });
   }
 
-  // Sync status back to Lark Base ("Cần list" -> "Đã list") in parallel across all approved items
+  // Batch-update status back to Lark Base ("Cần list" -> "Đã list") in 3 HTTP calls total
+  let larkWriteBackWarning: string | null = null;
   const creds = await resolveAutoQueueCredentials(session.tenantId).catch(() => null);
   const larkAppId = creds?.larkAppId;
   const larkAppSecret = creds?.larkAppSecret;
@@ -457,19 +546,24 @@ export async function POST(request: Request) {
           .filter((rid): rid is string => Boolean(rid)),
       ),
     ];
-    await Promise.allSettled(
-      larkRecordIds.map((recordId) =>
-        markLarkRecordListed({
-          wikiToken: config.larkWikiToken!,
-          tableId: config.larkTableId!,
-          recordId,
+    if (larkRecordIds.length > 0) {
+      try {
+        const larkRes = await markLarkRecordsListedBatch({
+          wikiToken: config.larkWikiToken,
+          tableId: config.larkTableId,
+          recordIds: larkRecordIds,
           appId: larkAppId,
           appSecret: larkAppSecret,
-        }).catch((err) => {
-          console.warn("[AutoQueue] Lark status write-back failed:", err);
-        }),
-      ),
-    );
+        });
+        if (larkRes.failedRecordIds.length > 0) {
+          larkWriteBackWarning = `Không cập nhật được trạng thái "Đã list" lên Lark cho ${larkRes.failedRecordIds.length} mẫu (${larkRes.error || "lỗi kết nối"}).`;
+          console.warn("[AutoQueue] Lark batch write-back partial failure:", larkWriteBackWarning);
+        }
+      } catch (err) {
+        larkWriteBackWarning = `Không cập nhật được trạng thái "Đã list" lên Lark (${err instanceof Error ? err.message : String(err)}).`;
+        console.warn("[AutoQueue] Lark batch write-back failed:", err);
+      }
+    }
   }
 
   const reqInfo = getRequestInfo(request);
@@ -486,5 +580,6 @@ export async function POST(request: Request) {
   return NextResponse.json({
     approvedCount: readyItems.length,
     draftIds: createdDraftIds,
+    larkWriteBackWarning,
   });
 }

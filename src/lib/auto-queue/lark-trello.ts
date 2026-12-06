@@ -116,6 +116,7 @@ export async function getLarkTenantAccessToken(appId: string, appSecret: string)
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+    signal: AbortSignal.timeout(25_000),
   });
   const json = (await res.json()) as { code?: number; msg?: string; tenant_access_token?: string };
   if (!res.ok || json.code !== 0 || !json.tenant_access_token) {
@@ -132,6 +133,7 @@ export async function resolveLarkWikiBitableToken(
     `${LARK_API_BASE}/wiki/v2/spaces/get_node?token=${encodeURIComponent(wikiToken)}`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(25_000),
     },
   );
   const json = (await res.json()) as {
@@ -170,6 +172,7 @@ export async function fetchLarkPendingRows(params: {
       `${LARK_API_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(params.tableId)}/records?${qs.toString()}`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(25_000),
       },
     );
     const json = (await res.json()) as {
@@ -248,12 +251,74 @@ export async function markLarkRecordListed(params: {
           "Listing Status": "Đã list",
         },
       }),
+      signal: AbortSignal.timeout(25_000),
     },
   );
   const json = (await res.json()) as { code?: number; msg?: string };
   if (!res.ok || json.code !== 0) {
     throw new Error(`Lark update record failed: ${json.msg || res.status}`);
   }
+}
+
+/**
+ * Batch-update multiple Lark Bitable records to "Đã list" in 1 token + 1 wiki resolve
+ * + 1 batch_update call (instead of 3×N HTTP calls).
+ */
+export async function markLarkRecordsListedBatch(params: {
+  wikiToken: string;
+  tableId: string;
+  recordIds: string[];
+  appId: string;
+  appSecret: string;
+}): Promise<{ updatedCount: number; failedRecordIds: string[]; error?: string }> {
+  const uniqueIds = [...new Set(params.recordIds.filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    return { updatedCount: 0, failedRecordIds: [] };
+  }
+  const accessToken = await getLarkTenantAccessToken(params.appId, params.appSecret);
+  const appToken = await resolveLarkWikiBitableToken(params.wikiToken, accessToken);
+
+  const CHUNK_SIZE = 500;
+  let updatedCount = 0;
+  const failedRecordIds: string[] = [];
+  let lastError: string | undefined;
+
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    try {
+      const res = await fetch(
+        `${LARK_API_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(params.tableId)}/records/batch_update`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            records: chunk.map((recordId) => ({
+              record_id: recordId,
+              fields: {
+                "Listing Status": "Đã list",
+              },
+            })),
+          }),
+          signal: AbortSignal.timeout(25_000),
+        },
+      );
+      const json = (await res.json()) as { code?: number; msg?: string };
+      if (!res.ok || json.code !== 0) {
+        lastError = `Lark batch_update failed: ${json.msg || res.status}`;
+        failedRecordIds.push(...chunk);
+      } else {
+        updatedCount += chunk.length;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      failedRecordIds.push(...chunk);
+    }
+  }
+
+  return { updatedCount, failedRecordIds, error: lastError };
 }
 
 export async function fetchTrelloCardImageAttachments(params: {
@@ -269,19 +334,19 @@ export async function fetchTrelloCardImageAttachments(params: {
   const [attRes, cardRes, commentsRes] = await Promise.all([
     fetch(
       `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url,date`,
-      { headers: { Authorization: authHeader } },
+      { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
     ),
     params.onlyDark
       ? Promise.resolve(null)
       : fetch(
           `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}?fields=desc`,
-          { headers: { Authorization: authHeader } },
+          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
         ).catch(() => null),
     params.onlyDark
       ? Promise.resolve(null)
       : fetch(
           `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/actions?filter=commentCard&limit=20`,
-          { headers: { Authorization: authHeader } },
+          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
         ).catch(() => null),
   ]);
   if (!attRes.ok) {
