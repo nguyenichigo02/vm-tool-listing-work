@@ -199,11 +199,13 @@ export async function POST(request: Request) {
           {
             designId: item.designId,
             sortOrder: 0,
+            enabledColorIds,
             aiContent: aiContentPayload,
           },
           {
             designId: item.darkDesignId,
             sortOrder: 1,
+            enabledColorIds,
             aiContent: aiContentPayload,
           },
         ]
@@ -211,6 +213,7 @@ export async function POST(request: Request) {
           {
             designId: item.designId,
             sortOrder: 0,
+            enabledColorIds,
             aiContent: aiContentPayload,
           },
         ];

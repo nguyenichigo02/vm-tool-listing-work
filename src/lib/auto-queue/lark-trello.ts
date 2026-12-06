@@ -12,6 +12,7 @@
  */
 
 import sharp from "sharp";
+import { extractGoogleDriveRefs, fetchGoogleDriveTransparentPngs } from "./google-drive";
 
 const LARK_API_BASE = "https://open.larksuite.com/open-apis";
 const TRELLO_API_BASE = "https://api.trello.com/1";
@@ -33,8 +34,11 @@ export interface TrelloImageAttachment {
   mimeType: string;
   url: string;
   buffer: Buffer;
+  width?: number;
+  height?: number;
   /** True when the file name marks it as the dark-shirt version (ver_toi / dark / tối). */
   isDark: boolean;
+  source?: "trello" | "drive";
 }
 
 /**
@@ -257,31 +261,58 @@ export async function fetchTrelloCardImageAttachments(params: {
   apiKey: string;
   token: string;
   ideaTitle?: string;
+  extraDriveTexts?: Array<string | null | undefined>;
+  /** When true, only inspect dark-named PNG attachments (fast metadata-first check for backfilling ver_toi). */
+  onlyDark?: boolean;
 }): Promise<TrelloImageAttachment[]> {
   const authHeader = `OAuth oauth_consumer_key="${params.apiKey}", oauth_token="${params.token}"`;
-  const res = await fetch(
-    `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url,date`,
-    {
-      headers: { Authorization: authHeader },
-    },
-  );
-  if (!res.ok) {
-    throw new Error(`Trello attachments fetch failed (${res.status}) for card ${params.shortLink}`);
+  const [attRes, cardRes, commentsRes] = await Promise.all([
+    fetch(
+      `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url,date`,
+      { headers: { Authorization: authHeader } },
+    ),
+    params.onlyDark
+      ? Promise.resolve(null)
+      : fetch(
+          `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}?fields=desc`,
+          { headers: { Authorization: authHeader } },
+        ).catch(() => null),
+    params.onlyDark
+      ? Promise.resolve(null)
+      : fetch(
+          `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/actions?filter=commentCard&limit=20`,
+          { headers: { Authorization: authHeader } },
+        ).catch(() => null),
+  ]);
+  if (!attRes.ok) {
+    throw new Error(`Trello attachments fetch failed (${attRes.status}) for card ${params.shortLink}`);
   }
 
-  const attachments = (await res.json()) as Array<{
+  const attachments = (await attRes.json()) as Array<{
     id: string;
     name: string;
     mimeType?: string;
     url: string;
     date?: string;
   }>;
+  const cardDesc =
+    cardRes && cardRes.ok
+      ? (((await cardRes.json()) as { desc?: string }).desc ?? "")
+      : "";
+  const commentTexts =
+    commentsRes && commentsRes.ok
+      ? (((await commentsRes.json()) as Array<{ data?: { text?: string } }>).map(
+          (a) => a.data?.text ?? "",
+        ))
+      : [];
 
   // Only PNG files can carry a transparent background (print-ready artwork).
   const pngAtts = attachments.filter((att) => {
     const mime = (att.mimeType || "").toLowerCase();
     const lowerName = (att.name || "").toLowerCase();
-    return mime === "image/png" || lowerName.endsWith(".png");
+    if (!(mime === "image/png" || lowerName.endsWith(".png"))) return false;
+    if (params.onlyDark && !isDarkVariantFileName(att.name || "")) return false;
+    return true;
   });
 
   // Prefer files named like the idea title, then the newest upload.
@@ -298,36 +329,97 @@ export async function fetchTrelloCardImageAttachments(params: {
     });
 
   const transparent: TrelloImageAttachment[] = [];
-  for (const { att } of scored.slice(0, 8)) {
-    const dlRes = await fetch(att.url, {
-      headers: { Authorization: authHeader },
-    });
-    if (!dlRes.ok) continue;
-    const buffer = Buffer.from(await dlRes.arrayBuffer());
+  const candidateSlice = scored.slice(0, params.onlyDark ? 4 : 16);
+  const BATCH_SIZE = 4;
 
-    // Skip screenshots / mockup previews that have a solid background.
-    let hasTransparency = false;
-    try {
-      const stats = await sharp(buffer, { limitInputPixels: false }).stats();
-      hasTransparency = !stats.isOpaque;
-    } catch {
-      hasTransparency = false;
+  for (let i = 0; i < candidateSlice.length; i += BATCH_SIZE) {
+    const chunk = candidateSlice.slice(i, i + BATCH_SIZE);
+    const settled = await Promise.all(
+      chunk.map(async ({ att }) => {
+        try {
+          const dlRes = await fetch(att.url, {
+            headers: { Authorization: authHeader },
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!dlRes.ok) return null;
+          const buffer = Buffer.from(await dlRes.arrayBuffer());
+
+          const img = sharp(buffer, { limitInputPixels: false });
+          const [stats, meta] = await Promise.all([img.stats(), img.metadata()]);
+          if (stats.isOpaque) return null;
+
+          return {
+            id: att.id,
+            name: att.name,
+            mimeType: "image/png",
+            url: att.url,
+            buffer,
+            width: meta.width || 0,
+            height: meta.height || 0,
+            isDark: isDarkVariantFileName(att.name || ""),
+            source: "trello" as const,
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    for (const item of settled) {
+      if (item) transparent.push(item);
     }
-    if (!hasTransparency) continue;
 
-    transparent.push({
-      id: att.id,
-      name: att.name,
-      mimeType: "image/png",
-      url: att.url,
-      buffer,
-      isDark: isDarkVariantFileName(att.name || ""),
-    });
-
-    // One light + one dark version is all we need.
+    if (params.onlyDark && transparent.length > 0) break;
     const hasLight = transparent.some((t) => !t.isDark);
     const hasDark = transparent.some((t) => t.isDark);
     if (hasLight && hasDark) break;
+  }
+
+  if (params.onlyDark) {
+    return transparent;
+  }
+
+  // Check Google Drive links (in attachments, card description, comments, or Lark fields) whenever:
+  // 1) Trello has NO transparent PNGs, OR
+  // 2) Trello PNG(s) are not exact 4200x4800 print size (prefer Drive 4200x4800 if available, else fallback to Trello).
+  const hasExact4200x4800OnTrello =
+    transparent.length > 0 &&
+    transparent.every((t) => t.width === 4200 && t.height === 4800);
+
+  const driveRefs = extractGoogleDriveRefs([
+    ...attachments.map((a) => a.url),
+    cardDesc,
+    ...commentTexts,
+    ...(params.extraDriveTexts ?? []),
+  ]);
+
+  if (driveRefs.length > 0 && !hasExact4200x4800OnTrello) {
+    const driveRes = await fetchGoogleDriveTransparentPngs({
+      refs: driveRefs,
+      ideaTitle: params.ideaTitle,
+    });
+
+    if (driveRes.images.length > 0) {
+      if (transparent.length === 0) {
+        driveRes.images.sort((a, b) => Number(a.isDark) - Number(b.isDark));
+        return driveRes.images;
+      }
+      const driveHasExact4200x4800 = driveRes.images.some(
+        (img) => img.width === 4200 && img.height === 4800,
+      );
+      const driveBestArea = Math.max(...driveRes.images.map((img) => img.width * img.height));
+      const trelloBestArea = Math.max(
+        ...transparent.map((img) => (img.width ?? 0) * (img.height ?? 0)),
+      );
+      if (driveHasExact4200x4800 || driveBestArea > trelloBestArea || driveRes.images.length > transparent.length) {
+        driveRes.images.sort((a, b) => Number(a.isDark) - Number(b.isDark));
+        return driveRes.images;
+      }
+    } else if (transparent.length === 0 && driveRes.privateLinksDetected > 0) {
+      throw new Error(
+        `Card ${params.shortLink} có link Google Drive nhưng chưa bật chia sẻ công khai ("Bất kỳ ai có liên kết")`,
+      );
+    }
   }
 
   // Primary (light / single) artwork first, dark version second.

@@ -6,6 +6,7 @@ import { getAiProvider } from "@/lib/ai/factory";
 import { requireFeature } from "@/lib/auth/guards";
 import { generateQueueItemSeo } from "@/lib/auto-queue/ai-seo";
 import { resolveAutoQueueCredentials } from "@/lib/auto-queue/credentials";
+import { extractGoogleDriveRefs, fetchGoogleDriveTransparentPngs } from "@/lib/auto-queue/google-drive";
 import {
   buildTshirtTitle,
   fetchLarkPendingRows,
@@ -162,7 +163,7 @@ export async function POST(request: Request) {
     replacedCount += legacyItems.length;
   }
 
-  for (const row of pendingRows) {
+  const processRow = async (row: (typeof pendingRows)[number]) => {
     const sheetRowKey = `LARK-${row.recordId}`;
     const exists = await prisma.autoQueueItem.findUnique({
       where: {
@@ -363,6 +364,8 @@ export async function POST(request: Request) {
               apiKey: trelloKey,
               token: trelloToken,
               ideaTitle: row.ideaTitle,
+              extraDriveTexts: [row.linkDesign, row.note, row.storeTitleNote],
+              onlyDark: true,
             });
             const darkAtt = atts.find((a) => a.isDark);
             if (darkAtt) {
@@ -444,7 +447,7 @@ export async function POST(request: Request) {
           }
         }
         skippedCount++;
-        continue;
+        return;
       }
       await prisma.autoQueueItem.delete({ where: { id: exists.id } });
       await prisma.design.update({
@@ -479,21 +482,40 @@ export async function POST(request: Request) {
       storagePath: string;
     } | null = null;
     const shortLink = parseTrelloShortLink(row.linkDesign);
+    const directDriveRefs = !shortLink
+      ? extractGoogleDriveRefs([row.linkDesign, row.note, row.storeTitleNote])
+      : [];
 
-    if (!design && shortLink && trelloKey && trelloToken) {
+    let primaryRawBuffer: Buffer | undefined;
+    let darkRawBuffer: Buffer | undefined;
+
+    if (!design && ((shortLink && trelloKey && trelloToken) || directDriveRefs.length > 0)) {
       try {
-        const attachments = await fetchTrelloCardImageAttachments({
-          shortLink,
-          apiKey: trelloKey,
-          token: trelloToken,
-          ideaTitle: row.ideaTitle,
-        });
+        const attachments =
+          shortLink && trelloKey && trelloToken
+            ? await fetchTrelloCardImageAttachments({
+                shortLink,
+                apiKey: trelloKey,
+                token: trelloToken,
+                ideaTitle: row.ideaTitle,
+                extraDriveTexts: [row.linkDesign, row.note, row.storeTitleNote],
+              })
+            : (
+                await fetchGoogleDriveTransparentPngs({
+                  refs: directDriveRefs,
+                  ideaTitle: row.ideaTitle,
+                })
+              ).images;
         if (attachments.length === 0) {
-          errors.push(`${row.ideaTitle}: Trello card ${shortLink} chưa có file PNG tách nền (nền trong suốt)`);
-          continue;
+          errors.push(
+            `${row.ideaTitle}: ${shortLink ? `Trello card ${shortLink}` : "Link Google Drive"} chưa có file PNG tách nền (nền trong suốt)`,
+          );
+          return;
         }
         const primary = attachments.find((att) => !att.isDark) ?? attachments[0];
         const darkAtt = attachments.find((att) => att.isDark && att.id !== primary.id) ?? null;
+        primaryRawBuffer = primary.buffer;
+        darkRawBuffer = darkAtt?.buffer;
 
         const meta = await sharp(primary.buffer, { limitInputPixels: false }).metadata();
         const width = meta.width || 1000;
@@ -550,7 +572,7 @@ export async function POST(request: Request) {
         }
       } catch (err) {
         errors.push(`${row.ideaTitle}: ${err instanceof Error ? err.message : "Lỗi tải Trello"}`);
-        continue;
+        return;
       }
     }
 
@@ -560,8 +582,26 @@ export async function POST(request: Request) {
       errors.push(
         `${row.ideaTitle}: Chưa có file trong Designs và thiếu TRELLO_API_KEY/TRELLO_TOKEN để tự tải từ Trello`,
       );
-      continue;
+      return;
     }
+
+    // Apply negative color rules like "no Black" from Lark columns
+    const excluded = parseExcludedColorsFromNote(row.note, row.storeTitleNote);
+    const filteredColors =
+      excluded.length > 0
+        ? defaultColorNames.filter((c) => !excluded.includes(c.toLowerCase()))
+        : defaultColorNames;
+    const selectedColors = filteredColors.length > 0 ? filteredColors : defaultColorNames.slice(0, 1);
+
+    const title = buildTshirtTitle(row.ideaTitle);
+    const defaultCollections = [...templateDefaultCollections];
+    let descriptionHtml = formatDescriptionHtml(
+      `<p>Original <strong>${row.ideaTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
+    );
+    const tags = [...templateDefaultTags];
+    const collections = defaultCollections;
+    let altText = "";
+    let aiGenerated = false;
 
     const combinedNote = [row.note, row.storeTitleNote].filter(Boolean).join(" | ") || null;
     const flowType = detectDesignFlow({
@@ -585,122 +625,115 @@ export async function POST(request: Request) {
       flowType === "AI_UPSCALE" ||
       design.width !== DEFAULT_PRINT_WIDTH ||
       design.height !== DEFAULT_PRINT_HEIGHT;
-
-    if (needsPrimaryNormalize) {
-      try {
-        const rawBuf = await storage.getBuffer(design.storagePath);
-        const scaled = await upscaleDesignToPrintSize({
-          inputBuffer: rawBuf,
-          targetWidth: DEFAULT_PRINT_WIDTH,
-          targetHeight: DEFAULT_PRINT_HEIGHT,
-          targetDpi: DEFAULT_PRINT_DPI,
-          autoTrim: config.autoTrimWhitespace,
-        });
-        const scaledKey = `designs/upscaled/${design.id}_${scaled.width}x${scaled.height}.png`;
-        await storage.putBuffer(scaledKey, scaled.buffer, "image/png");
-        await prisma.design.update({
-          where: { id: design.id },
-          data: {
-            storagePath: scaledKey,
-            previewPath: scaledKey,
-            width: scaled.width,
-            height: scaled.height,
-            dpi: scaled.dpi,
-            fileSizeBytes: scaled.buffer.length,
-          },
-        });
-        design.storagePath = scaledKey;
-        effectiveDpi = scaled.dpi;
-        scaleMetadata = {
-          originalWidth: design.width,
-          originalHeight: design.height,
-          targetWidth: scaled.width,
-          targetHeight: scaled.height,
-          targetDpi: scaled.dpi,
-          engine: scaled.engine,
-          scaledStoragePath: scaledKey,
-          summary: `${design.width}x${design.height} -> ${scaled.width}x${scaled.height} (${scaled.dpi}DPI · ${scaled.engine})`,
-        };
-      } catch (err) {
-        console.warn("[LarkSync] Upscale fallback warning:", err);
-      }
-    }
-
-    if (
+    const needsDarkNormalize = Boolean(
       darkDesign &&
-      (flowType === "AI_UPSCALE" ||
-        darkDesign.width !== DEFAULT_PRINT_WIDTH ||
-        darkDesign.height !== DEFAULT_PRINT_HEIGHT)
-    ) {
-      try {
-        const darkRawBuf = await storage.getBuffer(darkDesign.storagePath);
-        const darkScaled = await upscaleDesignToPrintSize({
-          inputBuffer: darkRawBuf,
-          targetWidth: DEFAULT_PRINT_WIDTH,
-          targetHeight: DEFAULT_PRINT_HEIGHT,
-          targetDpi: DEFAULT_PRINT_DPI,
-          autoTrim: config.autoTrimWhitespace,
-        });
-        const darkScaledKey = `designs/upscaled/${darkDesign.id}_${darkScaled.width}x${darkScaled.height}.png`;
-        await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");
-        await prisma.design.update({
-          where: { id: darkDesign.id },
-          data: {
-            storagePath: darkScaledKey,
-            previewPath: darkScaledKey,
-            width: darkScaled.width,
-            height: darkScaled.height,
-            dpi: darkScaled.dpi,
-            fileSizeBytes: darkScaled.buffer.length,
-          },
-        });
-      } catch (err) {
-        console.warn("[LarkSync] Dark pair upscale warning:", err);
-      }
-    }
-
-    // Apply negative color rules like "no Black" from Lark columns
-    const excluded = parseExcludedColorsFromNote(row.note, row.storeTitleNote);
-    const filteredColors =
-      excluded.length > 0
-        ? defaultColorNames.filter((c) => !excluded.includes(c.toLowerCase()))
-        : defaultColorNames;
-    const selectedColors = filteredColors.length > 0 ? filteredColors : defaultColorNames.slice(0, 1);
-
-    const title = buildTshirtTitle(row.ideaTitle);
-    const defaultCollections = [...templateDefaultCollections];
-    let descriptionHtml = formatDescriptionHtml(
-      `<p>Original <strong>${row.ideaTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
+        (flowType === "AI_UPSCALE" ||
+          darkDesign.width !== DEFAULT_PRINT_WIDTH ||
+          darkDesign.height !== DEFAULT_PRINT_HEIGHT),
     );
-    const tags = [...templateDefaultTags];
-    const collections = defaultCollections;
-    let altText = "";
-    let aiGenerated = false;
 
-    // Auto-write SEO description with configured AI provider (e.g. Gemini Vision) during sync
-    if (aiProviderInfo) {
-      try {
-        const seo = await generateQueueItemSeo({
-          tenantId: session.tenantId,
-          generator: aiProviderInfo.generator,
-          aiConfig: aiProviderInfo.config,
-          designName: row.ideaTitle,
-          designImagePath: design.storagePath,
-          productType: productTypeForAi,
-          selectedColors,
-          existingCollections: defaultCollections,
-          fallbackDescriptionHtml: descriptionHtml,
-          fallbackTags: tags,
-          fallbackAltText: `${title} graphic design`,
-        });
-        descriptionHtml = seo.descriptionHtml;
-        altText = seo.altText;
-        aiGenerated = true;
-      } catch (aiErr) {
-        const parsedAiErr = parseAIError(aiErr);
-        errors.push(`${row.ideaTitle} (AI SEO): ${parsedAiErr.userMessage}`);
-      }
-    }
+    const primaryDesignRef = design;
+    const darkDesignRef = darkDesign;
+
+    // Run primary 4200x4800 normalize, dark 4200x4800 normalize, and AI SEO concurrently
+    await Promise.all([
+      needsPrimaryNormalize
+        ? (async () => {
+            try {
+              const rawBuf = primaryRawBuffer ?? (await storage.getBuffer(primaryDesignRef.storagePath));
+              const scaled = await upscaleDesignToPrintSize({
+                inputBuffer: rawBuf,
+                targetWidth: DEFAULT_PRINT_WIDTH,
+                targetHeight: DEFAULT_PRINT_HEIGHT,
+                targetDpi: DEFAULT_PRINT_DPI,
+                autoTrim: config.autoTrimWhitespace,
+              });
+              const scaledKey = `designs/upscaled/${primaryDesignRef.id}_${scaled.width}x${scaled.height}.png`;
+              await storage.putBuffer(scaledKey, scaled.buffer, "image/png");
+              await prisma.design.update({
+                where: { id: primaryDesignRef.id },
+                data: {
+                  storagePath: scaledKey,
+                  previewPath: scaledKey,
+                  width: scaled.width,
+                  height: scaled.height,
+                  dpi: scaled.dpi,
+                  fileSizeBytes: scaled.buffer.length,
+                },
+              });
+              primaryDesignRef.storagePath = scaledKey;
+              effectiveDpi = scaled.dpi;
+              scaleMetadata = {
+                originalWidth: primaryDesignRef.width,
+                originalHeight: primaryDesignRef.height,
+                targetWidth: scaled.width,
+                targetHeight: scaled.height,
+                targetDpi: scaled.dpi,
+                engine: scaled.engine,
+                scaledStoragePath: scaledKey,
+                summary: `${primaryDesignRef.width}x${primaryDesignRef.height} -> ${scaled.width}x${scaled.height} (${scaled.dpi}DPI · ${scaled.engine})`,
+              };
+            } catch (err) {
+              console.warn("[LarkSync] Upscale fallback warning:", err);
+            }
+          })()
+        : Promise.resolve(),
+      needsDarkNormalize && darkDesignRef
+        ? (async () => {
+            try {
+              const rawBuf = darkRawBuffer ?? (await storage.getBuffer(darkDesignRef.storagePath));
+              const darkScaled = await upscaleDesignToPrintSize({
+                inputBuffer: rawBuf,
+                targetWidth: DEFAULT_PRINT_WIDTH,
+                targetHeight: DEFAULT_PRINT_HEIGHT,
+                targetDpi: DEFAULT_PRINT_DPI,
+                autoTrim: config.autoTrimWhitespace,
+              });
+              const darkScaledKey = `designs/upscaled/${darkDesignRef.id}_${darkScaled.width}x${darkScaled.height}.png`;
+              await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");
+              await prisma.design.update({
+                where: { id: darkDesignRef.id },
+                data: {
+                  storagePath: darkScaledKey,
+                  previewPath: darkScaledKey,
+                  width: darkScaled.width,
+                  height: darkScaled.height,
+                  dpi: darkScaled.dpi,
+                  fileSizeBytes: darkScaled.buffer.length,
+                },
+              });
+            } catch (err) {
+              console.warn("[LarkSync] Dark pair upscale warning:", err);
+            }
+          })()
+        : Promise.resolve(),
+      aiProviderInfo
+        ? (async () => {
+            try {
+              const seo = await generateQueueItemSeo({
+                tenantId: session.tenantId,
+                generator: aiProviderInfo.generator,
+                aiConfig: aiProviderInfo.config,
+                designName: row.ideaTitle,
+                designImagePath: primaryDesignRef.storagePath,
+                designImageBuffer: primaryRawBuffer,
+                productType: productTypeForAi,
+                selectedColors,
+                existingCollections: defaultCollections,
+                fallbackDescriptionHtml: descriptionHtml,
+                fallbackTags: tags,
+                fallbackAltText: `${title} graphic design`,
+              });
+              descriptionHtml = seo.descriptionHtml;
+              altText = seo.altText;
+              aiGenerated = true;
+            } catch (aiErr) {
+              const parsedAiErr = parseAIError(aiErr);
+              errors.push(`${row.ideaTitle} (AI SEO): ${parsedAiErr.userMessage}`);
+            }
+          })()
+        : Promise.resolve(),
+    ]);
 
     const preflight = evaluatePreflightGates({
       title,
@@ -750,7 +783,19 @@ export async function POST(request: Request) {
       },
     });
     importedCount++;
-  }
+  };
+
+  // Run rows with bounded concurrency (4 workers) so sync finishes 3-4x faster without overloading VPS/APIs
+  const SYNC_CONCURRENCY = 4;
+  let nextRowIdx = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(SYNC_CONCURRENCY, pendingRows.length) }, async () => {
+      while (nextRowIdx < pendingRows.length) {
+        const current = pendingRows[nextRowIdx++];
+        if (current) await processRow(current);
+      }
+    }),
+  );
 
   await prisma.autoQueueConfig.update({
     where: { id: config.id },
