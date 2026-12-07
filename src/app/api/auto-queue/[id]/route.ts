@@ -4,10 +4,12 @@ import { requireFeature } from "@/lib/auth/guards";
 import {
   computeMaxColorsForSizes,
   evaluatePreflightGates,
+  filterDarkColors,
   filterLightColors,
   sanitizeTrademarkTitle,
 } from "@/lib/auto-queue/preflight";
 import {
+  extractDarkPairBase,
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
 } from "@/lib/auto-queue/service";
@@ -129,14 +131,22 @@ export async function PATCH(
   const nextPrice = retailPriceUsd ?? item.retailPriceUsd;
   let nextColors = (selectedColors ?? item.selectedColors).slice(0, maxColors);
 
+  const isDarkOnly = !item.darkDesignId && extractDarkPairBase(item.design.name).mode === "dark";
+
   if (action === "fix_trademark" && item.flaggedKeyword) {
     nextTitle = sanitizeTrademarkTitle(nextTitle, item.flaggedKeyword) || item.design.name;
   } else if (action === "fix_light_colors") {
-    nextColors = filterLightColors(
-      nextColors,
-      toneMap,
-      storeColors.map((c) => c.name),
-    );
+    nextColors = isDarkOnly
+      ? filterDarkColors(
+          nextColors,
+          toneMap,
+          storeColors.map((c) => c.name),
+        )
+      : filterLightColors(
+          nextColors,
+          toneMap,
+          storeColors.map((c) => c.name),
+        );
   }
 
   const prevGates = (item.gates ?? {}) as Record<string, unknown>;
@@ -150,6 +160,7 @@ export async function PATCH(
     selectedColors: nextColors,
     colorToneMap: toneMap,
     hasDarkPair: Boolean(item.darkDesignId),
+    isDarkOnly,
     trademarkBlacklist: config.trademarkBlacklist,
     retailPriceUsd: nextPrice,
     costPriceUsd: item.costPriceUsd,

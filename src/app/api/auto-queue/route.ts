@@ -13,7 +13,7 @@ import {
 const updateConfigSchema = z.object({
   storeId: z.string().min(1),
   sheetName: z.string().min(1).max(200).optional(),
-  sheetUrl: z.string().url().nullable().optional(),
+  sheetUrl: z.string().trim().max(500).nullable().optional(),
   larkWikiToken: z.string().min(4).max(120).nullable().optional(),
   larkTableId: z.string().min(4).max(120).nullable().optional(),
   publishMode: z.enum(["draft_batch", "auto_active_gated"]).optional(),

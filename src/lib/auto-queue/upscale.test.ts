@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
-import { DEFAULT_TOP_OFFSET_RATIO, detectDesignFlow, upscaleDesignToPrintSize } from "./upscale";
+import {
+  AI_TOP_OFFSET_RATIO,
+  DEFAULT_TOP_OFFSET_RATIO,
+  detectDesignFlow,
+  getTopOffsetRatioForFlow,
+  upscaleDesignToPrintSize,
+} from "./upscale";
 
 test("detectDesignFlow returns STANDARD for 4200x4800 and 4500x5400 designs without upscale note", () => {
   assert.equal(detectDesignFlow({ width: 4200, height: 4800 }), "STANDARD");
@@ -58,4 +64,37 @@ test("upscaleDesignToPrintSize applies default 1.5% top chest offset after auto-
   assert.equal(topPixelAlpha, 0);
   assert.equal(aboveArtworkAlpha, 0);
   assert.ok(artworkPixelAlpha > 200);
+});
+
+test("upscaleDesignToPrintSize aligns AI_UPSCALE artwork flush to top edge (top = 0)", async () => {
+  assert.equal(getTopOffsetRatioForFlow("AI_UPSCALE"), AI_TOP_OFFSET_RATIO);
+  assert.equal(AI_TOP_OFFSET_RATIO, 0);
+
+  const redBox = await sharp({
+    create: { width: 200, height: 100, channels: 4, background: { r: 220, g: 40, b: 40, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const input = await sharp({
+    create: { width: 400, height: 400, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  })
+    .composite([{ input: redBox, left: 100, top: 150 }])
+    .png()
+    .toBuffer();
+
+  const out = await upscaleDesignToPrintSize({
+    inputBuffer: input,
+    targetWidth: 420,
+    targetHeight: 480,
+    targetDpi: 300,
+    autoTrim: true,
+    topOffsetRatio: getTopOffsetRatioForFlow("AI_UPSCALE"),
+  });
+
+  assert.equal(out.width, 420);
+  assert.equal(out.height, 480);
+
+  const { data } = await sharp(out.buffer).raw().toBuffer({ resolveWithObject: true });
+  const topRowCenterAlpha = data[(0 * 420 + 210) * 4 + 3];
+  assert.ok(topRowCenterAlpha > 200, "Expected artwork to start flush at y = 0");
 });

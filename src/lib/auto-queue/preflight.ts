@@ -31,6 +31,8 @@ export interface PreflightInput {
   selectedColors: string[];
   colorToneMap: Record<string, ColorTone>;
   hasDarkPair?: boolean;
+  /** True when the sole design is a dark-shirt artwork (e.g. Ver_toi_...) with no light counterpart */
+  isDarkOnly?: boolean;
   trademarkBlacklist?: string[];
   retailPriceUsd: number;
   costPriceUsd: number;
@@ -84,7 +86,13 @@ export function evaluatePreflightGates(input: PreflightInput): PreflightResult {
   const hasDarkSelected = input.selectedColors.some(
     (c) => (input.colorToneMap[c] ?? "light") === "dark",
   );
-  const pairOk = Boolean(input.hasDarkPair) || !hasDarkSelected || input.selectedColors.length === 0;
+  const hasLightSelected = input.selectedColors.some(
+    (c) => (input.colorToneMap[c] ?? "light") === "light",
+  );
+  const pairOk =
+    Boolean(input.hasDarkPair) ||
+    input.selectedColors.length === 0 ||
+    (input.isDarkOnly ? !hasLightSelected : !hasDarkSelected);
   const margin = input.retailPriceUsd - input.costPriceUsd;
   const marginOk = margin >= minMargin;
 
@@ -122,8 +130,9 @@ export function evaluatePreflightGates(input: PreflightInput): PreflightResult {
       gates,
       issueType: "missing_dark_pair",
       flaggedKeyword: null,
-      issueMessage:
-        "Chỉ có 1 bản design (chưa có cặp ver toi_) nhưng đang chọn màu áo tối. Nên lọc chỉ giữ màu áo sáng.",
+      issueMessage: input.isDarkOnly
+        ? "Chỉ có bản ver_toi (chưa có cặp ver_sang) nhưng đang chọn màu áo sáng. Nên lọc chỉ giữ màu áo tối."
+        : "Chỉ có 1 bản design (chưa có cặp ver toi_) nhưng đang chọn màu áo tối. Nên lọc chỉ giữ màu áo sáng.",
     };
   }
 
@@ -165,6 +174,17 @@ export function filterLightColors(
   if (lightFromCurrent.length > 0) return lightFromCurrent;
   const lightFromFallback = fallbackColors.filter((c) => (colorToneMap[c] ?? "light") === "light");
   return lightFromFallback.length > 0 ? lightFromFallback.slice(0, 6) : colors.slice(0, 1);
+}
+
+export function filterDarkColors(
+  colors: string[],
+  colorToneMap: Record<string, ColorTone>,
+  fallbackColors: string[] = [],
+): string[] {
+  const darkFromCurrent = colors.filter((c) => (colorToneMap[c] ?? "light") === "dark");
+  if (darkFromCurrent.length > 0) return darkFromCurrent;
+  const darkFromFallback = fallbackColors.filter((c) => (colorToneMap[c] ?? "light") === "dark");
+  return darkFromFallback.length > 0 ? darkFromFallback.slice(0, 6) : colors.slice(0, 1);
 }
 
 export function applyBatchColorChange(

@@ -28,6 +28,7 @@ import {
   DEFAULT_PRINT_HEIGHT,
   DEFAULT_PRINT_WIDTH,
   detectDesignFlow,
+  getTopOffsetRatioForFlow,
   type ScaleMetadata,
   upscaleDesignToPrintSize,
 } from "@/lib/auto-queue/upscale";
@@ -186,6 +187,7 @@ export async function POST(request: Request) {
         costPriceUsd: true,
         autoTrimmed: true,
         blockPrintifyMockups: true,
+        flowType: true,
         design: {
           select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true, previewPath: true },
         },
@@ -238,12 +240,14 @@ export async function POST(request: Request) {
           ) {
             try {
               const rawBuf = await storage.getBuffer(exists.design.storagePath);
+              const existingFlow = exists.flowType === "AI_UPSCALE" ? "AI_UPSCALE" : "STANDARD";
               const scaled = await upscaleDesignToPrintSize({
                 inputBuffer: rawBuf,
                 targetWidth: DEFAULT_PRINT_WIDTH,
                 targetHeight: DEFAULT_PRINT_HEIGHT,
                 targetDpi: DEFAULT_PRINT_DPI,
                 autoTrim: config.autoTrimWhitespace,
+                topOffsetRatio: getTopOffsetRatioForFlow(existingFlow),
               });
               const scaledKey = `designs/upscaled/${exists.design.id}_${scaled.width}x${scaled.height}.png`;
               await storage.putBuffer(scaledKey, scaled.buffer, "image/png");
@@ -273,12 +277,14 @@ export async function POST(request: Request) {
           ) {
             try {
               const darkRawBuf = await storage.getBuffer(exists.darkDesign.storagePath);
+              const existingDarkFlow = exists.flowType === "AI_UPSCALE" ? "AI_UPSCALE" : "STANDARD";
               const darkScaled = await upscaleDesignToPrintSize({
                 inputBuffer: darkRawBuf,
                 targetWidth: DEFAULT_PRINT_WIDTH,
                 targetHeight: DEFAULT_PRINT_HEIGHT,
                 targetDpi: DEFAULT_PRINT_DPI,
                 autoTrim: config.autoTrimWhitespace,
+                topOffsetRatio: getTopOffsetRatioForFlow(existingDarkFlow),
               });
               const darkScaledKey = `designs/upscaled/${exists.darkDesign.id}_${darkScaled.width}x${darkScaled.height}.png`;
               await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");
@@ -647,6 +653,7 @@ export async function POST(request: Request) {
                 targetHeight: DEFAULT_PRINT_HEIGHT,
                 targetDpi: DEFAULT_PRINT_DPI,
                 autoTrim: config.autoTrimWhitespace,
+                topOffsetRatio: getTopOffsetRatioForFlow(flowType),
               });
               const scaledKey = `designs/upscaled/${primaryDesignRef.id}_${scaled.width}x${scaled.height}.png`;
               await storage.putBuffer(scaledKey, scaled.buffer, "image/png");
@@ -688,6 +695,7 @@ export async function POST(request: Request) {
                 targetHeight: DEFAULT_PRINT_HEIGHT,
                 targetDpi: DEFAULT_PRINT_DPI,
                 autoTrim: config.autoTrimWhitespace,
+                topOffsetRatio: getTopOffsetRatioForFlow(flowType),
               });
               const darkScaledKey = `designs/upscaled/${darkDesignRef.id}_${darkScaled.width}x${darkScaled.height}.png`;
               await storage.putBuffer(darkScaledKey, darkScaled.buffer, "image/png");

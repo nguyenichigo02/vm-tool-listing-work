@@ -179,10 +179,71 @@ export async function getTemplateWizardDefaults(storeId: string, templateId?: st
   };
 }
 
-export function extractDarkPairBase(name: string): { mode: "light" | "dark" | null; base: string } {
-  const lightMatch = name.match(/^ver\s*sang[_\-\s]+(.+)$/i);
-  if (lightMatch) return { mode: "light", base: lightMatch[1].trim().toLowerCase() };
-  const darkMatch = name.match(/^ver\s*toi[_\-\s]+(.+)$/i);
-  if (darkMatch) return { mode: "dark", base: darkMatch[1].trim().toLowerCase() };
-  return { mode: null, base: name.trim().toLowerCase() };
+export function extractDarkPairBase(name: string): {
+  mode: "light" | "dark" | null;
+  base: string;
+  displayName: string;
+} {
+  const withoutExt = name.replace(/\.(?:png|jpe?g|webp)$/i, "").trim();
+  const normalized = withoutExt.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+  const prefixPatterns: Array<{ mode: "light" | "dark"; re: RegExp }> = [
+    { mode: "light", re: /^ver[\s_-]*sang[\s_-]+(.+)$/i },
+    { mode: "dark", re: /^ver[\s_-]*toi[\s_-]+(.+)$/i },
+  ];
+  for (const { mode, re } of prefixPatterns) {
+    const match = normalized.match(re);
+    if (match?.[1]) {
+      const displayName = withoutExt
+        .slice(withoutExt.length - match[1].length)
+        .replace(/^[\s_-]+|[\s_-]+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const cleanDisplay = displayName || match[1].replace(/\s+/g, " ").trim();
+      return {
+        mode,
+        base: cleanDisplay
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim(),
+        displayName: cleanDisplay,
+      };
+    }
+  }
+
+  const suffixPatterns: Array<{ mode: "light" | "dark"; re: RegExp }> = [
+    { mode: "light", re: /^(.+?)[\s_-]+ver[\s_-]*sang$/i },
+    { mode: "dark", re: /^(.+?)[\s_-]+ver[\s_-]*toi$/i },
+  ];
+  for (const { mode, re } of suffixPatterns) {
+    const match = normalized.match(re);
+    if (match?.[1]) {
+      const cleanDisplay = match[1]
+        .replace(/^[\s_-]+|[\s_-]+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return {
+        mode,
+        base: cleanDisplay
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim(),
+        displayName: cleanDisplay,
+      };
+    }
+  }
+
+  const cleanDisplay = withoutExt.replace(/\s+/g, " ").trim();
+  return {
+    mode: null,
+    base: cleanDisplay
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim(),
+    displayName: cleanDisplay,
+  };
 }

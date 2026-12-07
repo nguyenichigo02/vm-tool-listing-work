@@ -149,7 +149,7 @@ async function listDriveFolderFiles(
   if (apiKey) {
     try {
       const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-      const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType)&pageSize=50&key=${encodeURIComponent(apiKey)}`;
+      const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType)&pageSize=200&key=${encodeURIComponent(apiKey)}`;
       const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
       if (res.ok) {
         const json = (await res.json()) as {
@@ -241,6 +241,149 @@ async function downloadDriveFile(
   }
 
   return sawPrivate ? { buffer: Buffer.alloc(0), name: fallbackName, isPrivate: true } : null;
+}
+
+export interface DriveFolderImageEntry {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export interface DriveDownloadedImage {
+  id: string;
+  name: string;
+  url: string;
+  buffer: Buffer;
+  width: number;
+  height: number;
+  dpi: number | null;
+  mimeType: string;
+}
+
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+const BARE_DRIVE_ID_RE = /^[a-zA-Z0-9_-]{15,}$/;
+
+/**
+ * Parse a Google Drive folder ID from either a full URL (including /u/1/folders/...)
+ * or a bare folder ID string.
+ */
+export function extractDriveFolderId(input: string | null | undefined): string | null {
+  const trimmed = (input || "").trim();
+  if (!trimmed) return null;
+  if (BARE_DRIVE_ID_RE.test(trimmed)) return trimmed;
+  const refs = extractGoogleDriveRefs([trimmed]);
+  const folder = refs.find((r) => r.kind === "folder");
+  return folder?.id ?? null;
+}
+
+/**
+ * List all image files (.png, .webp, .jpg, .jpeg) in a Google Drive folder
+ * using GOOGLE_DRIVE_API_KEY (if set) or public embeddedfolderview.
+ */
+export async function listDriveFolderImages(
+  folderId: string,
+): Promise<{ files: DriveFolderImageEntry[]; isPrivate: boolean }> {
+  const listed = await listDriveFolderFiles(folderId);
+  if (listed.isPrivate) {
+    return { files: [], isPrivate: true };
+  }
+  const seen = new Set<string>();
+  const files: DriveFolderImageEntry[] = [];
+  for (const f of listed.files) {
+    if (!IMAGE_FILE_EXT_RE.test(f.name)) continue;
+    if (seen.has(f.id)) continue;
+    seen.add(f.id);
+    files.push({
+      id: f.id,
+      name: f.name,
+      url: `https://drive.google.com/file/d/${f.id}/view`,
+    });
+  }
+  return { files, isPrivate: false };
+}
+
+/**
+ * Download any image file (PNG, WebP, JPEG) from Google Drive and inspect its dimensions with sharp.
+ */
+export async function downloadDriveImage(
+  fileId: string,
+  fallbackName: string,
+): Promise<{ image: DriveDownloadedImage | null; isPrivate: boolean }> {
+  const apiKey = process.env.GOOGLE_DRIVE_API_KEY?.trim();
+  const urls = [
+    ...(apiKey
+      ? [
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&key=${encodeURIComponent(apiKey)}`,
+        ]
+      : []),
+    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+    `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+  ];
+
+  let sawPrivate = false;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        redirect: "follow",
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; VMGToolListing/1.0)" },
+        signal: AbortSignal.timeout(30_000),
+      });
+      const finalUrl = res.url || "";
+      if (res.status === 401 || res.status === 403 || finalUrl.includes("accounts.google.com")) {
+        sawPrivate = true;
+        continue;
+      }
+      if (!res.ok) continue;
+
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length < 32) continue;
+
+      // Reject HTML login/interstitial pages cleanly
+      const head = buf.subarray(0, 64).toString("utf8").trimStart().toLowerCase();
+      if (head.startsWith("<!doctype") || head.startsWith("<html")) {
+        if (head.includes("accounts.google.com")) sawPrivate = true;
+        continue;
+      }
+
+      const meta = await sharp(buf, { limitInputPixels: false }).metadata();
+      const width = meta.width || 0;
+      const height = meta.height || 0;
+      if (width === 0 || height === 0) continue;
+
+      const disp = res.headers.get("content-disposition") || "";
+      const filenameMatch =
+        disp.match(/filename\*=UTF-8''([^;]+)/i) ?? disp.match(/filename="?([^";]+)"?/i);
+      const parsedName = filenameMatch?.[1]
+        ? decodeURIComponent(filenameMatch[1].trim())
+        : fallbackName;
+
+      const fmt = (meta.format || "png").toLowerCase();
+      const mimeType =
+        fmt === "jpeg" || fmt === "jpg"
+          ? "image/jpeg"
+          : fmt === "webp"
+            ? "image/webp"
+            : "image/png";
+
+      return {
+        isPrivate: false,
+        image: {
+          id: fileId,
+          name: parsedName || fallbackName,
+          url: `https://drive.google.com/file/d/${fileId}/view`,
+          buffer: buf,
+          width,
+          height,
+          dpi: meta.density ?? null,
+          mimeType,
+        },
+      };
+    } catch {
+      continue;
+    }
+  }
+
+  return { image: null, isPrivate: sawPrivate };
 }
 
 /**

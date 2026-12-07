@@ -10,6 +10,7 @@ import {
   evaluatePreflightGates,
 } from "@/lib/auto-queue/preflight";
 import {
+  extractDarkPairBase,
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
   getTemplateWizardDefaults,
@@ -118,6 +119,8 @@ export async function POST(request: Request) {
               { previewPath: { startsWith: "designs/lark/" } },
               { storagePath: { startsWith: "designs/lark-png/" } },
               { previewPath: { startsWith: "designs/lark-png/" } },
+              { storagePath: { startsWith: "designs/drive-ai/" } },
+              { previewPath: { startsWith: "designs/drive-ai/" } },
               { storagePath: { startsWith: "designs/upscaled/" } },
             ],
             autoQueueItems: { none: {} },
@@ -147,6 +150,7 @@ export async function POST(request: Request) {
 
     const updates = editable.map((item) => {
       const nextColors = applyBatchColorChange(item.selectedColors, colors, colorMode, maxColors);
+      const isDarkOnly = !item.darkDesignId && extractDarkPairBase(item.design.name).mode === "dark";
       const preflight = evaluatePreflightGates({
         title: item.title,
         dpi: item.design.dpi,
@@ -154,6 +158,7 @@ export async function POST(request: Request) {
         selectedColors: nextColors,
         colorToneMap: toneMap,
         hasDarkPair: Boolean(item.darkDesignId),
+        isDarkOnly,
         trademarkBlacklist: config.trademarkBlacklist,
         retailPriceUsd: item.retailPriceUsd,
         costPriceUsd: item.costPriceUsd,

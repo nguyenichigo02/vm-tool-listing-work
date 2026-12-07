@@ -16,6 +16,7 @@ import {
   DEFAULT_PRINT_HEIGHT,
   DEFAULT_PRINT_WIDTH,
   detectDesignFlow,
+  getTopOffsetRatioForFlow,
   type ScaleMetadata,
   upscaleDesignToPrintSize,
 } from "@/lib/auto-queue/upscale";
@@ -186,6 +187,7 @@ export async function POST(request: Request) {
           targetHeight: DEFAULT_PRINT_HEIGHT,
           targetDpi: DEFAULT_PRINT_DPI,
           autoTrim: config.autoTrimWhitespace,
+          topOffsetRatio: getTopOffsetRatioForFlow(flowType),
         });
         const scaledKey = `designs/upscaled/${cand.design.id}_${scaled.width}x${scaled.height}.png`;
         await storage.putBuffer(scaledKey, scaled.buffer, "image/png");

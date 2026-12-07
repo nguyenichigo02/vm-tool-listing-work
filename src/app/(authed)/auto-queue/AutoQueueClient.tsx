@@ -209,6 +209,7 @@ export default function AutoQueueClient() {
   const [batchColorMode, setBatchColorMode] = useState<BatchColorMode>("replace");
   const [batchPickedColors, setBatchPickedColors] = useState<string[]>([]);
   const [larkTableInput, setLarkTableInput] = useState("");
+  const [aiDriveUrlInput, setAiDriveUrlInput] = useState("");
   const [larkTables, setLarkTables] = useState<Array<{ tableId: string; name: string }>>([]);
 
   // Lark / Trello credentials modal (shared across all stores of tenant)
@@ -290,6 +291,7 @@ export default function AutoQueueClient() {
       setData(json);
       if (json.activeStoreId) setStoreId(json.activeStoreId);
       setLarkTableInput(json.config?.larkTableId ?? "");
+      setAiDriveUrlInput(json.config?.sheetUrl ?? "");
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (seq !== fetchSeqRef.current) return;
@@ -591,6 +593,61 @@ export default function AutoQueueClient() {
       await fetchQueue(storeId || undefined, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi tự map bảng Lark");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveAiDriveFolder() {
+    if (!storeId) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storeId,
+          sheetUrl: aiDriveUrlInput.trim() || null,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error || "Không lưu được link Google Drive AI");
+      toast.success("Đã lưu link thư mục Google Drive (Luồng Design AI) cho store");
+      await fetchQueue(storeId, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi lưu link Google Drive AI");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncFromAiDrive() {
+    if (!storeId) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue/sync-drive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storeId,
+          folderUrl: aiDriveUrlInput.trim() || undefined,
+          limit: 30,
+          generateAiSeo: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Sync Design AI từ Google Drive thất bại");
+      setLastSyncErrors(Array.isArray(json.errors) ? json.errors : []);
+      const errSuffix =
+        Array.isArray(json.errors) && json.errors.length > 0
+          ? ` (${json.errors.length} cảnh báo — xem chi tiết bên dưới)`
+          : "";
+      toast.success(
+        `Design AI Drive: tìm thấy ${json.totalFiles} file (${json.totalGroups} mẫu), nạp mới ${json.importedCount}, bỏ qua ${json.skippedCount} (đã tự scale 4200×4800 sát lề trên)${errSuffix}`,
+      );
+      await fetchQueue(storeId, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi đồng bộ Design AI từ Google Drive");
     } finally {
       setBusy(false);
     }
@@ -1012,6 +1069,45 @@ export default function AutoQueueClient() {
               Confidence Gate → Auto-Active
             </button>
           </div>
+
+          {/* Flow 2: AI Design Google Drive -> Auto 4200x4800 Flush Top */}
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2.5 py-1 font-semibold text-indigo-700">
+                <Sparkles size={13} /> Luồng Design AI (Google Drive)
+              </span>
+              <span className="text-[var(--text-secondary)]">
+                Tự chuyển sang <strong>4200×4800 @ 300 DPI</strong> · Căn sát lề trên · Tự ghép cặp Ver_sang / Ver_toi
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                value={aiDriveUrlInput}
+                onChange={(e) => setAiDriveUrlInput(e.target.value)}
+                placeholder="Dán link thư mục Google Drive Design AI..."
+                className="w-72 max-w-full rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveAiDriveFolder()}
+                className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs font-semibold hover:bg-[var(--bg-tertiary)] disabled:opacity-50"
+              >
+                Lưu Link Drive
+              </button>
+              <button
+                type="button"
+                disabled={busy || !storeId || !aiDriveUrlInput.trim()}
+                onClick={() => void handleSyncFromAiDrive()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/50 bg-indigo-500/10 px-3 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-500/20 disabled:opacity-50"
+                title="Đọc toàn bộ ảnh trong thư mục Google Drive, tự upscale về 4200x4800 @ 300 DPI căn sát lề trên và nạp vào Auto Queue"
+              >
+                {busy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                <span>Sync Design AI (4200×4800)</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1406,10 +1502,10 @@ export default function AutoQueueClient() {
                         </code>
                         {item.flowType === "AI_UPSCALE" && (
                           <span
-                            title={item.scaleMetadata?.summary || "Scale 0-token lên 4200×4800 @ 300 DPI"}
+                            title={item.scaleMetadata?.summary || "Scale 0-token lên 4200×4800 @ 300 DPI (căn sát lề trên)"}
                             className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
                           >
-                            AI Upscaled 4×
+                            AI · 4200×4800 Sát lề trên
                           </span>
                         )}
                       </div>
