@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildTshirtTitle,
+  deriveStoreInitials,
   extractLarkText,
   isDarkVariantFileName,
   isNonTshirtCollection,
+  matchLarkTableForStore,
   parseExcludedColorsFromNote,
+  parseLarkPendingRow,
   parseTrelloShortLink,
 } from "./lark-trello";
 
@@ -44,4 +47,85 @@ test("parseExcludedColorsFromNote parses no Black / no Navy instructions", () =>
     "heather navy",
   ]);
   assert.deepEqual(parseExcludedColorsFromNote("Standard tee"), []);
+});
+
+test("parseLarkPendingRow supports per-store Listing table schema (NLL Listing)", () => {
+  const row = parseLarkPendingRow(
+    "recNll1",
+    {
+      Idea: "NLL260",
+      "Link Design": { text: "https://trello.com/c/5nV123", link: "https://trello.com/c/5nV123" },
+      "Store Title Name": "Christmas Cats",
+      NOTE: "no Black",
+      Collection: ["New Arrivals", "christmas"],
+      "Listing Status": "Cần list",
+    },
+    { requireDesignStatus: false },
+  );
+  assert.ok(row);
+  assert.equal(row.ideaTitle, "Christmas Cats");
+  assert.equal(row.storeTitleNote, null);
+  assert.equal(row.note, "no Black");
+  assert.equal(row.linkDesign, "https://trello.com/c/5nV123");
+});
+
+test("parseLarkPendingRow still enforces Design Status = Done on legacy Tracking tables", () => {
+  const doneRow = parseLarkPendingRow(
+    "recLeg1",
+    {
+      "Idea Title": "Vintage Quilt",
+      "Design Status": "Done",
+      "Listing Status": "Cần list",
+      "Link Design": "https://trello.com/c/AbC123",
+      Note: "AI_GEN",
+      "Store title name": "no Navy",
+    },
+    { requireDesignStatus: true },
+  );
+  assert.ok(doneRow);
+  assert.equal(doneRow.ideaTitle, "Vintage Quilt");
+  assert.equal(doneRow.storeTitleNote, "no Navy");
+
+  const pendingDesignRow = parseLarkPendingRow(
+    "recLeg2",
+    {
+      "Idea Title": "Unfinished Design",
+      "Design Status": "In Progress",
+      "Listing Status": "Cần list",
+      "Link Design": "https://trello.com/c/AbC124",
+    },
+    { requireDesignStatus: true },
+  );
+  assert.equal(pendingDesignRow, null);
+});
+
+test("deriveStoreInitials and matchLarkTableForStore map all stores to their Listing tables", () => {
+  assert.equal(deriveStoreInitials("GardenisTee"), "GT");
+  assert.equal(deriveStoreInitials("BirderyTees"), "BT");
+  assert.equal(deriveStoreInitials("ThreadsMuse"), "TM");
+  assert.equal(deriveStoreInitials("YarnMerch"), "YM");
+  assert.equal(deriveStoreInitials("MindCloth"), "MC");
+  assert.equal(deriveStoreInitials("The Lucky Lounge"), "TLL");
+  assert.equal(deriveStoreInitials("Nine Lives Left"), "NLL");
+
+  const tables = [
+    { tableId: "tblGT", name: "GT Listing", revision: 1 },
+    { tableId: "tblGTTrack", name: "Tracking GT", revision: 1 },
+    { tableId: "tblBT", name: "BT Listing", revision: 1 },
+    { tableId: "tblTM", name: "TM Listing", revision: 1 },
+    { tableId: "tblYM", name: "YM Listing", revision: 1 },
+    { tableId: "tblMC", name: "MC Listing", revision: 1 },
+    { tableId: "tblTLL", name: "TLL Listing", revision: 1 },
+    { tableId: "tblNLL", name: "NLL Listing", revision: 1 },
+  ];
+
+  assert.equal(matchLarkTableForStore("GardenisTee", tables)?.tableId, "tblGT");
+  assert.equal(matchLarkTableForStore("BirderyTees", tables)?.tableId, "tblBT");
+  assert.equal(matchLarkTableForStore("ThreadsMuse", tables)?.tableId, "tblTM");
+  assert.equal(matchLarkTableForStore("YarnMerch", tables)?.tableId, "tblYM");
+  assert.equal(matchLarkTableForStore("MindCloth", tables)?.tableId, "tblMC");
+  assert.equal(matchLarkTableForStore("The Lucky Lounge", tables)?.tableId, "tblTLL");
+  assert.equal(matchLarkTableForStore("Nine Lives Left", tables)?.tableId, "tblNLL");
+  assert.equal(matchLarkTableForStore("Hooktasy", tables), null);
+  assert.equal(matchLarkTableForStore("tuyen", tables), null);
 });

@@ -28,6 +28,12 @@ export interface LarkPendingRow {
   storeTitleNote: string | null;
 }
 
+export interface LarkBitableTable {
+  tableId: string;
+  name: string;
+  revision: number;
+}
+
 export interface TrelloImageAttachment {
   id: string;
   name: string;
@@ -147,6 +153,208 @@ export async function resolveLarkWikiBitableToken(
   return json.data.node.obj_token;
 }
 
+function findLarkFieldKey(
+  fields: Record<string, unknown>,
+  candidates: string[],
+): string | undefined {
+  const keys = Object.keys(fields);
+  for (const cand of candidates) {
+    const target = cand.toLowerCase();
+    const hit = keys.find((k) => k.trim().toLowerCase() === target);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
+
+function getLarkFieldText(fields: Record<string, unknown>, candidates: string[]): string {
+  const key = findLarkFieldKey(fields, candidates);
+  return key ? extractLarkText(fields[key]) : "";
+}
+
+/**
+ * Parse a single Lark Bitable record into a pending Auto Queue row.
+ * Supports both legacy Tracking tables (`Idea Title` + `Design Status = Done` + `Note`)
+ * and per-store `* Listing` tables (`Store Title Name` + `NOTE` + `Link Design`, no `Design Status`).
+ */
+export function parseLarkPendingRow(
+  recordId: string,
+  fields: Record<string, unknown>,
+  options?: { requireDesignStatus?: boolean },
+): LarkPendingRow | null {
+  const f = fields || {};
+  const explicitIdeaTitle = getLarkFieldText(f, ["idea title", "product title", "title"]);
+  const storeTitleKey = Object.keys(f).find((k) => k.trim().toLowerCase().startsWith("store title"));
+  const storeTitleVal = storeTitleKey ? extractLarkText(f[storeTitleKey]) : "";
+  const ideaCodeVal = getLarkFieldText(f, ["idea"]);
+
+  const ideaTitle = explicitIdeaTitle || storeTitleVal || ideaCodeVal;
+  const storeTitleNote = explicitIdeaTitle && storeTitleVal ? storeTitleVal : null;
+
+  const linkDesign =
+    getLarkFieldText(f, ["link design", "design link", "link trello", "trello"]) || null;
+  const designStatusKey = findLarkFieldKey(f, ["design status"]);
+  const designStatus = designStatusKey ? extractLarkText(f[designStatusKey]) : "";
+  const listingStatus = getLarkFieldText(f, ["listing status", "status"]);
+  const note = getLarkFieldText(f, ["note", "notes", "ghi chú"]) || null;
+  const collection = getLarkFieldText(f, ["collection", "collections"]) || null;
+
+  const mustCheckDesignStatus =
+    options?.requireDesignStatus !== undefined
+      ? options.requireDesignStatus
+      : Boolean(designStatusKey);
+  const isDesignDone = mustCheckDesignStatus
+    ? designStatus.trim().toLowerCase() === "done"
+    : Boolean(linkDesign);
+  const needsListing = listingStatus.normalize("NFC").trim().toLowerCase() === "cần list";
+
+  // Focus on 2D T-shirts: skip all-over blouses, totes... (listed manually for now)
+  if (!ideaTitle || !isDesignDone || !needsListing || isNonTshirtCollection(collection)) {
+    return null;
+  }
+
+  return {
+    recordId,
+    ideaTitle,
+    linkDesign,
+    designStatus,
+    note,
+    collection,
+    listingStatus,
+    storeTitleNote,
+  };
+}
+
+/**
+ * Derive uppercase initials from a store name, handling both spaces and CamelCase.
+ * Examples: "GardenisTee" -> "GT", "BirderyTees" -> "BT", "Nine Lives Left" -> "NLL".
+ */
+export function deriveStoreInitials(storeName: string): string {
+  const words = storeName
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[^a-zA-Z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length <= 1) return "";
+  return words.map((w) => w[0]!.toUpperCase()).join("");
+}
+
+/**
+ * Match a store name to its corresponding Lark Bitable `* Listing` table.
+ * Never matches `Tracking *` tables.
+ */
+export function matchLarkTableForStore(
+  storeName: string,
+  tables: LarkBitableTable[],
+): LarkBitableTable | null {
+  const cleanStore = storeName.trim().toLowerCase();
+  const initials = deriveStoreInitials(storeName).toLowerCase();
+  const nonTracking = tables.filter((t) => !/\btracking\b/i.test(t.name));
+
+  // Priority 1: exact "<INITIALS> Listing" (e.g. "NLL Listing", "GT Listing", "TM Listing")
+  if (initials.length >= 2) {
+    const exactInitials = nonTracking.find(
+      (t) => t.name.trim().toLowerCase() === `${initials} listing`,
+    );
+    if (exactInitials) return exactInitials;
+  }
+
+  // Priority 2: exact "<StoreName> Listing" or "<StoreName>"
+  const exactStore = nonTracking.find((t) => {
+    const lower = t.name.trim().toLowerCase();
+    return lower === `${cleanStore} listing` || lower === cleanStore;
+  });
+  if (exactStore) return exactStore;
+
+  // Priority 3: contains "<INITIALS>" as whole word AND "listing"
+  if (initials.length >= 2) {
+    const wordRe = new RegExp(`\\b${initials}\\b`, "i");
+    const fuzzy = nonTracking.find((t) => wordRe.test(t.name) && /\blisting\b/i.test(t.name));
+    if (fuzzy) return fuzzy;
+  }
+
+  return null;
+}
+
+export async function listLarkBitableTables(params: {
+  wikiToken: string;
+  appId: string;
+  appSecret: string;
+}): Promise<LarkBitableTable[]> {
+  const accessToken = await getLarkTenantAccessToken(params.appId, params.appSecret);
+  const appToken = await resolveLarkWikiBitableToken(params.wikiToken, accessToken);
+  const tables: LarkBitableTable[] = [];
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < 10; page++) {
+    const qs = new URLSearchParams({ page_size: "100" });
+    if (pageToken) qs.set("page_token", pageToken);
+
+    const res = await fetch(
+      `${LARK_API_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables?${qs.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(25_000),
+      },
+    );
+    const json = (await res.json()) as {
+      code?: number;
+      msg?: string;
+      data?: {
+        has_more?: boolean;
+        page_token?: string;
+        items?: Array<{ table_id: string; name: string; revision?: number }>;
+      };
+    };
+    if (!res.ok || json.code !== 0) {
+      throw new Error(`Lark list tables failed: ${json.msg || res.status}`);
+    }
+
+    for (const item of json.data?.items ?? []) {
+      if (item.table_id && item.name) {
+        tables.push({
+          tableId: item.table_id,
+          name: item.name,
+          revision: item.revision ?? 0,
+        });
+      }
+    }
+
+    if (!json.data?.has_more || !json.data?.page_token) break;
+    pageToken = json.data.page_token;
+  }
+
+  return tables;
+}
+
+async function detectTableHasDesignStatusField(
+  appToken: string,
+  tableId: string,
+  accessToken: string,
+): Promise<boolean | undefined> {
+  try {
+    const res = await fetch(
+      `${LARK_API_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/fields?page_size=100`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    const json = (await res.json()) as {
+      code?: number;
+      data?: { items?: Array<{ field_name?: string }> };
+    };
+    if (!res.ok || json.code !== 0 || !Array.isArray(json.data?.items)) {
+      return undefined;
+    }
+    return json.data.items.some(
+      (field) => (field.field_name ?? "").trim().toLowerCase() === "design status",
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchLarkPendingRows(params: {
   wikiToken: string;
   tableId: string;
@@ -156,6 +364,11 @@ export async function fetchLarkPendingRows(params: {
 }): Promise<LarkPendingRow[]> {
   const accessToken = await getLarkTenantAccessToken(params.appId, params.appSecret);
   const appToken = await resolveLarkWikiBitableToken(params.wikiToken, accessToken);
+  const requireDesignStatus = await detectTableHasDesignStatusField(
+    appToken,
+    params.tableId,
+    accessToken,
+  );
   const maxMatches = Math.min(100, Math.max(1, params.limit ?? 50));
   const pending: LarkPendingRow[] = [];
 
@@ -190,33 +403,11 @@ export async function fetchLarkPendingRows(params: {
 
     const items = json.data?.items ?? [];
     for (const item of items) {
-      const f = item.fields || {};
-      const ideaTitle = extractLarkText(f["Idea Title"]);
-      const linkDesign = extractLarkText(f["Link Design"]) || null;
-      const designStatus = extractLarkText(f["Design Status"]);
-      const listingStatus = extractLarkText(f["Listing Status"]);
-      const note = extractLarkText(f["Note"]) || null;
-      const collection = extractLarkText(f["Collection"]) || null;
-
-      // Match optional "Store title name..." column by prefix
-      const storeTitleKey = Object.keys(f).find((k) => k.toLowerCase().startsWith("store title"));
-      const storeTitleNote = storeTitleKey ? extractLarkText(f[storeTitleKey]) || null : null;
-
-      const isDesignDone = designStatus.toLowerCase() === "done";
-      const needsListing = listingStatus.toLowerCase() === "cần list";
-
-      // Focus on 2D T-shirts: skip all-over blouses, totes... (listed manually for now)
-      if (ideaTitle && isDesignDone && needsListing && !isNonTshirtCollection(collection)) {
-        pending.push({
-          recordId: item.record_id,
-          ideaTitle,
-          linkDesign,
-          designStatus,
-          note,
-          collection,
-          listingStatus,
-          storeTitleNote,
-        });
+      const row = parseLarkPendingRow(item.record_id, item.fields || {}, {
+        requireDesignStatus,
+      });
+      if (row) {
+        pending.push(row);
         if (pending.length >= maxMatches) break;
       }
     }

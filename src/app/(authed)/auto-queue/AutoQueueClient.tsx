@@ -209,6 +209,7 @@ export default function AutoQueueClient() {
   const [batchColorMode, setBatchColorMode] = useState<BatchColorMode>("replace");
   const [batchPickedColors, setBatchPickedColors] = useState<string[]>([]);
   const [larkTableInput, setLarkTableInput] = useState("");
+  const [larkTables, setLarkTables] = useState<Array<{ tableId: string; name: string }>>([]);
 
   // Lark / Trello credentials modal (shared across all stores of tenant)
   const [credsOpen, setCredsOpen] = useState(false);
@@ -309,6 +310,19 @@ export default function AutoQueueClient() {
     }
   }, []);
 
+  const fetchLarkTables = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auto-queue/lark-tables", { cache: "no-store" });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (Array.isArray(json.tables)) {
+        setLarkTables(json.tables);
+      }
+    } catch {
+      // ignore non-fatal table list fetch error
+    }
+  }, []);
+
   async function handleSaveCredentials(e: React.FormEvent) {
     e.preventDefault();
     setCredsSaving(true);
@@ -341,10 +355,11 @@ export default function AutoQueueClient() {
   useEffect(() => {
     void fetchQueue();
     void fetchCredsStatus();
+    void fetchLarkTables();
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, [fetchQueue, fetchCredsStatus]);
+  }, [fetchQueue, fetchCredsStatus, fetchLarkTables]);
 
   // Close open modals / lightbox with Escape key
   useEffect(() => {
@@ -548,6 +563,33 @@ export default function AutoQueueClient() {
       await fetchQueue(storeId, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi lưu cấu hình Lark");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAutoMapAllLarkTables() {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auto-queue/lark-tables", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ overwriteExisting: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Không tự map được bảng Lark");
+      if (Array.isArray(json.tables)) {
+        setLarkTables(json.tables);
+      }
+      const matched = Array.isArray(json.mappings)
+        ? (json.mappings as Array<{ status: string }>).filter((m) => m.status !== "unmatched").length
+        : 0;
+      toast.success(
+        `Đã tự cấu hình Table ID cho ${matched} store (${json.updatedCount} store vừa cập nhật mới).`,
+      );
+      await fetchQueue(storeId || undefined, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi tự map bảng Lark");
     } finally {
       setBusy(false);
     }
@@ -881,14 +923,24 @@ export default function AutoQueueClient() {
             <span className="rounded-full bg-[var(--bg-tertiary)] px-2.5 py-1 font-medium">
               Min DPI: {data.config.minDpi} · Min lãi: ${data.config.minMarginUsd}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 type="text"
+                list="lark-table-options"
                 value={larkTableInput}
                 onChange={(e) => setLarkTableInput(e.target.value)}
                 placeholder="Lark Table ID (VD: tblF3JYgvfbvzQQW)"
-                className="w-48 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs"
+                className="w-52 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs"
               />
+              {larkTables.length > 0 && (
+                <datalist id="lark-table-options">
+                  {larkTables.map((t) => (
+                    <option key={t.tableId} value={t.tableId}>
+                      {t.name}
+                    </option>
+                  ))}
+                </datalist>
+              )}
               <button
                 type="button"
                 disabled={busy}
@@ -896,6 +948,15 @@ export default function AutoQueueClient() {
                 className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs font-semibold hover:bg-[var(--bg-tertiary)]"
               >
                 Lưu Table ID
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleAutoMapAllLarkTables()}
+                className="rounded-md border border-emerald-500/50 bg-emerald-500/10 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50"
+                title="Tự động khớp và lưu đúng bảng * Listing trên Lark Base cho tất cả các store"
+              >
+                Tự map tất cả Store
               </button>
             </div>
           </div>
