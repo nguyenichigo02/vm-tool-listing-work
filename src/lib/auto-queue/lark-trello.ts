@@ -278,8 +278,9 @@ export function parseLarkPendingRow(
     options?.requireDesignStatus !== undefined
       ? options.requireDesignStatus
       : Boolean(designStatusKey);
+  const trimmedDesignStatus = designStatus.trim().toLowerCase();
   const isDesignDone = mustCheckDesignStatus
-    ? designStatus.trim().toLowerCase() === "done"
+    ? trimmedDesignStatus === "done" || (!trimmedDesignStatus && Boolean(linkDesign))
     : Boolean(linkDesign);
   const needsListing = listingStatus.normalize("NFC").trim().toLowerCase() === "cần list";
 
