@@ -97,6 +97,7 @@ export async function POST(request: Request) {
         fallbackDescriptionHtml: item.descriptionHtml,
         fallbackTags: item.tags,
         fallbackAltText: item.altText,
+        bypassCache: true,
       });
 
       if (seo.cacheHit) cacheHits++;

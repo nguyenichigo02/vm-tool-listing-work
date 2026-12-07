@@ -23,6 +23,7 @@ export interface GenerateQueueItemSeoParams {
   fallbackDescriptionHtml: string;
   fallbackTags: string[];
   fallbackAltText: string;
+  bypassCache?: boolean;
 }
 
 export interface GenerateQueueItemSeoResult {
@@ -50,7 +51,8 @@ export async function generateQueueItemSeo(
         (await getStorage().getBuffer(params.designImagePath!));
       const resized = await sharp(rawBuf, { limitInputPixels: false })
         .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
-        .webp({ quality: 82 })
+        .flatten({ background: { r: 209, g: 213, b: 219 } })
+        .webp({ quality: 85 })
         .toBuffer();
       designImageBase64 = resized.toString("base64");
       designImageMimeType = "image/webp";
@@ -59,8 +61,13 @@ export async function generateQueueItemSeo(
     }
   }
 
+  const cleanDesignName =
+    params.designName
+      .replace(/[\s_-]*(?:ver[\s_-]*)?(?:s[aá]ng|t[oố]i|light|dark)$/i, "")
+      .trim() || params.designName;
+
   const cacheInput = {
-    designName: params.designName,
+    designName: cleanDesignName,
     productType: params.productType,
     colors: params.selectedColors,
     placement: "FRONT",
@@ -77,7 +84,7 @@ export async function generateQueueItemSeo(
     params.aiConfig.model,
     params.aiConfig.systemPrompt,
   );
-  const cached = await getCachedContent(cacheKey);
+  const cached = params.bypassCache ? null : await getCachedContent(cacheKey);
   const content = cached
     ? cached
     : await Promise.race([

@@ -20,6 +20,24 @@ export class AnthropicProvider implements ContentGenerator {
   ) {}
 
   async generate(input: ContentInput): Promise<ContentOutput> {
+    const userPrompt = buildListingUserPrompt(input);
+    const userContent = input.designImageBase64
+      ? [
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: input.designImageMimeType || "image/webp",
+              data: input.designImageBase64,
+            },
+          },
+          {
+            type: "text",
+            text: userPrompt,
+          },
+        ]
+      : userPrompt;
+
     const response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -29,12 +47,12 @@ export class AnthropicProvider implements ContentGenerator {
       },
       body: JSON.stringify({
         model: this.modelName,
-        max_tokens: 1600,
+        max_tokens: 2400,
         system: this.systemPrompt,
         messages: [
           {
             role: "user",
-            content: buildListingUserPrompt(input),
+            content: userContent,
           },
         ],
       }),

@@ -22,6 +22,16 @@ export class OpenAiProvider implements ContentGenerator {
   ) {}
 
   async generate(input: ContentInput): Promise<ContentOutput> {
+    const userParts: Array<Record<string, unknown>> = [];
+    if (input.designImageBase64) {
+      const mime = input.designImageMimeType || "image/webp";
+      userParts.push({
+        type: "input_image",
+        image_url: `data:${mime};base64,${input.designImageBase64}`,
+      });
+    }
+    userParts.push({ type: "input_text", text: buildListingUserPrompt(input) });
+
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: {
@@ -37,10 +47,10 @@ export class OpenAiProvider implements ContentGenerator {
           },
           {
             role: "user",
-            content: [{ type: "input_text", text: buildListingUserPrompt(input) }],
+            content: userParts,
           },
         ],
-        max_output_tokens: 1600,
+        max_output_tokens: 2400,
         text: {
           format: {
             type: "json_schema",

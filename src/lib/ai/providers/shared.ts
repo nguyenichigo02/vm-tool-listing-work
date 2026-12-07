@@ -16,7 +16,7 @@ export const POD_LISTING_JSON_SCHEMA = {
     },
     description: {
       type: "string",
-      description: "HTML product description, 150-200 words.",
+      description: "Rich 6-part HTML product description (~280-400 words) matching the exact sample format.",
     },
     tags: {
       type: "array",
@@ -50,13 +50,14 @@ export const ORGANIZATION_JSON_SCHEMA = {
 } as const;
 
 export function buildListingUserPrompt(input: ContentInput): string {
-  return `Please generate content for the following product:
-Design Name: ${input.designName}
+  return `Please generate high-converting Shopify POD listing content for the following product.
+${input.designImageBase64 ? "An image of the actual design artwork is attached — inspect every visual detail, text, colors, and style carefully and describe it accurately.\n" : ""}Design Name: ${input.designName}
 Product Type: ${input.productType}
 Placement: ${input.placement}
 Colors: ${input.colors.join(", ")}
 
-Return only JSON matching the required schema.`;
+Follow the EXACT 6-part HTML description structure and gold-standard sample format in the system prompt.
+Return ONLY valid JSON matching the required schema (title, description, tags, altText).`;
 }
 
 export function buildOrganizationUserPrompt(input: ProductOrganizationInput): string {
