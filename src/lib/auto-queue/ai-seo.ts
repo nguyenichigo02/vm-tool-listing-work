@@ -50,9 +50,9 @@ export async function generateQueueItemSeo(
         params.designImageBuffer ??
         (await getStorage().getBuffer(params.designImagePath!));
       const resized = await sharp(rawBuf, { limitInputPixels: false })
-        .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
+        .resize({ width: 512, height: 512, fit: "inside", withoutEnlargement: true })
         .flatten({ background: { r: 209, g: 213, b: 219 } })
-        .webp({ quality: 85 })
+        .webp({ quality: 75 })
         .toBuffer();
       designImageBase64 = resized.toString("base64");
       designImageMimeType = "image/webp";
@@ -71,6 +71,7 @@ export async function generateQueueItemSeo(
     productType: params.productType,
     colors: params.selectedColors,
     placement: "FRONT",
+    descriptionOnly: true,
   };
   const input = {
     ...cacheInput,

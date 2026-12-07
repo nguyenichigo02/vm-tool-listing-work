@@ -38,6 +38,16 @@ export class AnthropicProvider implements ContentGenerator {
         ]
       : userPrompt;
 
+    const systemBlock = this.systemPrompt
+      ? [
+          {
+            type: "text",
+            text: this.systemPrompt,
+            cache_control: { type: "ephemeral" },
+          },
+        ]
+      : undefined;
+
     const response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -47,8 +57,8 @@ export class AnthropicProvider implements ContentGenerator {
       },
       body: JSON.stringify({
         model: this.modelName,
-        max_tokens: 2400,
-        system: this.systemPrompt,
+        max_tokens: input.descriptionOnly ? 1800 : 2400,
+        ...(systemBlock ? { system: systemBlock } : {}),
         messages: [
           {
             role: "user",

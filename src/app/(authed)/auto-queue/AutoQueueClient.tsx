@@ -232,6 +232,7 @@ export default function AutoQueueClient() {
   // Per-card active preview shirt color (defaults to item.selectedColors[0])
   const [previewColorByItemId, setPreviewColorByItemId] = useState<Record<string, string>>({});
   const [lastSyncErrors, setLastSyncErrors] = useState<string[]>([]);
+  const [seoProgress, setSeoProgress] = useState<{ done: number; total: number } | null>(null);
 
   const patchItemsInState = useCallback((updatedList: QueueItemDto[]) => {
     if (updatedList.length === 0) return;
@@ -769,46 +770,72 @@ export default function AutoQueueClient() {
   async function handleGenerateAiSeo(ids: string[]) {
     if (!storeId || ids.length === 0) return;
     setBusy(true);
+    const CHUNK_SIZE = 5;
+    let totalGenerated = 0;
+    let totalCacheHits = 0;
+    let lastProvider = "";
+    let lastModel = "";
+    const allErrors: string[] = [];
+    let processed = 0;
+
+    setSeoProgress({ done: 0, total: ids.length });
     try {
-      const res = await fetch("/api/auto-queue/generate-content", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ storeId, itemIds: ids }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Không tạo được AI SEO Content");
-      const errList = Array.isArray(json.errors) ? (json.errors as string[]) : [];
-      if (json.generatedCount === 0 && errList.length > 0) {
-        toast.error(`AI SEO thất bại (${json.provider}/${json.model}): ${errList[0]}`);
-      } else if (errList.length > 0) {
+      for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+        const chunk = ids.slice(i, i + CHUNK_SIZE);
+        const res = await fetch("/api/auto-queue/generate-content", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ storeId, itemIds: chunk }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || "Không tạo được AI SEO Content");
+
+        totalGenerated += Number(json.generatedCount ?? 0);
+        totalCacheHits += Number(json.cacheHits ?? 0);
+        if (json.provider) lastProvider = String(json.provider);
+        if (json.model) lastModel = String(json.model);
+        if (Array.isArray(json.errors)) {
+          allErrors.push(...(json.errors as string[]));
+        }
+
+        if (Array.isArray(json.updatedItems) && json.updatedItems.length > 0) {
+          const updatedList = json.updatedItems as QueueItemDto[];
+          patchItemsInState(updatedList);
+          if (editingItem) {
+            const match = updatedList.find((u) => u.id === editingItem.id);
+            if (match) {
+              setEditingItem(match);
+              setEditDescHtml(match.descriptionHtml || "");
+              setEditTags([...(match.tags || [])]);
+              setEditCollections([...(match.collections || [])]);
+              setEditAltText(match.altText || "");
+            }
+          }
+        }
+
+        processed += chunk.length;
+        setSeoProgress({ done: processed, total: ids.length });
+      }
+
+      const modelLabel = lastProvider && lastModel ? `${lastProvider}/${lastModel}` : "AI";
+      if (totalGenerated === 0 && allErrors.length > 0) {
+        toast.error(`AI SEO thất bại (${modelLabel}): ${allErrors[0]}`);
+      } else if (allErrors.length > 0) {
         toast.warning(
-          `Đã tạo AI SEO cho ${json.generatedCount} mẫu, nhưng có ${errList.length} lỗi: ${errList[0]}`,
+          `Đã tạo AI SEO cho ${totalGenerated} mẫu, nhưng có ${allErrors.length} lỗi: ${allErrors[0]}`,
         );
       } else {
         toast.success(
-          `Đã sync AI SEO cho ${json.generatedCount} mẫu (${json.provider}/${json.model}${json.cacheHits ? ` · ${json.cacheHits} cache` : ""})`,
+          `Đã sync AI SEO cho ${totalGenerated} mẫu (${modelLabel}${totalCacheHits ? ` · ${totalCacheHits} cache` : ""})`,
         );
       }
-      if (Array.isArray(json.updatedItems) && json.updatedItems.length > 0) {
-        const updatedList = json.updatedItems as QueueItemDto[];
-        patchItemsInState(updatedList);
-        // If modal is open for one of the updated items, refresh modal fields live without closing
-        if (editingItem) {
-          const match = updatedList.find((u) => u.id === editingItem.id);
-          if (match) {
-            setEditingItem(match);
-            setEditDescHtml(match.descriptionHtml || "");
-            setEditTags([...(match.tags || [])]);
-            setEditCollections([...(match.collections || [])]);
-            setEditAltText(match.altText || "");
-          }
-        }
-      } else {
+      if (totalGenerated === 0 && allErrors.length === 0) {
         await fetchQueue(storeId, { silent: true });
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi chạy AI SEO");
     } finally {
+      setSeoProgress(null);
       setBusy(false);
     }
   }
@@ -1235,7 +1262,16 @@ export default function AutoQueueClient() {
                     onClick={() => void handleGenerateAiSeo([...selectedIds])}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-700 disabled:opacity-50"
                   >
-                    <Sparkles size={14} /> Sync AI SEO ({selectedIds.size})
+                    {seoProgress ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" /> Đang viết SEO {seoProgress.done}/
+                        {seoProgress.total}...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={14} /> Sync AI SEO ({selectedIds.size})
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"

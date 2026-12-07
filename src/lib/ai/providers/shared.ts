@@ -50,14 +50,20 @@ export const ORGANIZATION_JSON_SCHEMA = {
 } as const;
 
 export function buildListingUserPrompt(input: ContentInput): string {
+  const schemaInstruction = input.descriptionOnly
+    ? `Follow the EXACT 6-part HTML description structure and gold-standard sample format in the system prompt.
+Return ONLY valid JSON: {"title": "", "description": "<full 6-part HTML>", "tags": [], "altText": ""}.
+Do NOT spend tokens generating tags, title, or altText — focus 100% on writing the rich 6-part HTML description.`
+    : `Follow the EXACT 6-part HTML description structure and gold-standard sample format in the system prompt.
+Return ONLY valid JSON matching the required schema (title, description, tags, altText).`;
+
   return `Please generate high-converting Shopify POD listing content for the following product.
 ${input.designImageBase64 ? "An image of the actual design artwork is attached — inspect every visual detail, text, colors, and style carefully and describe it accurately.\n" : ""}Design Name: ${input.designName}
 Product Type: ${input.productType}
 Placement: ${input.placement}
 Colors: ${input.colors.join(", ")}
 
-Follow the EXACT 6-part HTML description structure and gold-standard sample format in the system prompt.
-Return ONLY valid JSON matching the required schema (title, description, tags, altText).`;
+${schemaInstruction}`;
 }
 
 export function buildOrganizationUserPrompt(input: ProductOrganizationInput): string {

@@ -10,7 +10,7 @@ import { prisma } from "@/lib/db";
 
 const generateSchema = z.object({
   storeId: z.string().min(1),
-  itemIds: z.array(z.string().min(1)).min(1).max(20),
+  itemIds: z.array(z.string().min(1)).min(1).max(50),
 });
 
 export async function POST(request: Request) {
@@ -79,8 +79,11 @@ export async function POST(request: Request) {
   const errors: string[] = [];
   const updatedItems: Array<Record<string, unknown>> = [];
 
-  for (const item of items) {
-    if (item.status === "APPROVED") continue;
+  const editableItems = items.filter((item) => item.status !== "APPROVED");
+  const AI_SEO_CONCURRENCY = 5;
+  let nextIdx = 0;
+
+  const processItem = async (item: (typeof editableItems)[number]) => {
     const tpl = item.templateId ? templateMap.get(item.templateId) : null;
     const productType = tpl?.blueprintTitle || tpl?.name || "Unisex T-Shirt";
 
@@ -170,7 +173,16 @@ export async function POST(request: Request) {
       const parsedErr = parseAIError(err);
       errors.push(`${item.sheetRowKey}: ${parsedErr.userMessage}`);
     }
-  }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(AI_SEO_CONCURRENCY, editableItems.length) }, async () => {
+      while (nextIdx < editableItems.length) {
+        const current = editableItems[nextIdx++];
+        if (current) await processItem(current);
+      }
+    }),
+  );
 
   return NextResponse.json({
     generatedCount,
