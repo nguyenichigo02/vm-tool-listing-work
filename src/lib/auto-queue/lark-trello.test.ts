@@ -130,7 +130,29 @@ test("deriveStoreInitials and matchLarkTableForStore map all stores to their Lis
   assert.equal(matchLarkTableForStore("tuyen", tables), null);
 });
 
-test("parseLarkPendingRow detects AI design column (select/checkbox) and allows filename fallback when title is blank", () => {
+test("parseLarkPendingRow detects Track AI Des column and other AI columns (select/checkbox)", () => {
+  const trackAiDesRow = parseLarkPendingRow("recTllAi1", {
+    Idea: "Weekend Mahjong Cat",
+    "Store Title Name": "Weekend Mahjong Cat T-shirt",
+    "Listing Status": "Cần list",
+    "Link Design": "https://drive.google.com/drive/folders/1cKXzZY5TD2dXYRh_hbao2AsbmLEsGACu",
+    "Track AI Des": "AI",
+  });
+  assert.ok(trackAiDesRow);
+  assert.equal(trackAiDesRow.isAiDesign, true);
+  assert.equal(trackAiDesRow.designFlowTag, "AI");
+  assert.equal(trackAiDesRow.hasExplicitTitle, true);
+
+  const trackAiDesEmptyRow = parseLarkPendingRow("recTllStd1", {
+    Idea: "Old Fashioneds",
+    "Store Title Name": "Old Fashioneds T-shirt",
+    "Listing Status": "Cần list",
+    "Link Design": "https://drive.google.com/drive/folders/1cKXzZY5TD2dXYRh_hbao2AsbmLEsGACu",
+    "Track AI Des": "",
+  });
+  assert.ok(trackAiDesEmptyRow);
+  assert.equal(trackAiDesEmptyRow.isAiDesign, false);
+
   const aiSelectRow = parseLarkPendingRow("recAi1", {
     "Listing Status": "Cần list",
     "Link Design": "https://drive.google.com/drive/folders/1cKXzZY5TD2dXYRh_hbao2AsbmLEsGACu",

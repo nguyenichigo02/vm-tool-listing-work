@@ -40,9 +40,13 @@ function decodeHtmlEntities(input: string): string {
 
 function normalizeForMatch(value: string): string {
   return value
+    .replace(/\.(?:png|jpe?g|webp)$/i, "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
+    .replace(/^ver[\s_-]*(?:sang|toi)[\s_-]+/i, "")
+    .replace(/[\s_-]+ver[\s_-]*(?:sang|toi)$/i, "")
+    .replace(/\b(?:unisex\s+)?(?:graphic\s+)?(?:t[\s-]?shirts?|tees?)\b/gi, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
@@ -426,15 +430,18 @@ export async function fetchGoogleDriveTransparentPngs(params: {
     }
   }
 
-  // Prefer filenames matching the idea title
-  const sorted = candidates.sort((a, b) => {
-    const aKey = normalizeForMatch(a.name);
-    const bKey = normalizeForMatch(b.name);
-    const aMatch = Boolean(titleKey && aKey && (aKey.includes(titleKey) || titleKey.includes(aKey)));
-    const bMatch = Boolean(titleKey && bKey && (bKey.includes(titleKey) || titleKey.includes(bKey)));
-    if (aMatch !== bMatch) return aMatch ? -1 : 1;
-    return 0;
-  });
+  // Prefer filenames matching the idea title; if any files in a multi-design folder match,
+  // restrict downloads to those matched files so we never mix light/dark variants across designs.
+  const matchedCandidates = titleKey
+    ? candidates.filter((c) => {
+        const key = normalizeForMatch(c.name);
+        return Boolean(key && (key === titleKey || key.includes(titleKey) || titleKey.includes(key)));
+      })
+    : [];
+  const sorted =
+    matchedCandidates.length > 0
+      ? matchedCandidates
+      : candidates.sort((a, b) => a.name.localeCompare(b.name));
 
   const valid: DriveTransparentPng[] = [];
   const batchList = sorted.slice(0, 12);

@@ -178,6 +178,9 @@ function getLarkFieldText(fields: Record<string, unknown>, candidates: string[])
 }
 
 const AI_FLOW_COLUMN_CANDIDATES = [
+  "track ai des",
+  "track ai design",
+  "track ai",
   "design flow",
   "flow",
   "design type",
