@@ -20,12 +20,18 @@ const TRELLO_API_BASE = "https://api.trello.com/1";
 export interface LarkPendingRow {
   recordId: string;
   ideaTitle: string;
+  /** False when Store Title Name / Idea Title is blank (so sync falls back to PNG filename). */
+  hasExplicitTitle: boolean;
   linkDesign: string | null;
   designStatus: string;
   note: string | null;
   collection: string | null;
   listingStatus: string;
   storeTitleNote: string | null;
+  /** Raw text from dedicated AI/Flow column if present (e.g. "AI", "Mẫu AI", "Standard"). */
+  designFlowTag: string | null;
+  /** True when the row is explicitly flagged as an AI design via column or note. */
+  isAiDesign: boolean;
 }
 
 export interface LarkBitableTable {
@@ -171,10 +177,75 @@ function getLarkFieldText(fields: Record<string, unknown>, candidates: string[])
   return key ? extractLarkText(fields[key]) : "";
 }
 
+const AI_FLOW_COLUMN_CANDIDATES = [
+  "design flow",
+  "flow",
+  "design type",
+  "loại design",
+  "loai design",
+  "loại mẫu",
+  "loai mau",
+  "mẫu ai",
+  "mau ai",
+  "ai design",
+  "ai",
+  "nguồn design",
+  "nguon design",
+  "source",
+  "type",
+  "phân loại",
+  "phan loai",
+];
+
+const AI_MARKER_RE =
+  /(?:^|\b)(?:ai(?:[\s_-]*(?:design|gen|upscale|scale|flow))?|m[aẫ]u[\s_-]*ai|need[\s_-]*upscale|1000x1200)(?:\b|$)/i;
+
+function detectLarkAiFlow(
+  fields: Record<string, unknown>,
+  note: string | null,
+  storeTitleNote: string | null,
+): { designFlowTag: string | null; isAiDesign: boolean } {
+  const flowKey = findLarkFieldKey(fields, AI_FLOW_COLUMN_CANDIDATES);
+  let designFlowTag: string | null = null;
+  let isAiFromCol = false;
+
+  if (flowKey) {
+    const raw = fields[flowKey];
+    if (typeof raw === "boolean") {
+      if (raw) {
+        designFlowTag = "AI";
+        isAiFromCol = true;
+      }
+    } else {
+      const text = extractLarkText(raw);
+      if (text) {
+        designFlowTag = text;
+        if (
+          AI_MARKER_RE.test(text) ||
+          /^(?:yes|true|có|co|x|1)$/i.test(text.trim())
+        ) {
+          isAiFromCol = true;
+        }
+      }
+    }
+  }
+
+  const isAiFromNote = Boolean(
+    (note && AI_MARKER_RE.test(note)) || (storeTitleNote && AI_MARKER_RE.test(storeTitleNote)),
+  );
+
+  return {
+    designFlowTag,
+    isAiDesign: isAiFromCol || isAiFromNote,
+  };
+}
+
 /**
  * Parse a single Lark Bitable record into a pending Auto Queue row.
  * Supports both legacy Tracking tables (`Idea Title` + `Design Status = Done` + `Note`)
  * and per-store `* Listing` tables (`Store Title Name` + `NOTE` + `Link Design`, no `Design Status`).
+ * Also detects AI Design rows via a dedicated column (e.g. `Mẫu AI`, `Loại Design`, `Design Flow`, `AI`)
+ * or Note, and allows empty titles when `Link Design` is provided (falling back to PNG filename).
  */
 export function parseLarkPendingRow(
   recordId: string,
@@ -187,6 +258,7 @@ export function parseLarkPendingRow(
   const storeTitleVal = storeTitleKey ? extractLarkText(f[storeTitleKey]) : "";
   const ideaCodeVal = getLarkFieldText(f, ["idea"]);
 
+  const hasExplicitTitle = Boolean(explicitIdeaTitle || storeTitleVal);
   const ideaTitle = explicitIdeaTitle || storeTitleVal || ideaCodeVal;
   const storeTitleNote = explicitIdeaTitle && storeTitleVal ? storeTitleVal : null;
 
@@ -197,6 +269,7 @@ export function parseLarkPendingRow(
   const listingStatus = getLarkFieldText(f, ["listing status", "status"]);
   const note = getLarkFieldText(f, ["note", "notes", "ghi chú"]) || null;
   const collection = getLarkFieldText(f, ["collection", "collections"]) || null;
+  const { designFlowTag, isAiDesign } = detectLarkAiFlow(f, note, storeTitleNote);
 
   const mustCheckDesignStatus =
     options?.requireDesignStatus !== undefined
@@ -207,20 +280,23 @@ export function parseLarkPendingRow(
     : Boolean(linkDesign);
   const needsListing = listingStatus.normalize("NFC").trim().toLowerCase() === "cần list";
 
-  // Focus on 2D T-shirts: skip all-over blouses, totes... (listed manually for now)
-  if (!ideaTitle || !isDesignDone || !needsListing || isNonTshirtCollection(collection)) {
+  // Allow rows without explicit title when Link Design exists (filename will be used as title)
+  if ((!ideaTitle && !linkDesign) || !isDesignDone || !needsListing || isNonTshirtCollection(collection)) {
     return null;
   }
 
   return {
     recordId,
-    ideaTitle,
+    ideaTitle: ideaTitle || recordId,
+    hasExplicitTitle,
     linkDesign,
     designStatus,
     note,
     collection,
     listingStatus,
     storeTitleNote,
+    designFlowTag,
+    isAiDesign,
   };
 }
 

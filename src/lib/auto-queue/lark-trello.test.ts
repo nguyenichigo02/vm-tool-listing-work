@@ -129,3 +129,34 @@ test("deriveStoreInitials and matchLarkTableForStore map all stores to their Lis
   assert.equal(matchLarkTableForStore("Hooktasy", tables), null);
   assert.equal(matchLarkTableForStore("tuyen", tables), null);
 });
+
+test("parseLarkPendingRow detects AI design column (select/checkbox) and allows filename fallback when title is blank", () => {
+  const aiSelectRow = parseLarkPendingRow("recAi1", {
+    "Listing Status": "Cần list",
+    "Link Design": "https://drive.google.com/drive/folders/1cKXzZY5TD2dXYRh_hbao2AsbmLEsGACu",
+    "Loại Design": "Mẫu AI",
+  });
+  assert.ok(aiSelectRow);
+  assert.equal(aiSelectRow.isAiDesign, true);
+  assert.equal(aiSelectRow.designFlowTag, "Mẫu AI");
+  assert.equal(aiSelectRow.hasExplicitTitle, false);
+
+  const aiCheckboxRow = parseLarkPendingRow("recAi2", {
+    "Store Title Name": "Mahj Talk",
+    "Listing Status": "Cần list",
+    "Link Design": "https://trello.com/c/abc12345",
+    "Mẫu AI": true,
+  });
+  assert.ok(aiCheckboxRow);
+  assert.equal(aiCheckboxRow.isAiDesign, true);
+  assert.equal(aiCheckboxRow.hasExplicitTitle, true);
+
+  const stdRow = parseLarkPendingRow("recStd1", {
+    "Store Title Name": "Cat Walk",
+    "Listing Status": "Cần list",
+    "Link Design": "https://trello.com/c/abc12346",
+    "Loại Design": "Standard",
+  });
+  assert.ok(stdRow);
+  assert.equal(stdRow.isAiDesign, false);
+});

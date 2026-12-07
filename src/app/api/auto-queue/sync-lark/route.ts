@@ -15,10 +15,12 @@ import {
   parseTrelloShortLink,
 } from "@/lib/auto-queue/lark-trello";
 import {
-  computeMaxColorsForSizes,
   evaluatePreflightGates,
+  filterDarkColors,
+  filterLightColors,
 } from "@/lib/auto-queue/preflight";
 import {
+  extractDarkPairBase,
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
   getTemplateWizardDefaults,
@@ -494,6 +496,9 @@ export async function POST(request: Request) {
 
     let primaryRawBuffer: Buffer | undefined;
     let darkRawBuffer: Buffer | undefined;
+    let resolvedTitle = row.ideaTitle;
+    let isDarkOnly = false;
+    let isLightOnly = false;
 
     if (!design && ((shortLink && trelloKey && trelloToken) || directDriveRefs.length > 0)) {
       try {
@@ -503,13 +508,13 @@ export async function POST(request: Request) {
                 shortLink,
                 apiKey: trelloKey,
                 token: trelloToken,
-                ideaTitle: row.ideaTitle,
+                ideaTitle: row.hasExplicitTitle ? row.ideaTitle : undefined,
                 extraDriveTexts: [row.linkDesign, row.note, row.storeTitleNote],
               })
             : (
                 await fetchGoogleDriveTransparentPngs({
                   refs: directDriveRefs,
-                  ideaTitle: row.ideaTitle,
+                  ideaTitle: row.hasExplicitTitle ? row.ideaTitle : undefined,
                 })
               ).images;
         if (attachments.length === 0) {
@@ -523,6 +528,13 @@ export async function POST(request: Request) {
         primaryRawBuffer = primary.buffer;
         darkRawBuffer = darkAtt?.buffer;
 
+        const parsedPrimaryName = extractDarkPairBase(primary.name);
+        if (!row.hasExplicitTitle && parsedPrimaryName.displayName) {
+          resolvedTitle = parsedPrimaryName.displayName;
+        }
+        isDarkOnly = !darkAtt && (primary.isDark || parsedPrimaryName.mode === "dark");
+        isLightOnly = !darkAtt && parsedPrimaryName.mode === "light";
+
         const meta = await sharp(primary.buffer, { limitInputPixels: false }).metadata();
         const width = meta.width || 1000;
         const height = meta.height || 1200;
@@ -532,12 +544,19 @@ export async function POST(request: Request) {
         const designKey = `designs/lark-png/${row.recordId}_${ts}.png`;
         await storage.putBuffer(designKey, primary.buffer, primary.mimeType);
 
+        const primaryDesignName =
+          darkAtt || isLightOnly
+            ? `${resolvedTitle}_ver sang`
+            : isDarkOnly
+              ? `${resolvedTitle}_ver toi`
+              : resolvedTitle;
+
         design = await prisma.design.create({
           data: {
             tenantId: session.tenantId,
             storeId,
             ownerUserId: session.id,
-            name: darkAtt ? `${row.ideaTitle}_ver sang` : row.ideaTitle,
+            name: primaryDesignName,
             originalFilename: primary.name,
             storagePath: designKey,
             previewPath: designKey,
@@ -563,7 +582,7 @@ export async function POST(request: Request) {
               tenantId: session.tenantId,
               storeId,
               ownerUserId: session.id,
-              name: `${row.ideaTitle}_ver toi`,
+              name: `${resolvedTitle}_ver toi`,
               originalFilename: darkAtt.name,
               storagePath: darkKey,
               previewPath: darkKey,
@@ -591,30 +610,47 @@ export async function POST(request: Request) {
       return;
     }
 
-    // Apply negative color rules like "no Black" from Lark columns
+    // Apply negative color rules like "no Black" from Lark columns, then match artwork tone if single-variant
     const excluded = parseExcludedColorsFromNote(row.note, row.storeTitleNote);
-    const filteredColors =
+    const baseColors =
       excluded.length > 0
         ? defaultColorNames.filter((c) => !excluded.includes(c.toLowerCase()))
         : defaultColorNames;
-    const selectedColors = filteredColors.length > 0 ? filteredColors : defaultColorNames.slice(0, 1);
+    const allStoreColorNames = storeColors.map((c) => c.name);
+    let toneMatchedColors = baseColors;
+    if (!hasDarkPair && isDarkOnly) {
+      toneMatchedColors = filterDarkColors(baseColors, toneMap, allStoreColorNames).slice(
+        0,
+        maxColors,
+      );
+    } else if (!hasDarkPair && isLightOnly) {
+      toneMatchedColors = filterLightColors(baseColors, toneMap, allStoreColorNames).slice(
+        0,
+        maxColors,
+      );
+    }
+    const selectedColors =
+      toneMatchedColors.length > 0 ? toneMatchedColors : defaultColorNames.slice(0, 1);
 
-    const title = buildTshirtTitle(row.ideaTitle);
+    const title = buildTshirtTitle(resolvedTitle);
     const defaultCollections = [...templateDefaultCollections];
     let descriptionHtml = formatDescriptionHtml(
-      `<p>Original <strong>${row.ideaTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
+      `<p>Original <strong>${resolvedTitle}</strong> graphic artwork printed on soft unisex cotton tee.</p>`,
     );
     const tags = [...templateDefaultTags];
     const collections = defaultCollections;
     let altText = "";
     let aiGenerated = false;
 
-    const combinedNote = [row.note, row.storeTitleNote].filter(Boolean).join(" | ") || null;
-    const flowType = detectDesignFlow({
-      width: design.width,
-      height: design.height,
-      sheetNote: combinedNote,
-    });
+    const combinedNote =
+      [row.designFlowTag, row.note, row.storeTitleNote].filter(Boolean).join(" | ") || null;
+    const flowType = row.isAiDesign
+      ? "AI_UPSCALE"
+      : detectDesignFlow({
+          width: design.width,
+          height: design.height,
+          sheetNote: combinedNote,
+        });
 
     let effectiveDpi = design.dpi;
     let scaleMetadata: ScaleMetadata = {
@@ -678,7 +714,7 @@ export async function POST(request: Request) {
                 targetDpi: scaled.dpi,
                 engine: scaled.engine,
                 scaledStoragePath: scaledKey,
-                summary: `${primaryDesignRef.width}x${primaryDesignRef.height} -> ${scaled.width}x${scaled.height} (${scaled.dpi}DPI · ${scaled.engine})`,
+                summary: `${primaryDesignRef.width}x${primaryDesignRef.height} -> ${scaled.width}x${scaled.height} (${scaled.dpi}DPI${flowType === "AI_UPSCALE" ? " · sát lề trên" : ""} · ${scaled.engine})`,
               };
             } catch (err) {
               console.warn("[LarkSync] Upscale fallback warning:", err);
@@ -722,7 +758,7 @@ export async function POST(request: Request) {
                 tenantId: session.tenantId,
                 generator: aiProviderInfo.generator,
                 aiConfig: aiProviderInfo.config,
-                designName: row.ideaTitle,
+                designName: resolvedTitle,
                 designImagePath: primaryDesignRef.storagePath,
                 designImageBuffer: primaryRawBuffer,
                 productType: productTypeForAi,
@@ -737,7 +773,7 @@ export async function POST(request: Request) {
               aiGenerated = true;
             } catch (aiErr) {
               const parsedAiErr = parseAIError(aiErr);
-              errors.push(`${row.ideaTitle} (AI SEO): ${parsedAiErr.userMessage}`);
+              errors.push(`${resolvedTitle} (AI SEO): ${parsedAiErr.userMessage}`);
             }
           })()
         : Promise.resolve(),
@@ -750,6 +786,7 @@ export async function POST(request: Request) {
       selectedColors,
       colorToneMap: toneMap,
       hasDarkPair,
+      isDarkOnly,
       trademarkBlacklist: config.trademarkBlacklist,
       retailPriceUsd: defaultPrice,
       costPriceUsd: wizardDefaults.estimatedCostUsd,

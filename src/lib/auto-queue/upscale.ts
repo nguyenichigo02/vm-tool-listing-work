@@ -21,7 +21,8 @@ export interface ScaleMetadata {
   summary: string;
 }
 
-const AI_UPSCALE_NOTE_RE = /(?:ai[_\-\s]?(?:gen|upscale|scale)|need[_\-\s]?upscale|1000x1200)/i;
+const AI_UPSCALE_NOTE_RE =
+  /(?:^|\b)(?:ai(?:[_\-\s]?(?:design|gen|upscale|scale|flow))?|m[aẫ]u[_\-\s]?ai|need[_\-\s]?upscale|1000x1200)(?:\b|$)/i;
 export const STANDARD_MIN_DIMENSION_PX = 3000;
 export const DEFAULT_PRINT_WIDTH = 4200;
 export const DEFAULT_PRINT_HEIGHT = 4800;
