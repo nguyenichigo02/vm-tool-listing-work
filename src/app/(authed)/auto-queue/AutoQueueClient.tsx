@@ -19,6 +19,7 @@ import {
   Sparkles,
   Trash2,
   TrendingUp,
+  Upload,
   Wand2,
   X,
   Zap,
@@ -276,6 +277,7 @@ export default function AutoQueueClient() {
   const [catalogSearch, setCatalogSearch] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<"missing" | "single" | "all">("missing");
   const [refreshingLive, setRefreshingLive] = useState(false);
+  const [uploadingCatalogDesignId, setUploadingCatalogDesignId] = useState<string | null>(null);
   // Per-card active preview shirt color (defaults to item.selectedColors[0])
   const [previewColorByItemId, setPreviewColorByItemId] = useState<Record<string, string>>({});
   const [lastSyncErrors, setLastSyncErrors] = useState<string[]>([]);
@@ -919,7 +921,14 @@ export default function AutoQueueClient() {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Không clone được Catalog");
+      if (!res.ok) {
+        if (res.status === 404) {
+          throw new Error(
+            "Không tìm thấy sẵn file design trong thư viện tool — vui lòng upload đúng design để tiếp tục.",
+          );
+        }
+        throw new Error(json.error || "Không clone được Catalog");
+      }
       if (json.clonedCount === 0) {
         toast.info("Các catalog đã chọn đã có sẵn trong Hàng đợi duyệt lô rồi!");
       } else {
@@ -938,6 +947,56 @@ export default function AutoQueueClient() {
       toast.error(err instanceof Error ? err.message : "Lỗi clone Catalog");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleUploadMissingCatalogDesign(winner: WinnerDto, files: FileList | null) {
+    if (!storeId || !files || files.length === 0) return;
+    setUploadingCatalogDesignId(winner.listingId);
+    try {
+      const baseTitle = winner.title
+        .replace(
+          /\b(?:comfort\s*colors(?:\s*1717)?|lady\s*v[\s-]*neck|women'?s?\s*(?:v[\s-]*neck|t[\s-]?shirt|tee|shirt)|v[\s-]*neck|long\s*sleeve|sweatshirt|crewneck|hoodie|tank\s*top|unisex\s*(?:graphic\s*)?(?:t[\s-]?shirt|tee|shirt)|graphic\s*(?:t[\s-]?shirt|tee)|t[\s-]?shirt|tee|shirt)\b/gi,
+          "",
+        )
+        .replace(/\s{2,}/g, " ")
+        .trim() || winner.title.trim();
+
+      let uploadedCount = 0;
+      for (const file of Array.from(files)) {
+        const lowerFile = file.name.toLowerCase();
+        const isDark = /(?:ver[\s_-]*t[oố]i|[\s_-]dark)(?:\.[^.]+)?$/i.test(lowerFile);
+        const isLight = /(?:ver[\s_-]*s[aá]ng|[\s_-]light)(?:\.[^.]+)?$/i.test(lowerFile);
+        const targetName = isDark
+          ? `${baseTitle}_ver toi`
+          : isLight
+            ? `${baseTitle}_ver sang`
+            : baseTitle;
+
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("storeId", storeId);
+        formData.append("name", targetName);
+
+        const res = await fetch("/api/designs/upload", {
+          method: "POST",
+          body: formData,
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || `Không upload được file ${file.name}`);
+        }
+        uploadedCount++;
+      }
+
+      toast.success(
+        `Đã upload ${uploadedCount} file design cho "${baseTitle}" — bạn có thể chọn catalog & bấm Lưu ngay!`,
+      );
+      await fetchQueue(storeId, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi upload design");
+    } finally {
+      setUploadingCatalogDesignId(null);
     }
   }
 
@@ -2389,6 +2448,11 @@ export default function AutoQueueClient() {
                                 checked={checked}
                                 onChange={(e) => {
                                   const isChecked = e.target.checked;
+                                  if (isChecked && w.canClone === false) {
+                                    toast.warning(
+                                      "Không tìm thấy sẵn design trong thư viện tool — vui lòng upload đúng file design để tiếp tục.",
+                                    );
+                                  }
                                   const next = isChecked
                                     ? [...picked, tpl.id]
                                     : picked.filter((x) => x !== tpl.id);
@@ -2582,12 +2646,43 @@ export default function AutoQueueClient() {
                   </div>
 
                   {w.canClone === false ? (
-                    <span
-                      title="Sản phẩm này được phát hiện trực tiếp từ Shopify nhưng chưa có file design trong thư viện tool"
-                      className="rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
-                    >
-                      Chưa có design trong tool
-                    </span>
+                    <div className="flex flex-col items-end gap-2">
+                      <div className="flex max-w-[300px] items-start gap-1.5 rounded-lg border border-amber-400/60 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600" />
+                        <span>
+                          <strong>Không tìm thấy sẵn design</strong> trong thư viện tool — vui lòng
+                          upload đúng file design để tiếp tục.
+                        </span>
+                      </div>
+                      <label
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700 ${
+                          uploadingCatalogDesignId === w.listingId ? "pointer-events-none opacity-60" : ""
+                        }`}
+                        title="Chọn 1 file PNG/JPG (hoặc chọn cả 2 file ver sang + ver toi)"
+                      >
+                        {uploadingCatalogDesignId === w.listingId ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Upload size={14} />
+                        )}
+                        <span>
+                          {uploadingCatalogDesignId === w.listingId
+                            ? "Đang upload..."
+                            : "Upload design để tiếp tục"}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg"
+                          multiple
+                          className="hidden"
+                          disabled={uploadingCatalogDesignId === w.listingId}
+                          onChange={(e) => {
+                            void handleUploadMissingCatalogDesign(w, e.target.files);
+                            e.currentTarget.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
                   ) : (
                     <button
                       type="button"
