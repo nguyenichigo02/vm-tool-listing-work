@@ -20,6 +20,31 @@ corepack enable >/dev/null 2>&1 || true
 if command -v dnf >/dev/null 2>&1; then
   dnf install -y unzip patch
 fi
+
+# Install Real-ESRGAN binary once (non-fatal; falls back cleanly to sharp if Vulkan unavailable)
+REALESRGAN_DIR="/opt/realesrgan"
+if [ ! -x "$REALESRGAN_DIR/realesrgan-ncnn-vulkan" ]; then
+  (
+    set +e
+    if command -v dnf >/dev/null 2>&1; then
+      dnf install -y vulkan-loader mesa-vulkan-drivers >/dev/null 2>&1 || true
+    elif command -v apt-get >/dev/null 2>&1; then
+      apt-get install -y libvulkan1 mesa-vulkan-drivers unzip >/dev/null 2>&1 || true
+    fi
+    tmp_zip="/tmp/realesrgan-ncnn-vulkan.zip"
+    if curl -fsSL --max-time 60 -o "$tmp_zip" \
+      "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"; then
+      mkdir -p "$REALESRGAN_DIR"
+      unzip -qo "$tmp_zip" -d "$REALESRGAN_DIR"
+      chmod +x "$REALESRGAN_DIR/realesrgan-ncnn-vulkan" || true
+      ln -sf "$REALESRGAN_DIR/realesrgan-ncnn-vulkan" /usr/local/bin/realesrgan-ncnn-vulkan || true
+      rm -f "$tmp_zip"
+      echo "[deploy] Installed Real-ESRGAN to $REALESRGAN_DIR"
+    else
+      echo "[deploy] Real-ESRGAN download skipped (will use sharp fallback)"
+    fi
+  ) || true
+fi
 if [ "$SKIP_CODEX_WEB" != "1" ]; then
   command -v codex >/dev/null 2>&1 || npm install -g @openai/codex
 fi

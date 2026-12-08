@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
 
@@ -59,14 +60,35 @@ export function detectDesignFlow(params: {
   return "STANDARD";
 }
 
+const DEFAULT_REALESRGAN_BIN = "/opt/realesrgan/realesrgan-ncnn-vulkan";
+
+function resolveRealEsrganBin(): string | null {
+  const fromEnv = process.env.REALESRGAN_BIN?.trim();
+  if (fromEnv) return fromEnv;
+  if (existsSync(DEFAULT_REALESRGAN_BIN)) return DEFAULT_REALESRGAN_BIN;
+  return null;
+}
+
 async function runRealEsrgan4x(inputBuffer: Buffer, binPath: string): Promise<Buffer> {
   const workDir = await mkdtemp(join(tmpdir(), "vmg-upscale-"));
   const inPath = join(workDir, "in.png");
   const outPath = join(workDir, "out.png");
+  const modelsDir = join(dirname(binPath), "models");
+  const args = [
+    "-i",
+    inPath,
+    "-o",
+    outPath,
+    "-s",
+    "4",
+    "-f",
+    "png",
+    ...(existsSync(modelsDir) ? ["-m", modelsDir, "-n", "realesrgan-x4plus"] : []),
+  ];
   try {
     await writeFile(inPath, inputBuffer);
-    await execFileAsync(binPath, ["-i", inPath, "-o", outPath, "-s", "4", "-f", "png"], {
-      timeout: 120_000,
+    await execFileAsync(binPath, args, {
+      timeout: 90_000,
     });
     return await readFile(outPath);
   } finally {
@@ -98,7 +120,7 @@ export async function upscaleDesignToPrintSize(params: {
   const topOffsetRatio = Math.max(0, Math.min(0.35, params.topOffsetRatio ?? DEFAULT_TOP_OFFSET_RATIO));
   const topOffsetPx = Math.round(targetHeight * topOffsetRatio);
   const availableHeight = Math.max(1, targetHeight - topOffsetPx);
-  const esrganBin = process.env.REALESRGAN_BIN?.trim();
+  const esrganBin = resolveRealEsrganBin();
 
   let workingBuffer = params.inputBuffer;
   let engine: "realesrgan" | "sharp" = "sharp";
