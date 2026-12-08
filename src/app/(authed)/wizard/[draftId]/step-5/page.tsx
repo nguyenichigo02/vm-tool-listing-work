@@ -622,12 +622,27 @@ function ActiveStep5ReviewPage() {
   const autoTriggeredMockupsRef = useRef<string | null>(null);
   const [autoPublishArmed, setAutoPublishArmed] = useState(false);
   const autoPublishFiredRef = useRef(false);
+  const autoPublishPausedByQuotaRef = useRef(false);
+  const [nextAutoPublishDraftIds, setNextAutoPublishDraftIds] = useState<string[]>([]);
+  const autoAdvanceFiredRef = useRef(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const sp = new URLSearchParams(window.location.search);
+    autoPublishFiredRef.current = false;
+    autoPublishPausedByQuotaRef.current = false;
+    autoAdvanceFiredRef.current = false;
     if (sp.get("autoPublish") === "1") {
       setAutoPublishArmed(true);
+      const rawNext = sp.get("nextDraftIds") ?? "";
+      const parsedNext = rawNext
+        .split(",")
+        .map((s) => s.trim())
+        .filter((id) => Boolean(id) && id !== draftId);
+      setNextAutoPublishDraftIds(parsedNext);
+    } else {
+      setAutoPublishArmed(false);
+      setNextAutoPublishDraftIds([]);
     }
   }, [draftId]);
 
@@ -1225,6 +1240,7 @@ function ActiveStep5ReviewPage() {
 
     if (variantQuota?.applies && variantQuota.remaining < variantQuota.needed) {
       autoPublishFiredRef.current = true;
+      autoPublishPausedByQuotaRef.current = true;
       setAutoPublishArmed(false);
       toast.warning(
         `Tạm dừng Tự động Publish vì vượt Quota Store (${variantQuota.needed} var cần / còn ${variantQuota.remaining} var). Bạn có thể gỡ bớt mẫu hoặc hẹn giờ refill.`,
@@ -1245,6 +1261,39 @@ function ActiveStep5ReviewPage() {
     localChecklist?.readyToPublish,
     selectedDraftDesigns.length,
     variantQuota,
+  ]);
+
+  // Chain auto-publish to remaining catalog drafts once this draft finishes publishing
+  useEffect(() => {
+    if (nextAutoPublishDraftIds.length === 0 || autoAdvanceFiredRef.current) return;
+    if (autoPublishPausedByQuotaRef.current) return;
+    if (loading || publishing) return;
+    if (!autoPublishFiredRef.current) return;
+
+    const states = designPublishEntries.map((entry) => entry.publish.status);
+    const allDone =
+      (states.length > 0 &&
+        states.every((status) => status !== "PUBLISHING" && status !== "IDLE")) ||
+      persistedPublishListings.length > 0;
+    if (!allDone) return;
+
+    autoAdvanceFiredRef.current = true;
+    const [nextId, ...restIds] = nextAutoPublishDraftIds;
+    const restParam =
+      restIds.length > 0 ? `&nextDraftIds=${encodeURIComponent(restIds.join(","))}` : "";
+    toast.info(
+      `⚡ Đã xong bản nháp hiện tại — đang chuyển sang catalog tiếp theo (còn ${nextAutoPublishDraftIds.length} bản nháp)...`,
+    );
+    const timer = window.setTimeout(() => {
+      window.location.href = `/wizard/${nextId}/step-5?autoPublish=1${restParam}`;
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    nextAutoPublishDraftIds,
+    loading,
+    publishing,
+    designPublishEntries,
+    persistedPublishListings.length,
   ]);
 
   async function handlePublish() {
@@ -1546,6 +1595,36 @@ function ActiveStep5ReviewPage() {
       <p className="wizard-shell__page-subtitle">
         {overallSummaryLabel}. Các listing dùng chung template và placement, nhưng có bộ màu riêng.
       </p>
+
+      {nextAutoPublishDraftIds.length > 0 && (
+        <div
+          className="card"
+          style={{
+            padding: "10px 14px",
+            marginBottom: 14,
+            fontSize: "0.82rem",
+            borderColor: "rgba(16, 185, 129, 0.45)",
+            backgroundColor: "rgba(16, 185, 129, 0.08)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+          }}
+        >
+          <span>
+            <strong>⚡ Đang Auto Publish nhiều catalog:</strong> sau khi hoàn tất bản nháp này sẽ tự
+            động publish tiếp <strong>{nextAutoPublishDraftIds.length} bản nháp còn lại</strong>.
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ fontSize: "0.75rem", padding: "4px 10px" }}
+            onClick={() => setNextAutoPublishDraftIds([])}
+          >
+            Dừng chuỗi
+          </button>
+        </div>
+      )}
 
       {selectedDraftDesigns.length === 0 && (
         <div

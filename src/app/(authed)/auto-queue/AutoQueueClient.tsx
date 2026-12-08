@@ -864,17 +864,27 @@ export default function AutoQueueClient() {
       if (!res.ok) throw new Error(json.error || "Thao tác hàng loạt thất bại");
 
       if (action === "approve") {
-        const firstDraftId = Array.isArray(json.draftIds) ? json.draftIds[0] : null;
-        const draftCount = Array.isArray(json.draftIds) ? json.draftIds.length : 1;
+        const allDraftIds: string[] = Array.isArray(json.draftIds)
+          ? (json.draftIds as string[]).filter(Boolean)
+          : [];
+        const firstDraftId = allDraftIds[0] ?? null;
+        const remainingDraftIds = allDraftIds.slice(1);
+        const draftCount = allDraftIds.length || 1;
         if (typeof json.larkWriteBackWarning === "string" && json.larkWriteBackWarning) {
           toast.warning(json.larkWriteBackWarning, { duration: 10_000 });
         }
         if (extra?.autoPublish && firstDraftId) {
           toast.success(
-            `Đã duyệt ${json.approvedCount} mẫu! Đang chuyển sang Wizard để tự động Publish ngay khi ghép xong mockup...`,
+            draftCount > 1
+              ? `Đã duyệt ${json.approvedCount} mẫu (${draftCount} loại catalog)! Đang tự động Publish lần lượt cả ${draftCount} bản nháp...`
+              : `Đã duyệt ${json.approvedCount} mẫu! Đang chuyển sang Wizard để tự động Publish ngay khi ghép xong mockup...`,
           );
           setSelectedIds(new Set());
-          window.location.href = `/wizard/${firstDraftId}/step-5?autoPublish=1`;
+          const nextParam =
+            remainingDraftIds.length > 0
+              ? `&nextDraftIds=${encodeURIComponent(remainingDraftIds.join(","))}`
+              : "";
+          window.location.href = `/wizard/${firstDraftId}/step-5?autoPublish=1${nextParam}`;
           return;
         }
         toast.success(
