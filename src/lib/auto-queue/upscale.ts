@@ -60,12 +60,11 @@ export function detectDesignFlow(params: {
   return "STANDARD";
 }
 
-const DEFAULT_REALESRGAN_BIN = "/opt/realesrgan/realesrgan-ncnn-vulkan";
-
 function resolveRealEsrganBin(): string | null {
+  // Only run Real-ESRGAN when explicitly opted-in via REALESRGAN_BIN (requires GPU;
+  // software Vulkan lavapipe on CPU-only VPS spikes RAM and causes OOM 502).
   const fromEnv = process.env.REALESRGAN_BIN?.trim();
-  if (fromEnv) return fromEnv;
-  if (existsSync(DEFAULT_REALESRGAN_BIN)) return DEFAULT_REALESRGAN_BIN;
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
   return null;
 }
 
@@ -147,7 +146,7 @@ export async function upscaleDesignToPrintSize(params: {
   });
 
   if (engine === "sharp") {
-    artworkPipeline = artworkPipeline.sharpen();
+    artworkPipeline = artworkPipeline.sharpen({ sigma: 1.2, m1: 1.0, m2: 2.0 });
   }
 
   const { data: artworkRaw, info: artworkInfo } = await artworkPipeline

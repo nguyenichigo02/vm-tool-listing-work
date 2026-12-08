@@ -746,8 +746,8 @@ export default function AutoQueueClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ storeId, limit: 20 }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Sync Lark thất bại");
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error || `Sync Lark thất bại (HTTP ${res.status})`);
       setLastSyncErrors(Array.isArray(json.errors) ? json.errors : []);
       toast.success(
         `Lark Base: tìm thấy ${json.foundPending} dòng "Cần list", đã nạp ${json.importedCount} mẫu mới${json.errors?.length ? ` (${json.errors.length} cảnh báo)` : ""}`,
