@@ -142,6 +142,7 @@ interface WinnerDto {
   availableTemplates: Array<{ id: string; name: string }>;
   totalTemplatesCount?: number;
   shopifyVerified?: boolean;
+  canClone?: boolean;
 }
 
 interface ShopifyCatalogMetaDto {
@@ -2368,14 +2369,23 @@ export default function AutoQueueClient() {
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={busy || picked.length === 0}
-                    onClick={() => void handleCloneWinner(w.listingId)}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
-                  >
-                    <Zap size={14} /> Clone Catalog ({picked.length})
-                  </button>
+                  {w.canClone === false ? (
+                    <span
+                      title="Sản phẩm này được phát hiện trực tiếp từ Shopify nhưng chưa có file design trong thư viện tool"
+                      className="rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Chưa có design trong tool
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || picked.length === 0}
+                      onClick={() => void handleCloneWinner(w.listingId)}
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <Zap size={14} /> Clone Catalog ({picked.length})
+                    </button>
+                  )}
                 </div>
               );
             })

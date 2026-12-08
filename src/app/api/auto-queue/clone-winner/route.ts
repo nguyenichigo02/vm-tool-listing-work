@@ -38,10 +38,29 @@ export async function POST(request: Request) {
     },
     include: {
       variants: { select: { colorName: true } },
+      wizardDraftDesign: { select: { designId: true } },
+      wizardDraftDesignPair: {
+        select: {
+          lightDesign: { select: { designId: true } },
+          darkDesign: { select: { designId: true } },
+        },
+      },
     },
   });
 
-  if (!source || !source.storeId || !source.designId) {
+  const resolvedDesignId =
+    source?.designId ??
+    source?.wizardDraftDesign?.designId ??
+    source?.wizardDraftDesignPair?.lightDesign?.designId ??
+    source?.wizardDraftDesignPair?.darkDesign?.designId ??
+    null;
+  const resolvedDarkDesignId =
+    source?.wizardDraftDesignPair?.darkDesign?.designId &&
+    source.wizardDraftDesignPair.darkDesign.designId !== resolvedDesignId
+      ? source.wizardDraftDesignPair.darkDesign.designId
+      : null;
+
+  if (!source || !source.storeId || !resolvedDesignId) {
     return NextResponse.json(
       { error: "Source listing not found or missing store/design" },
       { status: 404 },
@@ -49,7 +68,7 @@ export async function POST(request: Request) {
   }
 
   const design = await prisma.design.findFirst({
-    where: { id: source.designId, tenantId: session.tenantId, deletedAt: null },
+    where: { id: resolvedDesignId, tenantId: session.tenantId, deletedAt: null },
     select: { id: true, name: true, dpi: true },
   });
   if (!design) {
@@ -112,6 +131,7 @@ export async function POST(request: Request) {
         tenantId: session.tenantId,
         storeId: source.storeId,
         designId: design.id,
+        darkDesignId: resolvedDarkDesignId,
         templateId: tpl.id,
         sheetRowKey,
         status: preflight.status,

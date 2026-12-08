@@ -7,6 +7,14 @@ export interface CatalogTemplateRef {
   name: string;
 }
 
+export interface ShopifyDesignSummary {
+  baseKey: string;
+  title: string;
+  shopifyProductId: string;
+  status: string;
+  templateIds: Set<string>;
+}
+
 export interface ShopifyCatalogSnapshot {
   ok: boolean;
   shopifyDomain: string | null;
@@ -14,6 +22,8 @@ export interface ShopifyCatalogSnapshot {
   checkedAt: string;
   /** Normalized design base key -> set of StoreMockupTemplate IDs detected live on Shopify */
   templatesByDesignBase: Map<string, Set<string>>;
+  /** Normalized design base key -> representative Shopify product summary */
+  designsByBase: Map<string, ShopifyDesignSummary>;
   error?: string;
 }
 
@@ -144,6 +154,7 @@ export async function loadShopifyStoreCatalogSnapshot(
         totalProductsChecked: 0,
         checkedAt: new Date().toISOString(),
         templatesByDesignBase: new Map(),
+        designsByBase: new Map(),
         error: "Store chưa kết nối Shopify Admin token",
       };
     }
@@ -154,6 +165,7 @@ export async function loadShopifyStoreCatalogSnapshot(
     );
 
     const templatesByDesignBase = new Map<string, Set<string>>();
+    const designsByBase = new Map<string, ShopifyDesignSummary>();
     let totalProductsChecked = 0;
     let after: string | null = null;
 
@@ -170,10 +182,27 @@ export async function loadShopifyStoreCatalogSnapshot(
         const base = extractCatalogDesignBase(node.title);
         if (!base) continue;
         const tplIds = matchShopifyTitleToTemplateIds(node.title, templates);
-        if (tplIds.length === 0) continue;
         const set = templatesByDesignBase.get(base) ?? new Set<string>();
         for (const tid of tplIds) set.add(tid);
         templatesByDesignBase.set(base, set);
+
+        const existingSummary = designsByBase.get(base);
+        if (!existingSummary) {
+          designsByBase.set(base, {
+            baseKey: base,
+            title: node.title,
+            shopifyProductId: node.id,
+            status: node.status,
+            templateIds: set,
+          });
+        } else {
+          existingSummary.templateIds = set;
+          // Prefer T-shirt title as the representative title if found
+          if (/\bt[\s-]?shirt\b/i.test(node.title) && !/\bt[\s-]?shirt\b/i.test(existingSummary.title)) {
+            existingSummary.title = node.title;
+            existingSummary.shopifyProductId = node.id;
+          }
+        }
       }
 
       if (!data.products.pageInfo.hasNextPage || !data.products.pageInfo.endCursor) break;
@@ -186,6 +215,7 @@ export async function loadShopifyStoreCatalogSnapshot(
       totalProductsChecked,
       checkedAt: new Date().toISOString(),
       templatesByDesignBase,
+      designsByBase,
     };
 
     catalogCache.set(storeId, { value: snapshot, expiresAt: Date.now() + CACHE_TTL_MS });
@@ -197,6 +227,7 @@ export async function loadShopifyStoreCatalogSnapshot(
       totalProductsChecked: 0,
       checkedAt: new Date().toISOString(),
       templatesByDesignBase: new Map(),
+      designsByBase: new Map(),
       error: err instanceof Error ? err.message : "Không check được Shopify",
     };
   }

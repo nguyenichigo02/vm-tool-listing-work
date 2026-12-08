@@ -98,7 +98,7 @@ export async function GET(request: Request) {
         tenantId: session.tenantId,
         storeId: activeStore.id,
         archivedAt: null,
-        status: "ACTIVE",
+        OR: [{ status: "ACTIVE" }, { shopifyProductId: { not: null } }],
       },
       select: {
         id: true,
@@ -109,9 +109,16 @@ export async function GET(request: Request) {
         printifyProductId: true,
         shopifyProductId: true,
         createdAt: true,
+        wizardDraftDesign: { select: { designId: true } },
+        wizardDraftDesignPair: {
+          select: {
+            lightDesign: { select: { designId: true } },
+            darkDesign: { select: { designId: true } },
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
-      take: 250,
+      take: 2000,
     }),
   ]);
 
@@ -122,12 +129,20 @@ export async function GET(request: Request) {
     defaultTplId,
   );
 
+  const resolveListingDesignId = (l: (typeof activeListings)[number]): string | null =>
+    l.designId ??
+    l.wizardDraftDesign?.designId ??
+    l.wizardDraftDesignPair?.lightDesign?.designId ??
+    l.wizardDraftDesignPair?.darkDesign?.designId ??
+    null;
+
   const designTemplatesMap = new Map<string, Set<string>>();
   for (const lst of activeListings) {
-    if (!lst.designId || !lst.templateId) continue;
-    const set = designTemplatesMap.get(lst.designId) ?? new Set<string>();
+    const resolvedId = resolveListingDesignId(lst);
+    if (!resolvedId || !lst.templateId) continue;
+    const set = designTemplatesMap.get(resolvedId) ?? new Set<string>();
     set.add(lst.templateId);
-    designTemplatesMap.set(lst.designId, set);
+    designTemplatesMap.set(resolvedId, set);
   }
   for (const q of items) {
     if (q.status === "REJECTED" || !q.templateId) continue;
@@ -298,17 +313,21 @@ export async function GET(request: Request) {
     ),
   ]);
 
-  const seenWinnerDesignIds = new Set<string>();
-  const winners = activeListings
-    .filter((l) => {
-      if (!l.designId) return false;
-      if (defaultTplId && l.templateId && l.templateId !== defaultTplId) return false;
-      if (seenWinnerDesignIds.has(l.designId)) return false;
-      seenWinnerDesignIds.add(l.designId);
+  const seenWinnerKeys = new Set<string>();
+  const coveredBaseKeys = new Set<string>();
+  const dbWinners = activeListings
+    .map((l) => ({ listing: l, resolvedDesignId: resolveListingDesignId(l) }))
+    .filter(({ listing: l, resolvedDesignId }) => {
+      if (!resolvedDesignId) return false;
+      const baseKey = extractCatalogDesignBase(l.title);
+      const dedupeKey = baseKey || resolvedDesignId;
+      if (seenWinnerKeys.has(dedupeKey)) return false;
+      seenWinnerKeys.add(dedupeKey);
+      if (baseKey) coveredBaseKeys.add(baseKey);
       return true;
     })
-    .map((l) => {
-      const dbSet = designTemplatesMap.get(l.designId!) ?? new Set<string>();
+    .map(({ listing: l, resolvedDesignId }) => {
+      const dbSet = designTemplatesMap.get(resolvedDesignId!) ?? new Set<string>();
       const baseKey = extractCatalogDesignBase(l.title);
       const shopifySet =
         shopifyCatalog.ok && baseKey
@@ -328,7 +347,7 @@ export async function GET(request: Request) {
       return {
         listingId: l.id,
         title: l.title,
-        designId: l.designId!,
+        designId: resolvedDesignId!,
         templateId: l.templateId,
         printifyProductId: l.printifyProductId,
         shopifyProductId: l.shopifyProductId,
@@ -339,8 +358,43 @@ export async function GET(request: Request) {
         availableTemplates,
         totalTemplatesCount: templates.length,
         shopifyVerified: shopifyCatalog.ok,
+        canClone: true,
       };
     });
+
+  // Also include products found live on Shopify that don't have a local Listing row yet,
+  // so 100% of Shopify store products are searchable & auditable in "Mở rộng Catalog".
+  const shopifyOnlyWinners: typeof dbWinners = [];
+  if (shopifyCatalog.ok) {
+    for (const summary of shopifyCatalog.designsByBase.values()) {
+      if (coveredBaseKeys.has(summary.baseKey)) continue;
+      if (summary.templateIds.size === 0) continue;
+      const existingTemplates = templates
+        .filter((t) => summary.templateIds.has(t.id))
+        .map((t) => ({ id: t.id, name: t.name, onShopify: true }));
+      const availableTemplates = templates
+        .filter((t) => !summary.templateIds.has(t.id))
+        .map((t) => ({ id: t.id, name: t.name }));
+      shopifyOnlyWinners.push({
+        listingId: `shopify:${summary.shopifyProductId}`,
+        title: summary.title,
+        designId: "",
+        templateId: existingTemplates[0]?.id ?? null,
+        printifyProductId: null,
+        shopifyProductId: summary.shopifyProductId,
+        priceUsd: Number(activeStore.defaultPriceUsd) || 32.99,
+        createdAt: shopifyCatalog.checkedAt,
+        existingTemplateIds: [...summary.templateIds],
+        existingTemplates,
+        availableTemplates,
+        totalTemplatesCount: templates.length,
+        shopifyVerified: true,
+        canClone: false,
+      });
+    }
+  }
+
+  const winners = [...dbWinners, ...shopifyOnlyWinners];
 
   const draftById = new Map(linkedDrafts.map((d) => [d.id, d]));
   const publishedListingsMeta = publishedStoreListings.map((l) => {
