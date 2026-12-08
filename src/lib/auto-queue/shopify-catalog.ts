@@ -51,7 +51,9 @@ const GARMENT_SUFFIX_PATTERNS = [
   /\bcomfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
   /\blady\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
   /\bwomen'?s?\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
+  /\bladies'?\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
   /\bv[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
+  /\b(?:women'?s?|ladies'?|lady)\s*(?:relaxed\s*|fitted\s*|classic\s*)?(?:t[\s-]?shirt|tee|shirt)\b/gi,
   /\blong\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
   /\bheavy\s*blend\s*(?:hoodie|sweatshirt|crewneck)\b/gi,
   /\bcrewneck\s*sweatshirt\b/gi,
@@ -84,12 +86,13 @@ export function extractCatalogDesignBase(title: string): string {
     .trim();
 }
 
-function classifyGarmentKind(text: string): string {
+export function classifyGarmentKind(text: string): string {
   const lower = text.toLowerCase();
   if (/\bhoodie\b/.test(lower)) return "hoodie";
   if (/\bsweatshirt\b|\bcrewneck\b/.test(lower)) return "sweatshirt";
   if (/\blong\s*sleeve\b/.test(lower)) return "long_sleeve";
-  if (/\bv[\s-]*neck\b|\blady\b/.test(lower)) return "vneck";
+  if (/\bv[\s-]*neck\b/.test(lower)) return "vneck";
+  if (/\b(?:women'?s?|ladies'?|lady)\b/.test(lower)) return "womens_tshirt";
   if (/\bcomfort\s*colors\b|\b1717\b|\bgarment[\s-]*dyed\b/.test(lower)) return "comfort_colors";
   if (/\btank\b/.test(lower)) return "tank";
   if (/\bt[\s-]?shirt\b|\btee\b|\bshirt\b/.test(lower)) return "tshirt";
@@ -98,6 +101,7 @@ function classifyGarmentKind(text: string): string {
 
 /**
  * Match a Shopify product title to one or more StoreMockupTemplate IDs configured in the store.
+ * Uses exact garment-kind matching when recognized so "T-shirt" never falsely matches "Women's T-shirt".
  */
 export function matchShopifyTitleToTemplateIds(
   productTitle: string,
@@ -111,19 +115,66 @@ export function matchShopifyTitleToTemplateIds(
     const tplLower = tpl.name.trim().toLowerCase();
     if (!tplLower) continue;
 
-    // Direct substring match on template name
-    if (lowerTitle.includes(tplLower)) {
-      matched.push(tpl.id);
+    const tplKind = classifyGarmentKind(tplLower);
+    if (tplKind !== "other") {
+      if (tplKind === titleKind) {
+        matched.push(tpl.id);
+      }
       continue;
     }
 
-    const tplKind = classifyGarmentKind(tplLower);
-    if (tplKind !== "other" && tplKind === titleKind) {
+    // Fallback substring match only for custom/unclassified template names
+    if (lowerTitle.includes(tplLower)) {
       matched.push(tpl.id);
     }
   }
 
   return matched;
+}
+
+const TITLE_GARMENT_REPLACE_RE =
+  /\b(?:comfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*(?:t[\s-]?shirt|tee|shirt)|long\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?|crewneck\s*sweatshirt|sweatshirt|crewneck|hoodie|tank\s*top|(?:unisex\s+)?(?:graphic\s+)?(?:t[\s-]?shirt|tee|shirt))\b/i;
+
+/**
+ * Replace the garment/catalog name in a product title with the target catalog name
+ * (e.g. "Desert Wildlife T-shirt" -> "Desert Wildlife Sweatshirt").
+ */
+export function adaptTitleForCatalog(sourceTitle: string, targetCatalogName: string): string {
+  const target = targetCatalogName.trim();
+  const cleanSource = sourceTitle.trim();
+  if (!target) return cleanSource;
+  if (TITLE_GARMENT_REPLACE_RE.test(cleanSource)) {
+    return cleanSource.replace(TITLE_GARMENT_REPLACE_RE, target).replace(/\s{2,}/g, " ").trim();
+  }
+  return `${cleanSource} ${target}`.replace(/\s{2,}/g, " ").trim();
+}
+
+const DESC_GARMENT_REPLACE_RE =
+  /\b(?:comfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*(?:t[\s-]?shirt|tee|shirt)|long\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?|crewneck\s*sweatshirt|sweatshirt|hoodie|tank\s*top|graphic\s*(?:t[\s-]?shirt|tee)|t[\s-]?shirt|tee|shirt)\b/gi;
+
+/**
+ * Replace garment/catalog terms inside SEO HTML text nodes (never touching HTML tags/attributes)
+ * with the target catalog name.
+ */
+export function adaptDescriptionHtmlForCatalog(
+  descriptionHtml: string,
+  targetCatalogName: string,
+): string {
+  const target = targetCatalogName.trim();
+  if (!descriptionHtml || !target) return descriptionHtml;
+  const targetLower = target.toLowerCase();
+
+  // Split into HTML tags vs text nodes so we never corrupt <p>, <strong>, or attributes
+  return descriptionHtml
+    .split(/(<[^>]+>)/g)
+    .map((segment) => {
+      if (segment.startsWith("<") && segment.endsWith(">")) return segment;
+      return segment.replace(DESC_GARMENT_REPLACE_RE, (match) => {
+        const isLower = match === match.toLowerCase();
+        return isLower ? targetLower : target;
+      });
+    })
+    .join("");
 }
 
 export async function loadShopifyStoreCatalogSnapshot(

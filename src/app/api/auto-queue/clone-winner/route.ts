@@ -2,17 +2,27 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireFeature } from "@/lib/auth/guards";
 import {
-  computeMaxColorsForSizes,
   evaluatePreflightGates,
+  filterLightColors,
 } from "@/lib/auto-queue/preflight";
 import {
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
+  getTemplateWizardDefaults,
 } from "@/lib/auto-queue/service";
+import {
+  adaptDescriptionHtmlForCatalog,
+  adaptTitleForCatalog,
+} from "@/lib/auto-queue/shopify-catalog";
+import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
 
 const cloneWinnerSchema = z.object({
-  sourceListingId: z.string().min(1),
+  sourceListingId: z.string().min(1).optional(),
+  storeId: z.string().min(1).optional(),
+  designId: z.string().min(1).optional(),
+  darkDesignId: z.string().min(1).nullable().optional(),
+  sourceTitle: z.string().min(1).max(300).optional(),
   targetTemplateIds: z.array(z.string().min(1)).min(1).max(10),
 });
 
@@ -30,71 +40,108 @@ export async function POST(request: Request) {
   }
 
   const { sourceListingId, targetTemplateIds } = parsed.data;
-  const source = await prisma.listing.findFirst({
-    where: {
-      id: sourceListingId,
-      tenantId: session.tenantId,
-      archivedAt: null,
-    },
-    include: {
-      variants: { select: { colorName: true } },
-      wizardDraftDesign: { select: { designId: true } },
-      wizardDraftDesignPair: {
-        select: {
-          lightDesign: { select: { designId: true } },
-          darkDesign: { select: { designId: true } },
+  const isRealListingId = Boolean(sourceListingId && !sourceListingId.startsWith("shopify:"));
+
+  let storeId: string | null = parsed.data.storeId ?? null;
+  let resolvedDesignId: string | null = parsed.data.designId ?? null;
+  let resolvedDarkDesignId: string | null = parsed.data.darkDesignId ?? null;
+  let sourceTitle = parsed.data.sourceTitle ?? "";
+  let sourceDescriptionHtml = "";
+  let sourceTags: string[] = [];
+  let sourceCollections: string[] = [];
+  let sourcePriceUsd = 32.99;
+  let sourceColorNames: string[] = [];
+  let sourceKeySuffix = "";
+
+  if (isRealListingId && sourceListingId) {
+    const source = await prisma.listing.findFirst({
+      where: {
+        id: sourceListingId,
+        tenantId: session.tenantId,
+        archivedAt: null,
+      },
+      include: {
+        variants: { select: { colorName: true } },
+        wizardDraftDesign: { select: { designId: true } },
+        wizardDraftDesignPair: {
+          select: {
+            lightDesign: { select: { designId: true } },
+            darkDesign: { select: { designId: true } },
+          },
         },
       },
-    },
-  });
+    });
 
-  const resolvedDesignId =
-    source?.designId ??
-    source?.wizardDraftDesign?.designId ??
-    source?.wizardDraftDesignPair?.lightDesign?.designId ??
-    source?.wizardDraftDesignPair?.darkDesign?.designId ??
-    null;
-  const resolvedDarkDesignId =
-    source?.wizardDraftDesignPair?.darkDesign?.designId &&
-    source.wizardDraftDesignPair.darkDesign.designId !== resolvedDesignId
-      ? source.wizardDraftDesignPair.darkDesign.designId
-      : null;
+    if (source) {
+      storeId = source.storeId ?? storeId;
+      resolvedDesignId =
+        source.designId ??
+        source.wizardDraftDesign?.designId ??
+        source.wizardDraftDesignPair?.lightDesign?.designId ??
+        source.wizardDraftDesignPair?.darkDesign?.designId ??
+        resolvedDesignId;
+      resolvedDarkDesignId =
+        source.wizardDraftDesignPair?.darkDesign?.designId &&
+        source.wizardDraftDesignPair.darkDesign.designId !== resolvedDesignId
+          ? source.wizardDraftDesignPair.darkDesign.designId
+          : resolvedDarkDesignId;
+      sourceTitle = source.title;
+      sourceDescriptionHtml = source.descriptionHtml;
+      sourceTags = source.tags;
+      sourceCollections = source.organizationCollections;
+      sourcePriceUsd = source.priceUsd;
+      sourceColorNames = [...new Set(source.variants.map((v) => v.colorName))];
+      sourceKeySuffix = source.id.slice(-6);
+    }
+  }
 
-  if (!source || !source.storeId || !resolvedDesignId) {
+  if (!storeId || !resolvedDesignId) {
     return NextResponse.json(
-      { error: "Source listing not found or missing store/design" },
+      { error: "Không tìm thấy store hoặc file design gốc trong thư viện tool để clone." },
       { status: 404 },
     );
   }
 
-  const design = await prisma.design.findFirst({
-    where: { id: resolvedDesignId, tenantId: session.tenantId, deletedAt: null },
-    select: { id: true, name: true, dpi: true },
-  });
-  if (!design) {
-    return NextResponse.json({ error: "Linked design not found" }, { status: 404 });
+  const [design, store] = await Promise.all([
+    prisma.design.findFirst({
+      where: { id: resolvedDesignId, tenantId: session.tenantId, deletedAt: null },
+      select: { id: true, name: true, dpi: true },
+    }),
+    prisma.store.findFirst({
+      where: { id: storeId, tenantId: session.tenantId, deletedAt: null },
+      select: { id: true, defaultPriceUsd: true },
+    }),
+  ]);
+  if (!design || !store) {
+    return NextResponse.json({ error: "Linked design or store not found" }, { status: 404 });
   }
 
-  const [config, { colors: storeColors, toneMap }, templates] = await Promise.all([
-    getOrCreateAutoQueueConfig(session.tenantId, source.storeId),
-    getStoreColorToneMap(source.storeId, session.tenantId),
+  if (!sourceTitle) sourceTitle = design.name;
+  if (!sourceKeySuffix) sourceKeySuffix = design.id.slice(-6);
+  if (!sourceDescriptionHtml) {
+    sourceDescriptionHtml = formatDescriptionHtml(
+      `<p>Original <strong>${sourceTitle}</strong> graphic artwork printed on soft unisex cotton apparel.</p>`,
+    );
+  }
+
+  const [config, templates] = await Promise.all([
+    getOrCreateAutoQueueConfig(session.tenantId, storeId),
     prisma.storeMockupTemplate.findMany({
-      where: { id: { in: targetTemplateIds }, storeId: source.storeId },
-      select: { id: true, name: true, enabledSizes: true },
+      where: { id: { in: targetTemplateIds }, storeId },
+      select: { id: true, name: true, blueprintTitle: true, enabledSizes: true },
     }),
   ]);
 
-  const sourceColorNames = [...new Set(source.variants.map((v) => v.colorName))];
-  const fallbackColorNames = storeColors.slice(0, 6).map((c) => c.name);
+  const hasDarkPair = Boolean(resolvedDarkDesignId);
   const createdIds: string[] = [];
 
   for (const tpl of templates) {
-    const sheetRowKey = `WIN-${source.id.slice(-6)}-${tpl.id.slice(-6)}`.toUpperCase();
+    const sheetRowKey = `WIN-${sourceKeySuffix}-${tpl.id.slice(-6)}`.toUpperCase();
     const exists = await prisma.autoQueueItem.findUnique({
       where: {
         tenantId_storeId_sheetRowKey: {
           tenantId: session.tenantId,
-          storeId: source.storeId,
+          storeId,
           sheetRowKey,
         },
       },
@@ -102,14 +149,33 @@ export async function POST(request: Request) {
     });
     if (exists) continue;
 
-    const maxColors = computeMaxColorsForSizes(tpl.enabledSizes.length || 8);
-    const colors = (sourceColorNames.length > 0 ? sourceColorNames : fallbackColorNames).slice(
-      0,
-      maxColors,
-    );
-    const adaptedTitle = /\b(Unisex\s+)?(Tee|T-Shirt|Shirt)\b/i.test(source.title)
-      ? source.title.replace(/\b(Unisex\s+)?(Tee|T-Shirt|Shirt)\b/i, tpl.name)
-      : `${source.title} — ${tpl.name}`;
+    const [{ colors: tplStoreColors, toneMap }, tplDefaults] = await Promise.all([
+      getStoreColorToneMap(storeId, session.tenantId, tpl.id),
+      getTemplateWizardDefaults(storeId, tpl.id),
+    ]);
+
+    const maxColors = tplDefaults.maxColors;
+    const targetTemplateColors =
+      tplDefaults.templateColorNames.length > 0
+        ? tplDefaults.templateColorNames
+        : tplStoreColors.slice(0, maxColors).map((c) => c.name);
+
+    // Use target template's configured colors (respecting light-only if single design)
+    let colors = targetTemplateColors.slice(0, maxColors);
+    if (!hasDarkPair) {
+      colors = filterLightColors(colors, toneMap, targetTemplateColors).slice(0, maxColors);
+    }
+
+    const adaptedTitle = adaptTitleForCatalog(sourceTitle, tpl.name);
+    const adaptedDescriptionHtml = adaptDescriptionHtmlForCatalog(sourceDescriptionHtml, tpl.name);
+    const retailPriceUsd =
+      tplDefaults.basePriceUsd ?? (sourcePriceUsd || Number(store.defaultPriceUsd) || 32.99);
+    const costPriceUsd = tplDefaults.estimatedCostUsd;
+    const tags = tplDefaults.defaultTags.length > 0 ? tplDefaults.defaultTags : sourceTags;
+    const collections =
+      tplDefaults.defaultCollections.length > 0
+        ? tplDefaults.defaultCollections
+        : sourceCollections;
 
     const preflight = evaluatePreflightGates({
       title: adaptedTitle,
@@ -117,10 +183,10 @@ export async function POST(request: Request) {
       minDpi: config.minDpi,
       selectedColors: colors,
       colorToneMap: toneMap,
-      hasDarkPair: true,
+      hasDarkPair,
       trademarkBlacklist: config.trademarkBlacklist,
-      retailPriceUsd: source.priceUsd,
-      costPriceUsd: 12.0,
+      retailPriceUsd,
+      costPriceUsd,
       minMarginUsd: Number(config.minMarginUsd),
       autoTrimmed: config.autoTrimWhitespace,
       blockPrintifyMockups: true,
@@ -129,19 +195,20 @@ export async function POST(request: Request) {
     const created = await prisma.autoQueueItem.create({
       data: {
         tenantId: session.tenantId,
-        storeId: source.storeId,
+        storeId,
         designId: design.id,
         darkDesignId: resolvedDarkDesignId,
         templateId: tpl.id,
         sheetRowKey,
         status: preflight.status,
         title: adaptedTitle,
-        descriptionHtml: source.descriptionHtml,
-        tags: source.tags,
-        collections: source.organizationCollections,
+        descriptionHtml: adaptedDescriptionHtml,
+        tags,
+        collections,
+        altText: "",
         selectedColors: colors,
-        retailPriceUsd: source.priceUsd,
-        costPriceUsd: 12.0,
+        retailPriceUsd,
+        costPriceUsd,
         autoTrimmed: config.autoTrimWhitespace,
         blockPrintifyMockups: true,
         gates: preflight.gates as unknown as object,

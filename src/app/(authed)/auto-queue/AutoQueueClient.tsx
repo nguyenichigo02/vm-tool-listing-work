@@ -132,6 +132,7 @@ interface WinnerDto {
   listingId: string;
   title: string;
   designId: string;
+  darkDesignId?: string | null;
   templateId: string | null;
   printifyProductId: string | null;
   shopifyProductId?: string | null;
@@ -884,25 +885,36 @@ export default function AutoQueueClient() {
     }
   }
 
-  async function handleCloneWinner(listingId: string) {
-    const targetTemplateIds = winnerPicks[listingId] ?? [];
+  async function handleCloneWinner(winner: WinnerDto) {
+    const targetTemplateIds = winnerPicks[winner.listingId] ?? [];
     if (targetTemplateIds.length === 0) return;
     setBusy(true);
     try {
       const res = await fetch("/api/auto-queue/clone-winner", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sourceListingId: listingId, targetTemplateIds }),
+        body: JSON.stringify({
+          sourceListingId: winner.listingId,
+          storeId: storeId || undefined,
+          designId: winner.designId || undefined,
+          darkDesignId: winner.darkDesignId ?? undefined,
+          sourceTitle: winner.title,
+          targetTemplateIds,
+        }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Không clone được Winner");
-      toast.success(`Đã clone Winner sang ${json.clonedCount} catalog vào Auto Queue!`);
-      setWinnerPicks((prev) => ({ ...prev, [listingId]: [] }));
+      if (!res.ok) throw new Error(json.error || "Không clone được Catalog");
+      if (json.clonedCount === 0) {
+        toast.info("Các catalog đã chọn đã có sẵn trong Hàng đợi duyệt lô rồi!");
+      } else {
+        toast.success(`Đã clone sang ${json.clonedCount} catalog vào Hàng đợi duyệt lô!`);
+      }
+      setWinnerPicks((prev) => ({ ...prev, [winner.listingId]: [] }));
       setActiveTab("review");
-      setStatusFilter("READY_DRAFT");
+      setStatusFilter("ALL");
       await fetchQueue(storeId, { silent: true });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi clone Winner");
+      toast.error(err instanceof Error ? err.message : "Lỗi clone Catalog");
     } finally {
       setBusy(false);
     }
@@ -2380,7 +2392,7 @@ export default function AutoQueueClient() {
                     <button
                       type="button"
                       disabled={busy || picked.length === 0}
-                      onClick={() => void handleCloneWinner(w.listingId)}
+                      onClick={() => void handleCloneWinner(w)}
                       className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
                     >
                       <Zap size={14} /> Clone Catalog ({picked.length})
