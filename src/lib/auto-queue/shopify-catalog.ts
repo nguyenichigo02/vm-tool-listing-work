@@ -136,11 +136,24 @@ const TITLE_GARMENT_REPLACE_RE =
   /\b(?:comfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*(?:t[\s-]?shirt|tee|shirt)|long\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?|crewneck\s*sweatshirt|sweatshirt|crewneck|hoodie|tank\s*top|(?:unisex\s+)?(?:graphic\s+)?(?:t[\s-]?shirt|tee|shirt))\b/i;
 
 /**
+ * Clean up store template display names for product titles & SEO copy
+ * (e.g. "Lady V-neck Tee" -> "Lady V-neck").
+ */
+export function normalizeCatalogDisplayName(templateName: string): string {
+  return templateName
+    .trim()
+    .replace(/\b(lady\s*v[\s-]*neck)\s+(?:t[\s-]?shirt|tee|shirt)\b/gi, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
  * Replace the garment/catalog name in a product title with the target catalog name
- * (e.g. "Desert Wildlife T-shirt" -> "Desert Wildlife Sweatshirt").
+ * (e.g. "Desert Wildlife T-shirt" -> "Desert Wildlife Sweatshirt",
+ *       "Patchwork Santa Claus T-shirt" + "Lady V-neck Tee" -> "Patchwork Santa Claus Lady V-neck").
  */
 export function adaptTitleForCatalog(sourceTitle: string, targetCatalogName: string): string {
-  const target = targetCatalogName.trim();
+  const target = normalizeCatalogDisplayName(targetCatalogName);
   const cleanSource = sourceTitle.trim();
   if (!target) return cleanSource;
   if (TITLE_GARMENT_REPLACE_RE.test(cleanSource)) {
@@ -150,19 +163,31 @@ export function adaptTitleForCatalog(sourceTitle: string, targetCatalogName: str
 }
 
 const DESC_GARMENT_REPLACE_RE =
-  /\b(?:comfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*(?:t[\s-]?shirt|tee|shirt)|long\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?|crewneck\s*sweatshirt|sweatshirt|hoodie|tank\s*top|graphic\s*(?:t[\s-]?shirt|tee)|t[\s-]?shirt|tee|shirt)\b/gi;
+  /\b(?:comfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*(?:t[\s-]?shirt|tee|shirt)|long\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?|crewneck\s*sweatshirt|sweatshirt|crewneck|hoodie|tank\s*top|graphic\s+(?:t[\s-]?shirt|tee)|unisex\s+(?:t[\s-]?shirt|tee|shirt)|t[\s-]?shirt|tee|shirt)\b/gi;
+
+const TEE_FAMILY_KINDS = new Set([
+  "tshirt",
+  "womens_tshirt",
+  "vneck",
+  "long_sleeve",
+  "comfort_colors",
+]);
 
 /**
  * Replace garment/catalog terms inside SEO HTML text nodes (never touching HTML tags/attributes)
  * with the target catalog name.
+ * Preserves "Graphic Tee" for tee-family catalogs (e.g. Lady V-neck) while converting
+ * "Graphic Tee" -> "Graphic Sweatshirt" / "Graphic Hoodie" for outerwear catalogs.
  */
 export function adaptDescriptionHtmlForCatalog(
   descriptionHtml: string,
   targetCatalogName: string,
 ): string {
-  const target = targetCatalogName.trim();
+  const target = normalizeCatalogDisplayName(targetCatalogName);
   if (!descriptionHtml || !target) return descriptionHtml;
   const targetLower = target.toLowerCase();
+  const targetKind = classifyGarmentKind(target);
+  const keepGraphicTee = TEE_FAMILY_KINDS.has(targetKind);
 
   // Split into HTML tags vs text nodes so we never corrupt <p>, <strong>, or attributes
   return descriptionHtml
@@ -170,11 +195,70 @@ export function adaptDescriptionHtmlForCatalog(
     .map((segment) => {
       if (segment.startsWith("<") && segment.endsWith(">")) return segment;
       return segment.replace(DESC_GARMENT_REPLACE_RE, (match) => {
-        const isLower = match === match.toLowerCase();
+        const lower = match.toLowerCase();
+        if (/^graphic\s+(?:t[\s-]?shirt|tee)$/.test(lower)) {
+          if (keepGraphicTee) return match;
+          const isLower = match === lower;
+          return isLower ? `graphic ${targetLower}` : `Graphic ${target}`;
+        }
+        const isLower = match === lower;
         return isLower ? targetLower : target;
       });
     })
     .join("");
+}
+
+const SHOPIFY_PRODUCT_SEO_QUERY = `
+  query AutoQueueSourceProductSeo($id: ID!) {
+    product(id: $id) {
+      id
+      title
+      descriptionHtml
+      tags
+    }
+  }
+`;
+
+export async function fetchShopifyProductSeo(
+  storeId: string,
+  shopifyProductId: string,
+): Promise<{ title: string; descriptionHtml: string; tags: string[] } | null> {
+  const rawId = shopifyProductId.trim();
+  if (!rawId) return null;
+  const gid = rawId.startsWith("gid://") ? rawId : `gid://shopify/Product/${rawId}`;
+
+  try {
+    const [store, credentials] = await Promise.all([
+      prisma.store.findUnique({ where: { id: storeId }, select: { shopifyDomain: true } }),
+      prisma.storeCredentials.findUnique({
+        where: { storeId },
+        select: { shopifyTokenEncrypted: true },
+      }),
+    ]);
+    if (!store?.shopifyDomain || !credentials?.shopifyTokenEncrypted) return null;
+
+    const client = new ShopifyClient(
+      store.shopifyDomain,
+      decrypt(credentials.shopifyTokenEncrypted),
+    );
+    const data = await client.graphql<{
+      product: {
+        id: string;
+        title: string;
+        descriptionHtml: string;
+        tags: string[];
+      } | null;
+    }>(SHOPIFY_PRODUCT_SEO_QUERY, { id: gid });
+
+    if (!data.product) return null;
+    return {
+      title: data.product.title || "",
+      descriptionHtml: data.product.descriptionHtml || "",
+      tags: Array.isArray(data.product.tags) ? data.product.tags : [],
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function loadShopifyStoreCatalogSnapshot(

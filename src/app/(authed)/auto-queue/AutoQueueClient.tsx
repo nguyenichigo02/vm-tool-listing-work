@@ -190,6 +190,7 @@ interface AutoQueuePayload {
   storeColors: StoreColorItem[];
   allStoreColors?: StoreColorItem[];
   mockupByColor?: Record<string, MockupOverlayEntry>;
+  mockupByTemplate?: Record<string, Record<string, MockupOverlayEntry>>;
   templates: TemplateSummary[];
   winners: WinnerDto[];
   storeQuota?: StoreQuotaDto | null;
@@ -928,6 +929,7 @@ export default function AutoQueueClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sourceListingId: winner.listingId,
+          shopifyProductId: winner.shopifyProductId ?? undefined,
           storeId: storeId || undefined,
           designId: winner.designId || undefined,
           darkDesignId: winner.darkDesignId ?? undefined,
@@ -1756,7 +1758,10 @@ export default function AutoQueueClient() {
                       const activeDesignThumbKey = useDarkArtwork
                         ? item.darkDesign!.previewPath || item.darkDesign!.storagePath
                         : thumbKey;
-                      const mockupMap = data?.mockupByColor ?? {};
+                      const mockupMap =
+                        (item.templateId && data?.mockupByTemplate?.[item.templateId]) ||
+                        data?.mockupByColor ||
+                        {};
                       const mockup =
                         (activeColor ? mockupMap[activeColor.trim().toLowerCase()] : undefined) ??
                         mockupMap.__default__;
@@ -2177,7 +2182,10 @@ export default function AutoQueueClient() {
                 const activeDesignThumbKey = useDarkArtwork
                   ? item.darkDesign!.previewPath || item.darkDesign!.storagePath
                   : thumbKey;
-                const mockupMap = data?.mockupByColor ?? {};
+                const mockupMap =
+                  (item.templateId && data?.mockupByTemplate?.[item.templateId]) ||
+                  data?.mockupByColor ||
+                  {};
                 const mockup =
                   (activeColor ? mockupMap[activeColor.trim().toLowerCase()] : undefined) ??
                   mockupMap.__default__;
@@ -3362,7 +3370,10 @@ export default function AutoQueueClient() {
         const activeDesignKey = useDarkArtwork
           ? lightboxItem.darkDesign!.previewPath || lightboxItem.darkDesign!.storagePath
           : lightboxItem.design.previewPath || lightboxItem.design.storagePath;
-        const mockupMap = data?.mockupByColor ?? {};
+        const mockupMap =
+          (lightboxItem.templateId && data?.mockupByTemplate?.[lightboxItem.templateId]) ||
+          data?.mockupByColor ||
+          {};
         const mockup =
           (activeColor ? mockupMap[activeColor.trim().toLowerCase()] : undefined) ??
           mockupMap.__default__;

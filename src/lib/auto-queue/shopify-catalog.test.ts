@@ -6,6 +6,7 @@ import {
   classifyGarmentKind,
   extractCatalogDesignBase,
   matchShopifyTitleToTemplateIds,
+  normalizeCatalogDisplayName,
 } from "./shopify-catalog";
 
 const STORE_TEMPLATES = [
@@ -51,6 +52,13 @@ test("extractCatalogDesignBase groups all catalog variants under the same base k
   assert.equal(extractCatalogDesignBase("Desert Wildlife Lady V-neck"), "desert wildlife");
 });
 
+test("normalizeCatalogDisplayName strips trailing Tee from Lady V-neck Tee", () => {
+  assert.equal(normalizeCatalogDisplayName("Lady V-neck Tee"), "Lady V-neck");
+  assert.equal(normalizeCatalogDisplayName("Lady V-neck"), "Lady V-neck");
+  assert.equal(normalizeCatalogDisplayName("Long Sleeve Tee"), "Long Sleeve Tee");
+  assert.equal(normalizeCatalogDisplayName("Sweatshirt"), "Sweatshirt");
+});
+
 test("adaptTitleForCatalog and adaptDescriptionHtmlForCatalog replace garment terms cleanly", () => {
   assert.equal(
     adaptTitleForCatalog("Desert Wildlife T-shirt", "Sweatshirt"),
@@ -61,15 +69,30 @@ test("adaptTitleForCatalog and adaptDescriptionHtmlForCatalog replace garment te
     "Desert Wildlife Women's T-shirt",
   );
   assert.equal(
+    adaptTitleForCatalog("Patchwork Santa Claus T-shirt", "Lady V-neck Tee"),
+    "Patchwork Santa Claus Lady V-neck",
+  );
+  assert.equal(
     adaptTitleForCatalog("Desert Wildlife", "Long Sleeve"),
     "Desert Wildlife Long Sleeve",
   );
 
+  // Exact Shopify description example for Lady V-neck: keep "Graphic Tee", drop "Tee" from "Lady V-neck Tee"
+  const santaHtml =
+    "<p>🎅🧵✨ <strong>Patchwork Santa Claus Quilt Block T-Shirt – Festive Quilter &amp; Christmas Sewing Graphic Tee</strong></p>" +
+    "<p>Celebrate the season with our <strong>Patchwork Santa Claus T-Shirt</strong>! Printed on a soft light heather gray unisex tee, this shirt offers a comfy fit.</p>";
+  assert.equal(
+    adaptDescriptionHtmlForCatalog(santaHtml, "Lady V-neck Tee"),
+    "<p>🎅🧵✨ <strong>Patchwork Santa Claus Quilt Block Lady V-neck – Festive Quilter &amp; Christmas Sewing Graphic Tee</strong></p>" +
+      "<p>Celebrate the season with our <strong>Patchwork Santa Claus Lady V-neck</strong>! Printed on a soft light heather gray lady v-neck, this lady v-neck offers a comfy fit.</p>",
+  );
+
+  // Outerwear (Sweatshirt / Hoodie) adapts Graphic Tee -> Graphic Sweatshirt
   const srcHtml =
-    '<p><strong>Desert Wildlife T-Shirt – Vintage Graphic Tee</strong></p><p>Wear this soft tee every day.</p>';
+    "<p><strong>Desert Wildlife T-Shirt – Vintage Graphic Tee</strong></p><p>Wear this soft tee every day.</p>";
   const adapted = adaptDescriptionHtmlForCatalog(srcHtml, "Sweatshirt");
   assert.equal(
     adapted,
-    '<p><strong>Desert Wildlife Sweatshirt – Vintage Sweatshirt</strong></p><p>Wear this soft sweatshirt every day.</p>',
+    "<p><strong>Desert Wildlife Sweatshirt – Vintage Graphic Sweatshirt</strong></p><p>Wear this soft sweatshirt every day.</p>",
   );
 });

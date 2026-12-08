@@ -13,12 +13,14 @@ import {
 import {
   adaptDescriptionHtmlForCatalog,
   adaptTitleForCatalog,
+  fetchShopifyProductSeo,
 } from "@/lib/auto-queue/shopify-catalog";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
 
 const cloneWinnerSchema = z.object({
   sourceListingId: z.string().min(1).optional(),
+  shopifyProductId: z.string().min(1).optional(),
   storeId: z.string().min(1).optional(),
   designId: z.string().min(1).optional(),
   darkDesignId: z.string().min(1).nullable().optional(),
@@ -46,6 +48,9 @@ export async function POST(request: Request) {
   let storeId: string | null = parsed.data.storeId ?? null;
   let resolvedDesignId: string | null = parsed.data.designId ?? null;
   let resolvedDarkDesignId: string | null = parsed.data.darkDesignId ?? null;
+  let resolvedShopifyProductId: string | null =
+    parsed.data.shopifyProductId ??
+    (sourceListingId?.startsWith("shopify:") ? sourceListingId.slice("shopify:".length) : null);
   let sourceTitle = parsed.data.sourceTitle ?? "";
   let sourceDescriptionHtml = "";
   let sourceTags: string[] = [];
@@ -93,6 +98,9 @@ export async function POST(request: Request) {
       sourcePriceUsd = source.priceUsd;
       sourceColorNames = [...new Set(source.variants.map((v) => v.colorName))];
       sourceKeySuffix = source.id.slice(-6);
+      if (source.shopifyProductId && !resolvedShopifyProductId) {
+        resolvedShopifyProductId = source.shopifyProductId;
+      }
     }
   }
 
@@ -119,6 +127,20 @@ export async function POST(request: Request) {
 
   if (!sourceTitle) sourceTitle = design.name;
   if (!sourceKeySuffix) sourceKeySuffix = design.id.slice(-6);
+  if (!sourceDescriptionHtml && resolvedShopifyProductId) {
+    const shopifySeo = await fetchShopifyProductSeo(storeId, resolvedShopifyProductId);
+    if (shopifySeo) {
+      if (shopifySeo.descriptionHtml.trim()) {
+        sourceDescriptionHtml = shopifySeo.descriptionHtml;
+      }
+      if (!parsed.data.sourceTitle && shopifySeo.title.trim()) {
+        sourceTitle = shopifySeo.title;
+      }
+      if (sourceTags.length === 0 && shopifySeo.tags.length > 0) {
+        sourceTags = shopifySeo.tags;
+      }
+    }
+  }
   if (!sourceDescriptionHtml) {
     sourceDescriptionHtml = formatDescriptionHtml(
       `<p>Original <strong>${sourceTitle}</strong> graphic artwork printed on soft unisex cotton apparel.</p>`,

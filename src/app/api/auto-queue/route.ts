@@ -165,27 +165,26 @@ export async function GET(request: Request) {
     designTemplatesMap.set(q.designId, set);
   }
 
-  // Build colorName (lowercase) -> default template shirt mockup overlay metadata for instant UI preview
-  const mockupByColor: Record<
-    string,
-    {
-      url: string;
+  // Build templateId -> colorName (lowercase) -> shirt mockup overlay metadata for instant UI preview
+  type MockupOverlayEntry = {
+    url: string;
+    width: number;
+    height: number;
+    region: {
+      x: number;
+      y: number;
       width: number;
       height: number;
-      region: {
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-        imageWidth?: number;
-        imageHeight?: number;
-      } | null;
-    }
-  > = {};
-  if (defaultTplId) {
+      imageWidth?: number;
+      imageHeight?: number;
+    } | null;
+  };
+  const mockupByTemplate: Record<string, Record<string, MockupOverlayEntry>> = {};
+  const allTemplateIds = templates.map((t) => t.id);
+  if (allTemplateIds.length > 0) {
     const tplMockups = await prisma.templateMockupItem.findMany({
       where: {
-        templateId: defaultTplId,
+        templateId: { in: allTemplateIds },
         archivedAt: null,
         mockup: { isActive: true, deletedAt: null },
       },
@@ -203,19 +202,20 @@ export async function GET(request: Request) {
       },
       orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
     });
-    const colorNameById = new Map(storeColors.map((c) => [c.id, c.name.trim().toLowerCase()]));
+    const colorNameById = new Map(allStoreColors.map((c) => [c.id, c.name.trim().toLowerCase()]));
     for (const tm of tplMockups) {
       if (tm.mockup.view && tm.mockup.view !== "front") continue;
       const imgKey = tm.mockup.previewPath || tm.mockup.storagePath;
       if (!imgKey) continue;
-      const entry = {
+      const entry: MockupOverlayEntry = {
         url: `/api/files/${imgKey}`,
         width: tm.mockup.width || 1000,
         height: tm.mockup.height || 1000,
         region: normalizeCompositeRegionPx(tm.mockup.compositeRegionPx),
       };
-      if (!mockupByColor.__default__) {
-        mockupByColor.__default__ = entry;
+      const map = (mockupByTemplate[tm.templateId] ??= {});
+      if (!map.__default__) {
+        map.__default__ = entry;
       }
       const rawColorIds = Array.isArray(tm.appliesToColorIds)
         ? (tm.appliesToColorIds as unknown[])
@@ -223,12 +223,14 @@ export async function GET(request: Request) {
       for (const cid of rawColorIds) {
         if (typeof cid !== "string") continue;
         const cName = colorNameById.get(cid);
-        if (cName && !mockupByColor[cName]) {
-          mockupByColor[cName] = entry;
+        if (cName && !map[cName]) {
+          map[cName] = entry;
         }
       }
     }
   }
+  const mockupByColor: Record<string, MockupOverlayEntry> =
+    (defaultTplId ? mockupByTemplate[defaultTplId] : undefined) ?? {};
   // Reconcile queue items against WizardDrafts & all published Listings in this store:
   const approvedDraftIds = [
     ...new Set(
@@ -569,6 +571,7 @@ export async function GET(request: Request) {
     storeColors,
     allStoreColors,
     mockupByColor,
+    mockupByTemplate,
     templates: (() => {
       const colorById = new Map(allStoreColors.map((c) => [c.id, c]));
       return templates.map((t) => {
