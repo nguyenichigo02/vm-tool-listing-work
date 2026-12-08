@@ -94,7 +94,17 @@ export async function GET(request: Request) {
     }),
     prisma.storeMockupTemplate.findMany({
       where: { storeId: activeStore.id },
-      select: { id: true, name: true, isDefault: true, enabledSizes: true },
+      select: {
+        id: true,
+        name: true,
+        isDefault: true,
+        enabledSizes: true,
+        colors: {
+          where: { color: { enabled: true } },
+          orderBy: { sortOrder: "asc" },
+          select: { color: { select: { id: true, name: true } } },
+        },
+      },
       orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
     }),
     prisma.listing.findMany({
@@ -559,7 +569,21 @@ export async function GET(request: Request) {
     storeColors,
     allStoreColors,
     mockupByColor,
-    templates,
+    templates: (() => {
+      const colorById = new Map(allStoreColors.map((c) => [c.id, c]));
+      return templates.map((t) => {
+        const mappedColors = t.colors
+          .map((tc) => colorById.get(tc.color.id))
+          .filter((c): c is (typeof allStoreColors)[number] => Boolean(c));
+        return {
+          id: t.id,
+          name: t.name,
+          isDefault: t.isDefault,
+          enabledSizes: t.enabledSizes,
+          colors: mappedColors.length > 0 ? mappedColors : allStoreColors,
+        };
+      });
+    })(),
     winners,
     storeQuota,
     shopifyCatalogMeta: {

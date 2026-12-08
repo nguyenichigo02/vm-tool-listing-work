@@ -24,6 +24,7 @@ const cloneWinnerSchema = z.object({
   darkDesignId: z.string().min(1).nullable().optional(),
   sourceTitle: z.string().min(1).max(300).optional(),
   targetTemplateIds: z.array(z.string().min(1)).min(1).max(10),
+  colorsByTemplateId: z.record(z.string(), z.array(z.string().min(1)).min(1)).optional(),
 });
 
 export async function POST(request: Request) {
@@ -39,7 +40,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { sourceListingId, targetTemplateIds } = parsed.data;
+  const { sourceListingId, targetTemplateIds, colorsByTemplateId } = parsed.data;
   const isRealListingId = Boolean(sourceListingId && !sourceListingId.startsWith("shopify:"));
 
   let storeId: string | null = parsed.data.storeId ?? null;
@@ -160,10 +161,16 @@ export async function POST(request: Request) {
         ? tplDefaults.templateColorNames
         : tplStoreColors.slice(0, maxColors).map((c) => c.name);
 
-    // Use target template's configured colors (respecting light-only if single design)
-    let colors = targetTemplateColors.slice(0, maxColors);
-    if (!hasDarkPair) {
-      colors = filterLightColors(colors, toneMap, targetTemplateColors).slice(0, maxColors);
+    // Use user-picked colors if provided, otherwise target template's configured colors
+    const userPickedColors = colorsByTemplateId?.[tpl.id];
+    let colors: string[];
+    if (userPickedColors && userPickedColors.length > 0) {
+      colors = [...new Set(userPickedColors)].slice(0, maxColors);
+    } else {
+      colors = targetTemplateColors.slice(0, maxColors);
+      if (!hasDarkPair) {
+        colors = filterLightColors(colors, toneMap, targetTemplateColors).slice(0, maxColors);
+      }
     }
 
     const adaptedTitle = adaptTitleForCatalog(sourceTitle, tpl.name);
