@@ -78,8 +78,8 @@ function buildDesignGenerationConfiguration(
       colorGroup: color.colorGroup,
     })),
     globalColorGroups: Array.from(prepared.globalColorGroupOverrides.entries()),
-    variantColors: Array.from(prepared.variantColorLookup.entries()).filter(([, name]) =>
-      unitColorNames.has(name),
+    variantColors: Array.from(prepared.variantColorLookup.entries()).filter(([, entry]) =>
+      unitColorNames.has(entry.colorName),
     ),
   };
 }
