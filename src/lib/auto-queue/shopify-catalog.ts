@@ -1,0 +1,203 @@
+import { decrypt } from "@/lib/crypto/envelope";
+import { prisma } from "@/lib/db";
+import { ShopifyClient } from "@/lib/shopify/client";
+
+export interface CatalogTemplateRef {
+  id: string;
+  name: string;
+}
+
+export interface ShopifyCatalogSnapshot {
+  ok: boolean;
+  shopifyDomain: string | null;
+  totalProductsChecked: number;
+  checkedAt: string;
+  /** Normalized design base key -> set of StoreMockupTemplate IDs detected live on Shopify */
+  templatesByDesignBase: Map<string, Set<string>>;
+  error?: string;
+}
+
+const CACHE_TTL_MS = 5 * 60_000;
+const MAX_PAGES = 12; // Up to 3,000 products per store
+const catalogCache = new Map<string, { value: ShopifyCatalogSnapshot; expiresAt: number }>();
+
+const SHOPIFY_PRODUCTS_CATALOG_QUERY = `
+  query AutoQueueCatalogCoverage($after: String) {
+    products(first: 250, after: $after, sortKey: CREATED_AT, reverse: true, query: "status:active OR status:draft") {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        id
+        title
+        status
+      }
+    }
+  }
+`;
+
+const GARMENT_SUFFIX_PATTERNS = [
+  /\bcomfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
+  /\blady\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
+  /\bwomen'?s?\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
+  /\bv[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
+  /\blong\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?\b/gi,
+  /\bheavy\s*blend\s*(?:hoodie|sweatshirt|crewneck)\b/gi,
+  /\bcrewneck\s*sweatshirt\b/gi,
+  /\bsweatshirt\b/gi,
+  /\bcrewneck\b/gi,
+  /\bhoodie\b/gi,
+  /\btank\s*top\b/gi,
+  /\bunisex\s*(?:jersey\s*)?(?:short\s*sleeve\s*)?(?:graphic\s*)?(?:t[\s-]?shirt|tee|shirt)\b/gi,
+  /\bgraphic\s*(?:t[\s-]?shirt|tee)\b/gi,
+  /\bt[\s-]?shirt\b/gi,
+  /\btee\b/gi,
+  /\bshirt\b/gi,
+];
+
+/**
+ * Strip garment/catalog words from a product title so all catalog variants of the same design
+ * ("Order of the Seam Ripper T-shirt", "Order of the Seam Ripper Hoodie") share the same base key.
+ */
+export function extractCatalogDesignBase(title: string): string {
+  let clean = title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  for (const re of GARMENT_SUFFIX_PATTERNS) {
+    clean = clean.replace(re, " ");
+  }
+  return clean
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function classifyGarmentKind(text: string): string {
+  const lower = text.toLowerCase();
+  if (/\bhoodie\b/.test(lower)) return "hoodie";
+  if (/\bsweatshirt\b|\bcrewneck\b/.test(lower)) return "sweatshirt";
+  if (/\blong\s*sleeve\b/.test(lower)) return "long_sleeve";
+  if (/\bv[\s-]*neck\b|\blady\b/.test(lower)) return "vneck";
+  if (/\bcomfort\s*colors\b|\b1717\b|\bgarment[\s-]*dyed\b/.test(lower)) return "comfort_colors";
+  if (/\btank\b/.test(lower)) return "tank";
+  if (/\bt[\s-]?shirt\b|\btee\b|\bshirt\b/.test(lower)) return "tshirt";
+  return "other";
+}
+
+/**
+ * Match a Shopify product title to one or more StoreMockupTemplate IDs configured in the store.
+ */
+export function matchShopifyTitleToTemplateIds(
+  productTitle: string,
+  templates: CatalogTemplateRef[],
+): string[] {
+  const lowerTitle = productTitle.toLowerCase();
+  const titleKind = classifyGarmentKind(lowerTitle);
+  const matched: string[] = [];
+
+  for (const tpl of templates) {
+    const tplLower = tpl.name.trim().toLowerCase();
+    if (!tplLower) continue;
+
+    // Direct substring match on template name
+    if (lowerTitle.includes(tplLower)) {
+      matched.push(tpl.id);
+      continue;
+    }
+
+    const tplKind = classifyGarmentKind(tplLower);
+    if (tplKind !== "other" && tplKind === titleKind) {
+      matched.push(tpl.id);
+    }
+  }
+
+  return matched;
+}
+
+export async function loadShopifyStoreCatalogSnapshot(
+  storeId: string,
+  templates: CatalogTemplateRef[],
+  options?: { forceRefresh?: boolean },
+): Promise<ShopifyCatalogSnapshot> {
+  if (!options?.forceRefresh) {
+    const hit = catalogCache.get(storeId);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.value;
+    }
+  }
+
+  try {
+    const [store, credentials] = await Promise.all([
+      prisma.store.findUnique({ where: { id: storeId }, select: { shopifyDomain: true } }),
+      prisma.storeCredentials.findUnique({
+        where: { storeId },
+        select: { shopifyTokenEncrypted: true },
+      }),
+    ]);
+
+    if (!store?.shopifyDomain || !credentials?.shopifyTokenEncrypted) {
+      return {
+        ok: false,
+        shopifyDomain: store?.shopifyDomain ?? null,
+        totalProductsChecked: 0,
+        checkedAt: new Date().toISOString(),
+        templatesByDesignBase: new Map(),
+        error: "Store chưa kết nối Shopify Admin token",
+      };
+    }
+
+    const client = new ShopifyClient(
+      store.shopifyDomain,
+      decrypt(credentials.shopifyTokenEncrypted),
+    );
+
+    const templatesByDesignBase = new Map<string, Set<string>>();
+    let totalProductsChecked = 0;
+    let after: string | null = null;
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const data: {
+        products: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: Array<{ id: string; title: string; status: string }>;
+        };
+      } = await client.graphql(SHOPIFY_PRODUCTS_CATALOG_QUERY, { after });
+
+      for (const node of data.products.nodes) {
+        totalProductsChecked++;
+        const base = extractCatalogDesignBase(node.title);
+        if (!base) continue;
+        const tplIds = matchShopifyTitleToTemplateIds(node.title, templates);
+        if (tplIds.length === 0) continue;
+        const set = templatesByDesignBase.get(base) ?? new Set<string>();
+        for (const tid of tplIds) set.add(tid);
+        templatesByDesignBase.set(base, set);
+      }
+
+      if (!data.products.pageInfo.hasNextPage || !data.products.pageInfo.endCursor) break;
+      after = data.products.pageInfo.endCursor;
+    }
+
+    const snapshot: ShopifyCatalogSnapshot = {
+      ok: true,
+      shopifyDomain: store.shopifyDomain,
+      totalProductsChecked,
+      checkedAt: new Date().toISOString(),
+      templatesByDesignBase,
+    };
+
+    catalogCache.set(storeId, { value: snapshot, expiresAt: Date.now() + CACHE_TTL_MS });
+    return snapshot;
+  } catch (err) {
+    return {
+      ok: false,
+      shopifyDomain: null,
+      totalProductsChecked: 0,
+      checkedAt: new Date().toISOString(),
+      templatesByDesignBase: new Map(),
+      error: err instanceof Error ? err.message : "Không check được Shopify",
+    };
+  }
+}

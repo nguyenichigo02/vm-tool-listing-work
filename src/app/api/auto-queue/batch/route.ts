@@ -18,6 +18,7 @@ import {
 import { prisma } from "@/lib/db";
 import { pairDesigns, parseDesignName } from "@/lib/designs/design-pairing";
 import { enqueueBatchMockupsForDraft } from "@/lib/mockup/batch-enqueue";
+import { invalidateStoreVariantQuotaCache } from "@/lib/publish/shopify-variant-quota-source";
 
 const batchSchema = z.object({
   storeId: z.string().min(1),
@@ -54,7 +55,9 @@ export async function POST(request: Request) {
   });
 
   if (items.length === 0) {
-    return NextResponse.json({ error: "No matching items found" }, { status: 404 });
+    invalidateStoreVariantQuotaCache(storeId);
+
+  return NextResponse.json({ error: "No matching items found" }, { status: 404 });
   }
 
   if (action === "reject") {
@@ -65,7 +68,9 @@ export async function POST(request: Request) {
         data: { status: "REJECTED" },
       });
     }
-    return NextResponse.json({ updatedCount: editableIds.length });
+    invalidateStoreVariantQuotaCache(storeId);
+
+  return NextResponse.json({ updatedCount: editableIds.length });
   }
 
   if (action === "delete") {
@@ -131,7 +136,9 @@ export async function POST(request: Request) {
         });
       }
     }
-    return NextResponse.json({ deletedCount: deletableIds.length });
+    invalidateStoreVariantQuotaCache(storeId);
+
+  return NextResponse.json({ deletedCount: deletableIds.length });
   }
 
   const config = await getOrCreateAutoQueueConfig(session.tenantId, storeId);
@@ -142,7 +149,9 @@ export async function POST(request: Request) {
 
   if (action === "update_colors") {
     if (!colorMode || !colors?.length) {
-      return NextResponse.json({ error: "colorMode and colors are required" }, { status: 400 });
+      invalidateStoreVariantQuotaCache(storeId);
+
+  return NextResponse.json({ error: "colorMode and colors are required" }, { status: 400 });
     }
     const editable = items.filter((i) => i.status !== "APPROVED" && i.status !== "REJECTED");
     const maxColors = wizardDefaults.maxColors;
@@ -193,7 +202,9 @@ export async function POST(request: Request) {
     await Promise.all(updates);
     updatedCount = updates.length;
 
-    return NextResponse.json({ updatedCount });
+    invalidateStoreVariantQuotaCache(storeId);
+
+  return NextResponse.json({ updatedCount });
   }
 
   // action === "approve": atomically claim READY_DRAFT items to prevent duplicate drafts on double-click
@@ -581,6 +592,8 @@ export async function POST(request: Request) {
     metadata: { count: readyItems.length, draftIds: createdDraftIds },
     ...reqInfo,
   });
+
+  invalidateStoreVariantQuotaCache(storeId);
 
   return NextResponse.json({
     approvedCount: readyItems.length,

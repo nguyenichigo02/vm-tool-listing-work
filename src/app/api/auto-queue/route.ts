@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireFeature } from "@/lib/auth/guards";
 import { getOrCreateAutoQueueConfig, getStoreColorToneMap } from "@/lib/auto-queue/service";
+import {
+  extractCatalogDesignBase,
+  loadShopifyStoreCatalogSnapshot,
+} from "@/lib/auto-queue/shopify-catalog";
 import { prisma } from "@/lib/db";
 import { normalizeCompositeRegionPx } from "@/lib/mockup/custom-library";
 import type { VariantQuotaView } from "@/lib/publish/shopify-variant-quota";
@@ -31,6 +35,8 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const storeIdParam = searchParams.get("storeId");
+  const refreshQuota = searchParams.get("refreshQuota") === "1";
+  const refreshCatalog = searchParams.get("refreshCatalog") === "1";
 
   const stores = await prisma.store.findMany({
     where: { tenantId: session.tenantId, deletedAt: null },
@@ -101,10 +107,11 @@ export async function GET(request: Request) {
         templateId: true,
         priceUsd: true,
         printifyProductId: true,
-        _count: { select: { orderLineItems: true } },
+        shopifyProductId: true,
+        createdAt: true,
       },
       orderBy: { createdAt: "desc" },
-      take: 50,
+      take: 250,
     }),
   ]);
 
@@ -193,33 +200,7 @@ export async function GET(request: Request) {
       }
     }
   }
-  const winners = activeListings
-    .filter((l) => l.designId && (!defaultTplId || l.templateId === defaultTplId))
-    .map((l) => {
-      const existing = [...(designTemplatesMap.get(l.designId!) ?? new Set<string>())];
-      const availableTemplates = templates
-        .filter((t) => !existing.includes(t.id))
-        .map((t) => ({ id: t.id, name: t.name }));
-      return {
-        listingId: l.id,
-        title: l.title,
-        designId: l.designId!,
-        templateId: l.templateId,
-        printifyProductId: l.printifyProductId,
-        ordersCount: l._count.orderLineItems,
-        priceUsd: l.priceUsd,
-        existingTemplateIds: existing,
-        availableTemplates,
-      };
-    })
-    .sort((a, b) => b.ordersCount - a.ordersCount);
-
   // Reconcile queue items against WizardDrafts & all published Listings in this store:
-  // 1) Any item (including previously published ones) with an ACTIVE / shopify-linked Listing
-  //    for the same draft OR same (designId/darkDesignId + templateId) -> publishState = "PUBLISHED"
-  //    (moves automatically to "Đã list xong" tab)
-  // 2) APPROVED item removed from its WizardDraft (e.g., to fit store quota) or draft deleted
-  //    without being published -> auto-revert to READY_DRAFT with returnedReason.
   const approvedDraftIds = [
     ...new Set(
       items
@@ -233,7 +214,7 @@ export async function GET(request: Request) {
     ),
   ];
   const now = new Date();
-  const [linkedDrafts, publishedStoreListings, storeQuota] = await Promise.all([
+  const [linkedDrafts, publishedStoreListings, storeQuota, shopifyCatalog] = await Promise.all([
     approvedDraftIds.length > 0
       ? prisma.wizardDraft.findMany({
           where: { id: { in: approvedDraftIds }, tenantId: session.tenantId },
@@ -296,7 +277,9 @@ export async function GET(request: Request) {
       : Promise.resolve([]),
     (async (): Promise<VariantQuotaView | null> => {
       try {
-        const snapshot = await loadStoreVariantQuotaSnapshot(activeStore.id, now);
+        const snapshot = await loadStoreVariantQuotaSnapshot(activeStore.id, now, {
+          forceRefresh: refreshQuota,
+        });
         return await evaluateStoreVariantQuota({
           db: prisma,
           storeId: activeStore.id,
@@ -308,7 +291,56 @@ export async function GET(request: Request) {
         return null;
       }
     })(),
+    loadShopifyStoreCatalogSnapshot(
+      activeStore.id,
+      templates.map((t) => ({ id: t.id, name: t.name })),
+      { forceRefresh: refreshCatalog },
+    ),
   ]);
+
+  const seenWinnerDesignIds = new Set<string>();
+  const winners = activeListings
+    .filter((l) => {
+      if (!l.designId) return false;
+      if (defaultTplId && l.templateId && l.templateId !== defaultTplId) return false;
+      if (seenWinnerDesignIds.has(l.designId)) return false;
+      seenWinnerDesignIds.add(l.designId);
+      return true;
+    })
+    .map((l) => {
+      const dbSet = designTemplatesMap.get(l.designId!) ?? new Set<string>();
+      const baseKey = extractCatalogDesignBase(l.title);
+      const shopifySet =
+        shopifyCatalog.ok && baseKey
+          ? (shopifyCatalog.templatesByDesignBase.get(baseKey) ?? new Set<string>())
+          : new Set<string>();
+      const combinedExisting = new Set<string>([...dbSet, ...shopifySet]);
+      const existingTemplates = templates
+        .filter((t) => combinedExisting.has(t.id))
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          onShopify: shopifySet.has(t.id),
+        }));
+      const availableTemplates = templates
+        .filter((t) => !combinedExisting.has(t.id))
+        .map((t) => ({ id: t.id, name: t.name }));
+      return {
+        listingId: l.id,
+        title: l.title,
+        designId: l.designId!,
+        templateId: l.templateId,
+        printifyProductId: l.printifyProductId,
+        shopifyProductId: l.shopifyProductId,
+        priceUsd: l.priceUsd,
+        createdAt: l.createdAt.toISOString(),
+        existingTemplateIds: [...combinedExisting],
+        existingTemplates,
+        availableTemplates,
+        totalTemplatesCount: templates.length,
+        shopifyVerified: shopifyCatalog.ok,
+      };
+    });
 
   const draftById = new Map(linkedDrafts.map((d) => [d.id, d]));
   const publishedListingsMeta = publishedStoreListings.map((l) => {
@@ -435,6 +467,12 @@ export async function GET(request: Request) {
     templates,
     winners,
     storeQuota,
+    shopifyCatalogMeta: {
+      ok: shopifyCatalog.ok,
+      totalProductsChecked: shopifyCatalog.totalProductsChecked,
+      checkedAt: shopifyCatalog.checkedAt,
+      error: shopifyCatalog.error ?? null,
+    },
   });
 }
 

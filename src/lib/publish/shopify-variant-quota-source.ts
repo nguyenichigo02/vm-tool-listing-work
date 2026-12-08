@@ -23,10 +23,14 @@ export type StoreVariantQuotaSnapshot = {
 };
 
 const TOTAL_CACHE_TTL_MS = 10 * 60_000;
-const CREATIONS_CACHE_TTL_MS = 60_000;
+const CREATIONS_CACHE_TTL_MS = 15_000;
 const CREATION_LOOKBACK_MS = 2 * SHOPIFY_VARIANT_QUOTA_WINDOW_MS;
 const totalCache = new Map<string, { value: number; expiresAt: number }>();
 const creationsCache = new Map<string, { value: VariantEvent[]; expiresAt: number }>();
+
+export function invalidateStoreVariantQuotaCache(storeId: string): void {
+  creationsCache.delete(storeId);
+}
 
 const PRODUCTS_CREATED_SINCE_QUERY = `
   query VariantQuotaProducts($after: String, $query: String!) {
@@ -134,6 +138,7 @@ async function readCached<T>(
 export async function loadStoreVariantQuotaSnapshot(
   storeId: string,
   now: Date,
+  options?: { forceRefresh?: boolean },
 ): Promise<StoreVariantQuotaSnapshot> {
   try {
     const [store, credentials] = await Promise.all([
@@ -151,6 +156,9 @@ export async function loadStoreVariantQuotaSnapshot(
       store.shopifyDomain,
       decrypt(credentials.shopifyTokenEncrypted),
     );
+    if (options?.forceRefresh) {
+      creationsCache.delete(storeId);
+    }
     const totalVariants = await readCached(totalCache, storeId, TOTAL_CACHE_TTL_MS, () =>
       fetchShopifyVariantTotal(client),
     );
@@ -186,7 +194,7 @@ export async function evaluateStoreVariantQuota(input: {
     needed: input.needed,
   };
 
-  if (!input.snapshot.applies || input.needed === 0) {
+  if (!input.snapshot.applies) {
     return {
       ...base,
       used: 0,

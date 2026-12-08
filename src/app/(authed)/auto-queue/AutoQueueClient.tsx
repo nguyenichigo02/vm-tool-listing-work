@@ -12,6 +12,7 @@ import {
   Layers,
   Loader2,
   Palette,
+  RefreshCw,
   Rocket,
   Search,
   ShieldCheck,
@@ -133,10 +134,21 @@ interface WinnerDto {
   designId: string;
   templateId: string | null;
   printifyProductId: string | null;
-  ordersCount: number;
+  shopifyProductId?: string | null;
   priceUsd: number;
+  createdAt?: string;
   existingTemplateIds: string[];
+  existingTemplates?: Array<{ id: string; name: string; onShopify: boolean }>;
   availableTemplates: Array<{ id: string; name: string }>;
+  totalTemplatesCount?: number;
+  shopifyVerified?: boolean;
+}
+
+interface ShopifyCatalogMetaDto {
+  ok: boolean;
+  totalProductsChecked: number;
+  checkedAt: string;
+  error: string | null;
 }
 
 interface MockupOverlayEntry {
@@ -177,6 +189,30 @@ interface AutoQueuePayload {
   templates: TemplateSummary[];
   winners: WinnerDto[];
   storeQuota?: StoreQuotaDto | null;
+  shopifyCatalogMeta?: ShopifyCatalogMetaDto | null;
+}
+
+function formatQuotaResetLabel(iso: string): string {
+  const target = new Date(iso);
+  if (!Number.isFinite(target.getTime())) return "";
+  const timeStr = target.toLocaleTimeString("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const dateStr = target.toLocaleDateString("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+  });
+  const diffMs = target.getTime() - Date.now();
+  if (diffMs <= 0) return `Reset ${timeStr} ${dateStr}`;
+  const totalMins = Math.ceil(diffMs / 60_000);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  const countdown = hours > 0 ? `${hours}g${mins > 0 ? ` ${mins}p` : ""}` : `${mins}p`;
+  return `Reset ${timeStr} ${dateStr} (còn ${countdown})`;
 }
 
 export default function AutoQueueClient() {
@@ -228,8 +264,11 @@ export default function AutoQueueClient() {
   const [trelloApiKeyInput, setTrelloApiKeyInput] = useState("");
   const [trelloTokenInput, setTrelloTokenInput] = useState("");
 
-  // Winner expansion selection
+  // Winner / Catalog expansion selection & search
   const [winnerPicks, setWinnerPicks] = useState<Record<string, string[]>>({});
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [catalogFilter, setCatalogFilter] = useState<"missing" | "single" | "all">("missing");
+  const [refreshingLive, setRefreshingLive] = useState(false);
   // Per-card active preview shirt color (defaults to item.selectedColors[0])
   const [previewColorByItemId, setPreviewColorByItemId] = useState<Record<string, string>>({});
   const [lastSyncErrors, setLastSyncErrors] = useState<string[]>([]);
@@ -264,19 +303,27 @@ export default function AutoQueueClient() {
   const fetchSeqRef = useRef(0);
   const activeStoreIdRef = useRef<string | null>(null);
 
-  const fetchQueue = useCallback(async (targetStoreId?: string, opts?: { silent?: boolean }) => {
-    fetchAbortRef.current?.abort();
-    const controller = new AbortController();
-    fetchAbortRef.current = controller;
-    const seq = ++fetchSeqRef.current;
+  const fetchQueue = useCallback(
+    async (
+      targetStoreId?: string,
+      opts?: { silent?: boolean; refreshQuota?: boolean; refreshCatalog?: boolean },
+    ) => {
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+      const seq = ++fetchSeqRef.current;
 
-    if (!opts?.silent) setLoading(true);
-    try {
-      const qs = targetStoreId ? `?storeId=${encodeURIComponent(targetStoreId)}` : "";
-      const res = await fetch(`/api/auto-queue${qs}`, {
-        cache: "no-store",
-        signal: controller.signal,
-      });
+      if (!opts?.silent) setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (targetStoreId) params.set("storeId", targetStoreId);
+        if (opts?.refreshQuota) params.set("refreshQuota", "1");
+        if (opts?.refreshCatalog) params.set("refreshCatalog", "1");
+        const qs = params.toString() ? `?${params.toString()}` : "";
+        const res = await fetch(`/api/auto-queue${qs}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
       if (!res.ok) throw new Error("Không tải được dữ liệu Auto Queue");
       const json: AutoQueuePayload = await res.json();
       if (seq !== fetchSeqRef.current) return;
@@ -438,6 +485,42 @@ export default function AutoQueueClient() {
   const scalableWinners = useMemo(
     () => winners.filter((w) => w.availableTemplates.length > 0),
     [winners],
+  );
+  const singleCatalogWinners = useMemo(
+    () =>
+      winners.filter(
+        (w) =>
+          w.availableTemplates.length > 0 &&
+          (w.existingTemplates?.length ?? w.existingTemplateIds.length) <= 1,
+      ),
+    [winners],
+  );
+  const filteredCatalogWinners = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    return winners.filter((w) => {
+      if (catalogFilter === "missing" && w.availableTemplates.length === 0) return false;
+      if (
+        catalogFilter === "single" &&
+        !(
+          w.availableTemplates.length > 0 &&
+          (w.existingTemplates?.length ?? w.existingTemplateIds.length) <= 1
+        )
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        w.title.toLowerCase().includes(q) ||
+        (w.printifyProductId ?? "").toLowerCase().includes(q) ||
+        (w.shopifyProductId ?? "").toLowerCase().includes(q) ||
+        w.availableTemplates.some((t) => t.name.toLowerCase().includes(q)) ||
+        (w.existingTemplates ?? []).some((t) => t.name.toLowerCase().includes(q))
+      );
+    });
+  }, [winners, catalogFilter, catalogSearch]);
+  const activeStoreDomain = useMemo(
+    () => data?.stores.find((s) => s.id === storeId)?.shopifyDomain ?? null,
+    [data?.stores, storeId],
   );
 
   const filteredItems = useMemo(() => {
@@ -1158,9 +1241,9 @@ export default function AutoQueueClient() {
           onClick={() => setActiveTab("winners")}
           className="card p-4 text-left transition hover:border-emerald-500/60"
         >
-          <div className="text-xs font-medium text-[var(--text-secondary)]">Winner sẵn sàng Scale</div>
+          <div className="text-xs font-medium text-[var(--text-secondary)]">Mẫu thiếu Catalog</div>
           <div className="mt-1 text-2xl font-bold">{scalableWinners.length}</div>
-          <div className="text-xs text-[var(--text-secondary)]">Clone sang catalog khác</div>
+          <div className="text-xs text-[var(--text-secondary)]">Check trực tiếp từ Shopify</div>
         </button>
       </div>
 
@@ -1198,7 +1281,7 @@ export default function AutoQueueClient() {
                 : "border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]"
             }`}
           >
-            <TrendingUp size={15} /> Mở rộng Winner ({scalableWinners.length})
+            <TrendingUp size={15} /> Mở rộng Catalog ({scalableWinners.length})
           </button>
         </div>
 
@@ -1221,21 +1304,37 @@ export default function AutoQueueClient() {
                   Còn {storeQuota.remaining}/{storeQuota.budget} var
                 </strong>
                 <span className="font-normal opacity-80">
-                  (~{Math.floor(storeQuota.remaining / defaultTemplateVariantEstimate)} mẫu)
+                  (đã dùng {storeQuota.used} · ~{Math.floor(storeQuota.remaining / defaultTemplateVariantEstimate)} mẫu)
                 </span>
-                {storeQuota.resetAt && (
-                  <span className="font-normal opacity-75">
-                    · Reset{" "}
-                    {new Date(storeQuota.resetAt).toLocaleTimeString("vi-VN", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
+                {storeQuota.resetAt ? (
+                  <span className="font-medium opacity-90">
+                    · {formatQuotaResetLabel(storeQuota.resetAt)}
                   </span>
+                ) : (
+                  <span className="font-normal opacity-75">· Chưa dùng trong 24h qua</span>
                 )}
               </>
             ) : (
               <span>Không giới hạn (&lt; 50.000 variants)</span>
             )}
+            <button
+              type="button"
+              disabled={refreshingLive || !storeId}
+              onClick={async () => {
+                if (!storeId) return;
+                setRefreshingLive(true);
+                try {
+                  await fetchQueue(storeId, { silent: true, refreshQuota: true });
+                  toast.success("Đã cập nhật Quota Store mới nhất từ Shopify");
+                } finally {
+                  setRefreshingLive(false);
+                }
+              }}
+              title="Cập nhật lại Quota Store trực tiếp từ Shopify"
+              className="rounded p-0.5 hover:bg-black/10 disabled:opacity-40"
+            >
+              <RefreshCw size={12} className={refreshingLive ? "animate-spin" : ""} />
+            </button>
           </div>
         )}
       </div>
@@ -2077,15 +2176,109 @@ export default function AutoQueueClient() {
           )}
         </div>
       ) : (
-        /* TAB 2: Winner Expansion */
+        /* TAB 2: Catalog Coverage & Expansion (checked directly against Shopify store) */
         <div className="space-y-3">
-          {winners.length === 0 ? (
+          {/* Search, Filter & Live Shopify Refresh Bar */}
+          <div className="card flex flex-wrap items-center justify-between gap-3 p-3">
+            <div className="relative min-w-[240px] flex-1">
+              <Search
+                size={15}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--text-secondary)]"
+              />
+              <input
+                type="text"
+                value={catalogSearch}
+                onChange={(e) => setCatalogSearch(e.target.value)}
+                placeholder="Tìm kiếm mẫu theo tên thiết kế, tiêu đề, catalog, Printify ID..."
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] py-1.5 pr-3 pl-9 text-sm"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+              {[
+                { key: "missing" as const, label: `Thiếu catalog (${scalableWinners.length})` },
+                { key: "single" as const, label: `Mới có 1 catalog (${singleCatalogWinners.length})` },
+                { key: "all" as const, label: `Tất cả (${winners.length})` },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setCatalogFilter(f.key)}
+                  className={`rounded-full border px-3 py-1 ${
+                    catalogFilter === f.key
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                      : "border-[var(--border)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                disabled={refreshingLive || !storeId}
+                onClick={async () => {
+                  if (!storeId) return;
+                  setRefreshingLive(true);
+                  try {
+                    await fetchQueue(storeId, {
+                      silent: true,
+                      refreshCatalog: true,
+                      refreshQuota: true,
+                    });
+                    toast.success("Đã quét lại danh sách catalog trực tiếp từ Shopify!");
+                  } finally {
+                    setRefreshingLive(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-emerald-500/10 px-3 py-1 text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={refreshingLive ? "animate-spin" : ""} />
+                <span>Check trực tiếp Shopify</span>
+              </button>
+            </div>
+          </div>
+
+          {data?.shopifyCatalogMeta && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--text-secondary)]">
+              <span>
+                {data.shopifyCatalogMeta.ok ? (
+                  <>
+                    ✓ Đã đối chiếu trực tiếp{" "}
+                    <strong>{data.shopifyCatalogMeta.totalProductsChecked.toLocaleString("vi-VN")} sản phẩm</strong>{" "}
+                    trên store Shopify (cập nhật lúc{" "}
+                    {new Date(data.shopifyCatalogMeta.checkedAt).toLocaleTimeString("vi-VN", {
+                      timeZone: "Asia/Ho_Chi_Minh",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                    )
+                  </>
+                ) : (
+                  <>
+                    ⚠ Không đọc được trực tiếp từ Shopify ({data.shopifyCatalogMeta.error || "lỗi kết nối"}) — đang hiện dữ liệu local
+                  </>
+                )}
+              </span>
+              <span>Hiển thị {filteredCatalogWinners.length} mẫu</span>
+            </div>
+          )}
+
+          {filteredCatalogWinners.length === 0 ? (
             <div className="card p-10 text-center text-sm text-[var(--text-secondary)]">
-              Chưa có listing T-shirt nào đang Active trong store này để mở rộng.
+              {catalogSearch.trim()
+                ? `Không tìm thấy mẫu nào khớp "${catalogSearch}".`
+                : "Không có mẫu nào đang thiếu catalog trong bộ lọc này."}
             </div>
           ) : (
-            winners.map((w) => {
+            filteredCatalogWinners.map((w) => {
               const picked = winnerPicks[w.listingId] ?? [];
+              const existingList = w.existingTemplates ?? [];
+              const totalCount = w.totalTemplatesCount ?? (existingList.length + w.availableTemplates.length);
+              const missingCount = w.availableTemplates.length;
+              const existingCount = existingList.length || w.existingTemplateIds.length;
+              const shopifyNumericId = w.shopifyProductId?.replace(/\D+/g, "") || "";
+
               return (
                 <div
                   key={w.listingId}
@@ -2093,25 +2286,58 @@ export default function AutoQueueClient() {
                 >
                   <div className="min-w-[240px] flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-700">
-                        {w.ordersCount} đơn
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-bold ${
+                          missingCount === 0
+                            ? "bg-emerald-500/15 text-emerald-700"
+                            : "bg-amber-500/15 text-amber-800"
+                        }`}
+                      >
+                        {missingCount === 0
+                          ? `✓ Đủ ${totalCount}/${totalCount} catalog`
+                          : `Có ${existingCount}/${totalCount} catalog · Thiếu ${missingCount}`}
                       </span>
                       {w.printifyProductId && (
                         <span className="text-[var(--text-secondary)]">
                           Printify #{w.printifyProductId}
                         </span>
                       )}
+                      {shopifyNumericId && activeStoreDomain && (
+                        <a
+                          href={`https://${activeStoreDomain}/admin/products/${shopifyNumericId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline"
+                        >
+                          Shopify <ExternalLink size={11} />
+                        </a>
+                      )}
                     </div>
                     <div className="font-bold">{w.title}</div>
 
+                    {existingList.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="font-semibold text-[var(--text-secondary)]">Đã có:</span>
+                        {existingList.map((t) => (
+                          <span
+                            key={t.id}
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700"
+                          >
+                            ✓ {t.name}
+                            {t.onShopify ? " (Shopify)" : ""}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
                     {w.availableTemplates.length === 0 ? (
                       <div className="text-xs font-semibold text-emerald-600">
-                        ✓ Đã mở rộng hết các catalog có sẵn trong store.
+                        ✓ Đã có đầy đủ tất cả catalog cấu hình trong store.
                       </div>
                     ) : (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                          Chọn catalog mở rộng:
+                          Catalog còn thiếu:
                         </span>
                         {w.availableTemplates.map((tpl) => {
                           const checked = picked.includes(tpl.id);
@@ -2148,7 +2374,7 @@ export default function AutoQueueClient() {
                     onClick={() => void handleCloneWinner(w.listingId)}
                     className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
                   >
-                    <Zap size={14} /> Clone Winner ({picked.length})
+                    <Zap size={14} /> Clone Catalog ({picked.length})
                   </button>
                 </div>
               );
