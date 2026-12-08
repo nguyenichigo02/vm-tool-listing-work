@@ -1113,6 +1113,31 @@ export default function AutoQueueClient() {
     setBatchColorOpen(true);
   }
 
+  const editingTemplate = editingItem?.templateId
+    ? templateById.get(editingItem.templateId)
+    : undefined;
+
+  const editingTemplateColors = useMemo(() => {
+    if (editingTemplate?.colors && editingTemplate.colors.length > 0) {
+      return editingTemplate.colors;
+    }
+    return data?.storeColors ?? [];
+  }, [editingTemplate, data?.storeColors]);
+
+  const batchTemplateColors = useMemo(() => {
+    const selectedItems = (data?.items ?? []).filter((i) => selectedIds.has(i.id));
+    if (selectedItems.length === 0) return data?.storeColors ?? [];
+    const seen = new Map<string, StoreColorItem>();
+    for (const it of selectedItems) {
+      const tpl = it.templateId ? templateById.get(it.templateId) : undefined;
+      const list = tpl?.colors && tpl.colors.length > 0 ? tpl.colors : (data?.storeColors ?? []);
+      for (const c of list) {
+        if (!seen.has(c.id)) seen.set(c.id, c);
+      }
+    }
+    return seen.size > 0 ? [...seen.values()] : (data?.storeColors ?? []);
+  }, [data?.items, data?.storeColors, selectedIds, templateById]);
+
   const maxColorsForEdit = editingItem
     ? computeMaxColorsForSizes(
         (editingItem.templateId ? templateById.get(editingItem.templateId)?.enabledSizes.length : 8) || 8,
@@ -1120,8 +1145,8 @@ export default function AutoQueueClient() {
     : 12;
 
   const filteredPalette = useMemo(
-    () => (data?.storeColors ?? []).filter((c) => toneFilter === "all" || c.tone === toneFilter),
-    [data?.storeColors, toneFilter],
+    () => editingTemplateColors.filter((c) => toneFilter === "all" || c.tone === toneFilter),
+    [editingTemplateColors, toneFilter],
   );
 
   return (
@@ -2503,18 +2528,9 @@ export default function AutoQueueClient() {
                                     const maxCols = computeMaxColorsForSizes(
                                       tplMeta?.enabledSizes.length || 8,
                                     );
-                                    const hasDark = Boolean(w.darkDesignId);
-                                    const defaultList = (
-                                      hasDark
-                                        ? availColors
-                                        : availColors.filter((c) => c.tone === "light")
-                                    )
+                                    const initialColors = availColors
                                       .slice(0, maxCols)
                                       .map((c) => c.name);
-                                    const initialColors =
-                                      defaultList.length > 0
-                                        ? defaultList
-                                        : availColors.slice(0, maxCols).map((c) => c.name);
                                     setWinnerColorPicks((prev) => ({
                                       ...prev,
                                       [w.listingId]: {
@@ -2980,7 +2996,7 @@ export default function AutoQueueClient() {
                     type="button"
                     onClick={() =>
                       setEditColors(
-                        (data?.storeColors ?? [])
+                        editingTemplateColors
                           .slice(0, maxColorsForEdit)
                           .map((c) => c.name),
                       )
@@ -2993,7 +3009,7 @@ export default function AutoQueueClient() {
                     type="button"
                     onClick={() =>
                       setEditColors(
-                        (data?.storeColors ?? [])
+                        editingTemplateColors
                           .filter((c) => c.tone === "light")
                           .slice(0, maxColorsForEdit)
                           .map((c) => c.name),
@@ -3007,7 +3023,7 @@ export default function AutoQueueClient() {
                     type="button"
                     onClick={() =>
                       setEditColors(
-                        (data?.storeColors ?? [])
+                        editingTemplateColors
                           .filter((c) => c.tone === "dark")
                           .slice(0, maxColorsForEdit)
                           .map((c) => c.name),
@@ -3049,7 +3065,9 @@ export default function AutoQueueClient() {
               {/* Palette */}
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="font-semibold text-[var(--text-secondary)]">
-                  Thêm / bỏ màu từ bảng màu của Store:
+                  {editingTemplate
+                    ? `Thêm / bỏ màu từ bảng màu của ${editingTemplate.name}:`
+                    : "Thêm / bỏ màu từ bảng màu của Store:"}
                 </span>
                 <div className="flex gap-1">
                   {(["all", "light", "dark"] as const).map((t) => (
@@ -3182,7 +3200,7 @@ export default function AutoQueueClient() {
             </div>
 
             <div className="grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
-              {(data?.storeColors ?? []).map((c) => {
+              {batchTemplateColors.map((c) => {
                 const active = batchPickedColors.includes(c.name);
                 return (
                   <button

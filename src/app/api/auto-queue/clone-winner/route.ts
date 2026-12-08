@@ -1,10 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireFeature } from "@/lib/auth/guards";
-import {
-  evaluatePreflightGates,
-  filterLightColors,
-} from "@/lib/auto-queue/preflight";
+import { evaluatePreflightGates } from "@/lib/auto-queue/preflight";
 import {
   getOrCreateAutoQueueConfig,
   getStoreColorToneMap,
@@ -183,17 +180,12 @@ export async function POST(request: Request) {
         ? tplDefaults.templateColorNames
         : tplStoreColors.slice(0, maxColors).map((c) => c.name);
 
-    // Use user-picked colors if provided, otherwise target template's configured colors
+    // Use user-picked colors if provided; otherwise select all configured colors of the target catalog
     const userPickedColors = colorsByTemplateId?.[tpl.id];
-    let colors: string[];
-    if (userPickedColors && userPickedColors.length > 0) {
-      colors = [...new Set(userPickedColors)].slice(0, maxColors);
-    } else {
-      colors = targetTemplateColors.slice(0, maxColors);
-      if (!hasDarkPair) {
-        colors = filterLightColors(colors, toneMap, targetTemplateColors).slice(0, maxColors);
-      }
-    }
+    const colors =
+      userPickedColors && userPickedColors.length > 0
+        ? [...new Set(userPickedColors)].slice(0, maxColors)
+        : targetTemplateColors.slice(0, maxColors);
 
     const adaptedTitle = adaptTitleForCatalog(sourceTitle, tpl.name);
     const adaptedDescriptionHtml = adaptDescriptionHtmlForCatalog(sourceDescriptionHtml, tpl.name);
