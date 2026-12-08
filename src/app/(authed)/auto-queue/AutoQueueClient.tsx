@@ -220,6 +220,20 @@ function formatQuotaResetLabel(iso: string): string {
   return `Reset ${timeStr} ${dateStr} (còn ${countdown})`;
 }
 
+function normalizeWinnerMatchKey(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(
+      /\b(?:comfort\s*colors(?:\s*1717)?(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|v[\s-]*neck(?:\s*(?:t[\s-]?shirt|tee|shirt))?|(?:women'?s?|ladies'?|lady)\s*(?:t[\s-]?shirt|tee|shirt)|long\s*sleeve(?:\s*(?:t[\s-]?shirt|tee|shirt))?|crewneck\s*sweatshirt|sweatshirt|crewneck|hoodie|tank\s*top|unisex\s*(?:graphic\s*)?(?:t[\s-]?shirt|tee|shirt)|graphic\s*(?:t[\s-]?shirt|tee)|t[\s-]?shirt|tee|shirt)\b/gi,
+      " ",
+    )
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export default function AutoQueueClient() {
   const [data, setData] = useState<AutoQueuePayload | null>(null);
   const [storeId, setStoreId] = useState<string>("");
@@ -277,7 +291,17 @@ export default function AutoQueueClient() {
   >({});
   const [catalogSearch, setCatalogSearch] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<"missing" | "single" | "all">("missing");
+  const [catalogMissingTplFilter, setCatalogMissingTplFilter] = useState<string>("ALL");
+  const [winnerPasteOpen, setWinnerPasteOpen] = useState(false);
+  const [winnerPasteText, setWinnerPasteText] = useState("");
+  const [selectedWinnerIds, setSelectedWinnerIds] = useState<Set<string>>(new Set());
+  const [bulkTargetTplIds, setBulkTargetTplIds] = useState<string[]>([]);
+  const [bulkCloningProgress, setBulkCloningProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [catalogPage, setCatalogPage] = useState(1);
+  const [reviewTemplateFilter, setReviewTemplateFilter] = useState<string>("ALL");
   const [refreshingLive, setRefreshingLive] = useState(false);
   const [uploadingCatalogDesignId, setUploadingCatalogDesignId] = useState<string | null>(null);
   // Per-card active preview shirt color (defaults to item.selectedColors[0])
@@ -343,6 +367,12 @@ export default function AutoQueueClient() {
         setLastClickedItemId(null);
         setWinnerPicks({});
         setWinnerColorPicks({});
+        setSelectedWinnerIds(new Set());
+        setBulkTargetTplIds([]);
+        setCatalogMissingTplFilter("ALL");
+        setWinnerPasteText("");
+        setWinnerPasteOpen(false);
+        setReviewTemplateFilter("ALL");
         setPreviewColorByItemId({});
         setLastSyncErrors([]);
       }
@@ -507,6 +537,37 @@ export default function AutoQueueClient() {
       ),
     [winners],
   );
+  const pastedWinnerLines = useMemo(
+    () =>
+      winnerPasteText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length >= 2),
+    [winnerPasteText],
+  );
+
+  const pastedWinnerMatchers = useMemo(
+    () =>
+      pastedWinnerLines.map((raw) => ({
+        raw,
+        lower: raw.toLowerCase(),
+        base: normalizeWinnerMatchKey(raw),
+      })),
+    [pastedWinnerLines],
+  );
+
+  const missingCountByTemplate = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of winners) {
+      for (const t of w.availableTemplates) {
+        counts.set(t.id, (counts.get(t.id) ?? 0) + 1);
+      }
+    }
+    return (data?.templates ?? [])
+      .map((t) => ({ id: t.id, name: t.name, count: counts.get(t.id) ?? 0 }))
+      .filter((t) => t.count > 0);
+  }, [winners, data?.templates]);
+
   const filteredCatalogWinners = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
     return winners.filter((w) => {
@@ -520,6 +581,23 @@ export default function AutoQueueClient() {
       ) {
         return false;
       }
+      if (
+        catalogMissingTplFilter !== "ALL" &&
+        !w.availableTemplates.some((t) => t.id === catalogMissingTplFilter)
+      ) {
+        return false;
+      }
+      if (pastedWinnerMatchers.length > 0) {
+        const titleLower = w.title.toLowerCase();
+        const titleBase = normalizeWinnerMatchKey(w.title);
+        const matchesPasted = pastedWinnerMatchers.some(
+          (m) =>
+            titleLower.includes(m.lower) ||
+            (m.base.length >= 3 &&
+              (titleBase === m.base || titleBase.includes(m.base) || m.base.includes(titleBase))),
+        );
+        if (!matchesPasted) return false;
+      }
       if (!q) return true;
       return (
         w.title.toLowerCase().includes(q) ||
@@ -529,7 +607,60 @@ export default function AutoQueueClient() {
         (w.existingTemplates ?? []).some((t) => t.name.toLowerCase().includes(q))
       );
     });
-  }, [winners, catalogFilter, catalogSearch]);
+  }, [winners, catalogFilter, catalogMissingTplFilter, pastedWinnerMatchers, catalogSearch]);
+
+  const unmatchedPastedLines = useMemo(() => {
+    if (pastedWinnerMatchers.length === 0) return [];
+    const winnerIndex = winners.map((w) => ({
+      lower: w.title.toLowerCase(),
+      base: normalizeWinnerMatchKey(w.title),
+    }));
+    return pastedWinnerMatchers
+      .filter(
+        (m) =>
+          !winnerIndex.some(
+            (wi) =>
+              wi.lower.includes(m.lower) ||
+              (m.base.length >= 3 &&
+                (wi.base === m.base || wi.base.includes(m.base) || m.base.includes(wi.base))),
+          ),
+      )
+      .map((m) => m.raw);
+  }, [pastedWinnerMatchers, winners]);
+
+  const selectedClonableWinners = useMemo(
+    () =>
+      winners.filter(
+        (w) =>
+          selectedWinnerIds.has(w.listingId) &&
+          w.canClone !== false &&
+          w.availableTemplates.length > 0,
+      ),
+    [winners, selectedWinnerIds],
+  );
+
+  const bulkAvailableTemplates = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of selectedClonableWinners) {
+      for (const t of w.availableTemplates) {
+        counts.set(t.id, (counts.get(t.id) ?? 0) + 1);
+      }
+    }
+    return (data?.templates ?? [])
+      .map((t) => ({ id: t.id, name: t.name, count: counts.get(t.id) ?? 0 }))
+      .filter((t) => t.count > 0);
+  }, [selectedClonableWinners, data?.templates]);
+
+  const bulkPlannedNewItemCount = useMemo(() => {
+    if (bulkTargetTplIds.length === 0 || selectedClonableWinners.length === 0) return 0;
+    const pickedSet = new Set(bulkTargetTplIds);
+    let total = 0;
+    for (const w of selectedClonableWinners) {
+      total += w.availableTemplates.filter((t) => pickedSet.has(t.id)).length;
+    }
+    return total;
+  }, [selectedClonableWinners, bulkTargetTplIds]);
+
   const CATALOG_PAGE_SIZE = 20;
   const catalogTotalPages = Math.max(1, Math.ceil(filteredCatalogWinners.length / CATALOG_PAGE_SIZE));
   const safeCatalogPage = Math.min(catalogPage, catalogTotalPages);
@@ -544,12 +675,26 @@ export default function AutoQueueClient() {
 
   useEffect(() => {
     setCatalogPage(1);
-  }, [catalogSearch, catalogFilter, storeId]);
+  }, [catalogSearch, catalogFilter, catalogMissingTplFilter, winnerPasteText, storeId]);
 
   const activeStoreDomain = useMemo(
     () => data?.stores.find((s) => s.id === storeId)?.shopifyDomain ?? null,
     [data?.stores, storeId],
   );
+
+  const reviewTemplateCounts = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; count: number }>();
+    for (const item of items) {
+      const key = item.templateId ?? "__default__";
+      const name = item.templateId
+        ? (templateById.get(item.templateId)?.name ?? "Catalog khác")
+        : "T-shirt";
+      const cur = map.get(key);
+      if (cur) cur.count += 1;
+      else map.set(key, { id: key, name, count: 1 });
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count);
+  }, [items, templateById]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -560,6 +705,12 @@ export default function AutoQueueClient() {
       if (statusFilter === "APPROVED" && item.status !== "APPROVED") return false;
       if (statusFilter === "REJECTED" && item.status !== "REJECTED") return false;
       if (statusFilter === "AI_UPSCALE" && item.flowType !== "AI_UPSCALE") return false;
+      if (
+        reviewTemplateFilter !== "ALL" &&
+        (item.templateId ?? "__default__") !== reviewTemplateFilter
+      ) {
+        return false;
+      }
       if (q) {
         const hit =
           item.title.toLowerCase().includes(q) ||
@@ -569,7 +720,7 @@ export default function AutoQueueClient() {
       }
       return true;
     });
-  }, [items, search, statusFilter]);
+  }, [items, search, statusFilter, reviewTemplateFilter]);
 
   const selectedReadyIds = useMemo(
     () => selectedReadyItems.map((r) => r.id),
@@ -975,6 +1126,99 @@ export default function AutoQueueClient() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi clone Catalog");
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBulkCloneWinners() {
+    if (!storeId || selectedClonableWinners.length === 0 || bulkTargetTplIds.length === 0) return;
+    const pickedSet = new Set(bulkTargetTplIds);
+    const jobs = selectedClonableWinners
+      .map((w) => ({
+        winner: w,
+        targetTemplateIds: w.availableTemplates
+          .filter((t) => pickedSet.has(t.id))
+          .map((t) => t.id),
+      }))
+      .filter((j) => j.targetTemplateIds.length > 0);
+
+    if (jobs.length === 0) {
+      toast.info("Các mẫu đã chọn đều đã có đủ những catalog này rồi.");
+      return;
+    }
+
+    setBusy(true);
+    setBulkCloningProgress({ done: 0, total: jobs.length });
+    let totalCloned = 0;
+    let doneCount = 0;
+    const failedTitles: string[] = [];
+    const CONCURRENCY = 3;
+    let cursor = 0;
+
+    try {
+      const runWorker = async () => {
+        while (cursor < jobs.length) {
+          const idx = cursor++;
+          const { winner, targetTemplateIds } = jobs[idx];
+          try {
+            const res = await fetch("/api/auto-queue/clone-winner", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                sourceListingId: winner.listingId,
+                shopifyProductId: winner.shopifyProductId ?? undefined,
+                storeId,
+                designId: winner.designId || undefined,
+                darkDesignId: winner.darkDesignId ?? undefined,
+                sourceTitle: winner.title,
+                targetTemplateIds,
+              }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              failedTitles.push(`${winner.title}: ${json.error || `HTTP ${res.status}`}`);
+            } else {
+              totalCloned += Number(json.clonedCount ?? 0);
+            }
+          } catch (err) {
+            failedTitles.push(
+              `${winner.title}: ${err instanceof Error ? err.message : "Lỗi kết nối"}`,
+            );
+          } finally {
+            doneCount += 1;
+            setBulkCloningProgress({ done: doneCount, total: jobs.length });
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, () => runWorker()),
+      );
+
+      if (totalCloned > 0) {
+        toast.success(
+          `Đã lưu hàng loạt ${totalCloned} sản phẩm mới (từ ${jobs.length} mẫu winner) vào Hàng đợi duyệt lô!`,
+        );
+      } else if (failedTitles.length === 0) {
+        toast.info("Tất cả các catalog đã chọn đều đã có sẵn trong Hàng đợi duyệt lô rồi!");
+      }
+      if (failedTitles.length > 0) {
+        toast.warning(
+          `${failedTitles.length} mẫu chưa clone được (${failedTitles[0]})`,
+          { duration: 8000 },
+        );
+      }
+
+      setSelectedWinnerIds(new Set());
+      setBulkTargetTplIds([]);
+      if (totalCloned > 0) {
+        setActiveTab("review");
+        setStatusFilter("ALL");
+        setReviewTemplateFilter("ALL");
+      }
+      await fetchQueue(storeId, { silent: true });
+    } finally {
+      setBulkCloningProgress(null);
       setBusy(false);
     }
   }
@@ -1531,6 +1775,37 @@ export default function AutoQueueClient() {
               ))}
             </div>
           </div>
+
+          {reviewTemplateCounts.length >= 2 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-1 text-xs font-semibold">
+              <span className="text-[var(--text-secondary)]">Loại áo:</span>
+              <button
+                type="button"
+                onClick={() => setReviewTemplateFilter("ALL")}
+                className={`rounded-full border px-3 py-1 ${
+                  reviewTemplateFilter === "ALL"
+                    ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                    : "border-[var(--border)] text-[var(--text-secondary)]"
+                }`}
+              >
+                Tất cả ({items.length})
+              </button>
+              {reviewTemplateCounts.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setReviewTemplateFilter(t.id)}
+                  className={`rounded-full border px-3 py-1 ${
+                    reviewTemplateFilter === t.id
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                      : "border-[var(--border)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {t.name} ({t.count})
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Batch Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] px-4 py-2.5">
@@ -2348,6 +2623,23 @@ export default function AutoQueueClient() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setWinnerPasteOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 ${
+                  winnerPasteOpen || pastedWinnerLines.length > 0
+                    ? "border-indigo-500 bg-indigo-500/15 text-indigo-700"
+                    : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]"
+                }`}
+              >
+                <span>📋 Dán list Winner</span>
+                {pastedWinnerLines.length > 0 && (
+                  <span className="rounded-full bg-indigo-600 px-1.5 text-[10px] text-white">
+                    {pastedWinnerLines.length}
+                  </span>
+                )}
+              </button>
+
               {[
                 { key: "missing" as const, label: `Thiếu catalog (${scalableWinners.length})` },
                 { key: "single" as const, label: `Mới có 1 catalog (${singleCatalogWinners.length})` },
@@ -2391,6 +2683,198 @@ export default function AutoQueueClient() {
               </button>
             </div>
           </div>
+
+          {/* Paste Winner List Panel */}
+          {winnerPasteOpen && (
+            <div className="card space-y-2 border-indigo-500/30 bg-indigo-500/5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-indigo-800">
+                  📋 Dán danh sách tên mẫu bán chạy (mỗi dòng 1 tên — copy từ Shopify / Excel / Lark)
+                </span>
+                <div className="flex items-center gap-2">
+                  {pastedWinnerLines.length > 0 && (
+                    <span className="font-semibold text-emerald-700">
+                      Khớp {filteredCatalogWinners.length} mẫu (từ {pastedWinnerLines.length} dòng)
+                    </span>
+                  )}
+                  {winnerPasteText && (
+                    <button
+                      type="button"
+                      onClick={() => setWinnerPasteText("")}
+                      className="rounded border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-0.5 font-semibold text-[var(--text-secondary)] hover:text-red-600"
+                    >
+                      Xóa list
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                rows={4}
+                value={winnerPasteText}
+                onChange={(e) => setWinnerPasteText(e.target.value)}
+                placeholder={"Ví dụ:\nPatchwork Santa Claus T-shirt\nDesert Wildlife T-shirt\nOrder of the Seam Ripper"}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-2.5 text-xs"
+              />
+              {unmatchedPastedLines.length > 0 && (
+                <div className="text-[11px] text-amber-700">
+                  ⚠ Không tìm thấy trên Shopify ({unmatchedPastedLines.length} dòng):{" "}
+                  {unmatchedPastedLines.slice(0, 5).join(", ")}
+                  {unmatchedPastedLines.length > 5 ? ` và ${unmatchedPastedLines.length - 5} dòng khác` : ""}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Quick Missing-Catalog Filter Pills */}
+          {missingCountByTemplate.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-1 text-xs font-semibold">
+              <span className="text-[var(--text-secondary)]">Lọc theo áo còn thiếu:</span>
+              <button
+                type="button"
+                onClick={() => setCatalogMissingTplFilter("ALL")}
+                className={`rounded-full border px-2.5 py-0.5 ${
+                  catalogMissingTplFilter === "ALL"
+                    ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                    : "border-[var(--border)] text-[var(--text-secondary)]"
+                }`}
+              >
+                Tất cả
+              </button>
+              {missingCountByTemplate.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setCatalogMissingTplFilter(t.id)}
+                  className={`rounded-full border px-2.5 py-0.5 ${
+                    catalogMissingTplFilter === t.id
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                      : "border-[var(--border)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  Thiếu {t.name} ({t.count})
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Bulk Selection & Scale Action Bar */}
+          {filteredCatalogWinners.length > 0 && (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pageClonable = pagedCatalogWinners
+                        .filter((w) => w.canClone !== false && w.availableTemplates.length > 0)
+                        .map((w) => w.listingId);
+                      setSelectedWinnerIds((prev) => {
+                        const next = new Set(prev);
+                        const allSelected =
+                          pageClonable.length > 0 && pageClonable.every((id) => next.has(id));
+                        for (const id of pageClonable) {
+                          if (allSelected) next.delete(id);
+                          else next.add(id);
+                        }
+                        return next;
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1 hover:bg-[var(--bg-tertiary)]"
+                  >
+                    <CheckSquare size={13} /> Chọn trang này
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allClonable = filteredCatalogWinners
+                        .filter((w) => w.canClone !== false && w.availableTemplates.length > 0)
+                        .map((w) => w.listingId);
+                      if (allClonable.length === 0) {
+                        toast.warning("Không có mẫu nào có sẵn design trong kết quả lọc hiện tại.");
+                        return;
+                      }
+                      setSelectedWinnerIds(new Set(allClonable));
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-emerald-700 hover:bg-emerald-500/20"
+                  >
+                    Chọn tất cả có design ({filteredCatalogWinners.filter((w) => w.canClone !== false && w.availableTemplates.length > 0).length})
+                  </button>
+                  {selectedWinnerIds.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedWinnerIds(new Set());
+                        setBulkTargetTplIds([]);
+                      }}
+                      className="text-[var(--text-secondary)] hover:underline"
+                    >
+                      Bỏ chọn ({selectedWinnerIds.size})
+                    </button>
+                  )}
+                </div>
+                {selectedClonableWinners.length === 0 && (
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Mẹo: Tick chọn nhiều mẫu Winner để clone hàng loạt sang nhiều loại áo trong 1 lần bấm.
+                  </span>
+                )}
+              </div>
+
+              {selectedClonableWinners.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="font-bold text-emerald-700">
+                      Đã chọn {selectedClonableWinners.length} mẫu → Mở rộng sang:
+                    </span>
+                    {bulkAvailableTemplates.map((tpl) => {
+                      const active = bulkTargetTplIds.includes(tpl.id);
+                      return (
+                        <label
+                          key={tpl.id}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold ${
+                            active
+                              ? "border-emerald-500 bg-emerald-500/15 text-emerald-700"
+                              : "border-[var(--border)] bg-[var(--bg-primary)]"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setBulkTargetTplIds((prev) =>
+                                checked ? [...prev, tpl.id] : prev.filter((id) => id !== tpl.id),
+                              );
+                            }}
+                          />
+                          <span>
+                            {tpl.name} ({tpl.count})
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busy || bulkPlannedNewItemCount === 0}
+                    onClick={() => void handleBulkCloneWinners()}
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold disabled:opacity-50"
+                  >
+                    {bulkCloningProgress ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        Đang lưu {bulkCloningProgress.done}/{bulkCloningProgress.total} mẫu...
+                      </>
+                    ) : (
+                      <>
+                        <Zap size={14} /> Lưu hàng loạt ({bulkPlannedNewItemCount} sản phẩm)
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {data?.shopifyCatalogMeta && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--text-secondary)]">
@@ -2444,13 +2928,40 @@ export default function AutoQueueClient() {
                 const existingCount = existingList.length || w.existingTemplateIds.length;
                 const shopifyNumericId = w.shopifyProductId?.replace(/\D+/g, "") || "";
 
+                const isBulkSelected = selectedWinnerIds.has(w.listingId);
+                const canBulkSelect = w.canClone !== false && missingCount > 0;
+
                 return (
                   <div
                     key={w.listingId}
-                    className="card flex flex-wrap items-start justify-between gap-4 p-4"
+                    className={`card flex flex-wrap items-start justify-between gap-4 p-4 ${
+                      isBulkSelected ? "border-emerald-500 ring-1 ring-emerald-500/30" : ""
+                    }`}
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={isBulkSelected}
+                        disabled={!canBulkSelect}
+                        title={
+                          canBulkSelect
+                            ? "Chọn mẫu này để mở rộng catalog hàng loạt"
+                            : missingCount === 0
+                              ? "Mẫu đã đủ tất cả catalog"
+                              : "Cần upload file design trước khi chọn hàng loạt"
+                        }
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setSelectedWinnerIds((prev) => {
+                            const next = new Set(prev);
+                            if (checked) next.add(w.listingId);
+                            else next.delete(w.listingId);
+                            return next;
+                          });
+                        }}
+                        className="h-4 w-4 cursor-pointer accent-emerald-600 disabled:cursor-not-allowed disabled:opacity-40"
+                      />
                       <span
                         className={`rounded-full px-2.5 py-0.5 font-bold ${
                           missingCount === 0
