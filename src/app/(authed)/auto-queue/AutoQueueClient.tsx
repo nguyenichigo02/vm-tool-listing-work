@@ -19,6 +19,7 @@ import {
   Sparkles,
   Trash2,
   TrendingUp,
+  Upload,
   Wand2,
   X,
   Zap,
@@ -49,6 +50,7 @@ interface TemplateSummary {
   name: string;
   isDefault: boolean;
   enabledSizes: string[];
+  colors?: StoreColorItem[];
 }
 
 interface AutoQueueConfigDto {
@@ -132,6 +134,7 @@ interface WinnerDto {
   listingId: string;
   title: string;
   designId: string;
+  darkDesignId?: string | null;
   templateId: string | null;
   printifyProductId: string | null;
   shopifyProductId?: string | null;
@@ -267,9 +270,14 @@ export default function AutoQueueClient() {
 
   // Winner / Catalog expansion selection & search
   const [winnerPicks, setWinnerPicks] = useState<Record<string, string[]>>({});
+  // Per-listing, per-template color picks when expanding catalogs
+  const [winnerColorPicks, setWinnerColorPicks] = useState<
+    Record<string, Record<string, string[]>>
+  >({});
   const [catalogSearch, setCatalogSearch] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<"missing" | "single" | "all">("missing");
   const [refreshingLive, setRefreshingLive] = useState(false);
+  const [uploadingCatalogDesignId, setUploadingCatalogDesignId] = useState<string | null>(null);
   // Per-card active preview shirt color (defaults to item.selectedColors[0])
   const [previewColorByItemId, setPreviewColorByItemId] = useState<Record<string, string>>({});
   const [lastSyncErrors, setLastSyncErrors] = useState<string[]>([]);
@@ -332,6 +340,7 @@ export default function AutoQueueClient() {
         setSelectedIds(new Set());
         setLastClickedItemId(null);
         setWinnerPicks({});
+        setWinnerColorPicks({});
         setPreviewColorByItemId({});
         setLastSyncErrors([]);
       }
@@ -884,27 +893,110 @@ export default function AutoQueueClient() {
     }
   }
 
-  async function handleCloneWinner(listingId: string) {
-    const targetTemplateIds = winnerPicks[listingId] ?? [];
+  async function handleCloneWinner(winner: WinnerDto) {
+    const targetTemplateIds = winnerPicks[winner.listingId] ?? [];
     if (targetTemplateIds.length === 0) return;
+    const perTplColors = winnerColorPicks[winner.listingId] ?? {};
+    const colorsByTemplateId: Record<string, string[]> = {};
+    for (const tid of targetTemplateIds) {
+      const pickedColors = perTplColors[tid];
+      if (pickedColors && pickedColors.length > 0) {
+        colorsByTemplateId[tid] = pickedColors;
+      }
+    }
     setBusy(true);
     try {
       const res = await fetch("/api/auto-queue/clone-winner", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sourceListingId: listingId, targetTemplateIds }),
+        body: JSON.stringify({
+          sourceListingId: winner.listingId,
+          storeId: storeId || undefined,
+          designId: winner.designId || undefined,
+          darkDesignId: winner.darkDesignId ?? undefined,
+          sourceTitle: winner.title,
+          targetTemplateIds,
+          colorsByTemplateId:
+            Object.keys(colorsByTemplateId).length > 0 ? colorsByTemplateId : undefined,
+        }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Không clone được Winner");
-      toast.success(`Đã clone Winner sang ${json.clonedCount} catalog vào Auto Queue!`);
-      setWinnerPicks((prev) => ({ ...prev, [listingId]: [] }));
+      if (!res.ok) {
+        if (res.status === 404) {
+          throw new Error(
+            "Không tìm thấy sẵn file design trong thư viện tool — vui lòng upload đúng design để tiếp tục.",
+          );
+        }
+        throw new Error(json.error || "Không clone được Catalog");
+      }
+      if (json.clonedCount === 0) {
+        toast.info("Các catalog đã chọn đã có sẵn trong Hàng đợi duyệt lô rồi!");
+      } else {
+        toast.success(`Đã lưu ${json.clonedCount} catalog mới vào Hàng đợi duyệt lô!`);
+      }
+      setWinnerPicks((prev) => ({ ...prev, [winner.listingId]: [] }));
+      setWinnerColorPicks((prev) => {
+        const next = { ...prev };
+        delete next[winner.listingId];
+        return next;
+      });
       setActiveTab("review");
-      setStatusFilter("READY_DRAFT");
+      setStatusFilter("ALL");
       await fetchQueue(storeId, { silent: true });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi clone Winner");
+      toast.error(err instanceof Error ? err.message : "Lỗi clone Catalog");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleUploadMissingCatalogDesign(winner: WinnerDto, files: FileList | null) {
+    if (!storeId || !files || files.length === 0) return;
+    setUploadingCatalogDesignId(winner.listingId);
+    try {
+      const baseTitle = winner.title
+        .replace(
+          /\b(?:comfort\s*colors(?:\s*1717)?|lady\s*v[\s-]*neck|women'?s?\s*(?:v[\s-]*neck|t[\s-]?shirt|tee|shirt)|v[\s-]*neck|long\s*sleeve|sweatshirt|crewneck|hoodie|tank\s*top|unisex\s*(?:graphic\s*)?(?:t[\s-]?shirt|tee|shirt)|graphic\s*(?:t[\s-]?shirt|tee)|t[\s-]?shirt|tee|shirt)\b/gi,
+          "",
+        )
+        .replace(/\s{2,}/g, " ")
+        .trim() || winner.title.trim();
+
+      let uploadedCount = 0;
+      for (const file of Array.from(files)) {
+        const lowerFile = file.name.toLowerCase();
+        const isDark = /(?:ver[\s_-]*t[oố]i|[\s_-]dark)(?:\.[^.]+)?$/i.test(lowerFile);
+        const isLight = /(?:ver[\s_-]*s[aá]ng|[\s_-]light)(?:\.[^.]+)?$/i.test(lowerFile);
+        const targetName = isDark
+          ? `${baseTitle}_ver toi`
+          : isLight
+            ? `${baseTitle}_ver sang`
+            : baseTitle;
+
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("storeId", storeId);
+        formData.append("name", targetName);
+
+        const res = await fetch("/api/designs/upload", {
+          method: "POST",
+          body: formData,
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || `Không upload được file ${file.name}`);
+        }
+        uploadedCount++;
+      }
+
+      toast.success(
+        `Đã upload ${uploadedCount} file design cho "${baseTitle}" — bạn có thể chọn catalog & bấm Lưu ngay!`,
+      );
+      await fetchQueue(storeId, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi upload design");
+    } finally {
+      setUploadingCatalogDesignId(null);
     }
   }
 
@@ -2355,10 +2447,45 @@ export default function AutoQueueClient() {
                                 type="checkbox"
                                 checked={checked}
                                 onChange={(e) => {
-                                  const next = e.target.checked
+                                  const isChecked = e.target.checked;
+                                  if (isChecked && w.canClone === false) {
+                                    toast.warning(
+                                      "Không tìm thấy sẵn design trong thư viện tool — vui lòng upload đúng file design để tiếp tục.",
+                                    );
+                                  }
+                                  const next = isChecked
                                     ? [...picked, tpl.id]
                                     : picked.filter((x) => x !== tpl.id);
                                   setWinnerPicks((prev) => ({ ...prev, [w.listingId]: next }));
+                                  if (isChecked) {
+                                    const tplMeta = templateById.get(tpl.id);
+                                    const availColors =
+                                      tplMeta?.colors && tplMeta.colors.length > 0
+                                        ? tplMeta.colors
+                                        : (data?.allStoreColors ?? data?.storeColors ?? []);
+                                    const maxCols = computeMaxColorsForSizes(
+                                      tplMeta?.enabledSizes.length || 8,
+                                    );
+                                    const hasDark = Boolean(w.darkDesignId);
+                                    const defaultList = (
+                                      hasDark
+                                        ? availColors
+                                        : availColors.filter((c) => c.tone === "light")
+                                    )
+                                      .slice(0, maxCols)
+                                      .map((c) => c.name);
+                                    const initialColors =
+                                      defaultList.length > 0
+                                        ? defaultList
+                                        : availColors.slice(0, maxCols).map((c) => c.name);
+                                    setWinnerColorPicks((prev) => ({
+                                      ...prev,
+                                      [w.listingId]: {
+                                        ...(prev[w.listingId] ?? {}),
+                                        [tpl.id]: prev[w.listingId]?.[tpl.id] ?? initialColors,
+                                      },
+                                    }));
+                                  }
                                 }}
                               />
                               <span>{tpl.name}</span>
@@ -2367,23 +2494,203 @@ export default function AutoQueueClient() {
                         })}
                       </div>
                     )}
+
+                    {/* Inline color picker for each ticked catalog */}
+                    {picked.length > 0 && w.canClone !== false && (
+                      <div className="mt-2.5 space-y-2.5 rounded-xl border border-emerald-500/30 bg-[var(--bg-secondary)] p-3">
+                        {picked.map((tplId) => {
+                          const tplMeta = templateById.get(tplId);
+                          const tplName =
+                            tplMeta?.name ??
+                            w.availableTemplates.find((t) => t.id === tplId)?.name ??
+                            "Catalog";
+                          const availColors =
+                            tplMeta?.colors && tplMeta.colors.length > 0
+                              ? tplMeta.colors
+                              : (data?.allStoreColors ?? data?.storeColors ?? []);
+                          const sizeCount = tplMeta?.enabledSizes.length || 8;
+                          const maxCols = computeMaxColorsForSizes(sizeCount);
+                          const chosenNames =
+                            winnerColorPicks[w.listingId]?.[tplId] ??
+                            availColors.slice(0, maxCols).map((c) => c.name);
+                          const chosenSet = new Set(chosenNames);
+
+                          const setColorsForTpl = (nextList: string[]) => {
+                            const safe = nextList.length > 0 ? nextList.slice(0, maxCols) : chosenNames;
+                            setWinnerColorPicks((prev) => ({
+                              ...prev,
+                              [w.listingId]: {
+                                ...(prev[w.listingId] ?? {}),
+                                [tplId]: safe,
+                              },
+                            }));
+                          };
+
+                          return (
+                            <div
+                              key={tplId}
+                              className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] p-2.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-2 font-bold">
+                                  <span>🎨 Màu cho {tplName}</span>
+                                  <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                    {chosenNames.length}/{maxCols} màu · {chosenNames.length * sizeCount} var
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setColorsForTpl(
+                                        availColors.slice(0, maxCols).map((c) => c.name),
+                                      )
+                                    }
+                                    className="rounded border border-[var(--border)] px-2 py-0.5 hover:bg-[var(--bg-secondary)]"
+                                  >
+                                    Chọn tất cả
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const lights = availColors
+                                        .filter((c) => c.tone === "light")
+                                        .slice(0, maxCols)
+                                        .map((c) => c.name);
+                                      if (lights.length > 0) setColorsForTpl(lights);
+                                    }}
+                                    className="rounded border border-[var(--border)] px-2 py-0.5 hover:bg-[var(--bg-secondary)]"
+                                  >
+                                    Chỉ áo sáng
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const darks = availColors
+                                        .filter((c) => c.tone === "dark")
+                                        .slice(0, maxCols)
+                                        .map((c) => c.name);
+                                      if (darks.length > 0) setColorsForTpl(darks);
+                                    }}
+                                    className="rounded border border-[var(--border)] px-2 py-0.5 hover:bg-[var(--bg-secondary)]"
+                                  >
+                                    Chỉ áo tối
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5">
+                                {availColors.map((c) => {
+                                  const active = chosenSet.has(c.name);
+                                  return (
+                                    <button
+                                      key={c.id}
+                                      type="button"
+                                      onClick={() => {
+                                        if (active) {
+                                          if (chosenNames.length <= 1) {
+                                            toast.info("Cần giữ ít nhất 1 màu áo");
+                                            return;
+                                          }
+                                          setColorsForTpl(chosenNames.filter((n) => n !== c.name));
+                                        } else {
+                                          if (chosenNames.length >= maxCols) {
+                                            toast.warning(
+                                              `Tối đa ${maxCols} màu (${maxCols * sizeCount} variants ≤ 100 Printify)`,
+                                            );
+                                            return;
+                                          }
+                                          setColorsForTpl([...chosenNames, c.name]);
+                                        }
+                                      }}
+                                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                        active
+                                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-800"
+                                          : "border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] opacity-65 hover:opacity-100"
+                                      }`}
+                                    >
+                                      <span
+                                        className="h-3 w-3 rounded-full border border-black/20"
+                                        style={{ backgroundColor: c.hex }}
+                                      />
+                                      <span>{c.name}</span>
+                                      {active && <Check size={11} className="text-emerald-700" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <span className="text-[11px] text-[var(--text-secondary)]">
+                            Giữ nguyên Tags theo config Wizard · Tự đổi tên catalog trong Title &amp; SEO Description
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleCloneWinner(w)}
+                            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold disabled:opacity-50"
+                          >
+                            {busy ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : (
+                              <Check size={14} />
+                            )}
+                            Lưu ({picked.length} catalog)
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {w.canClone === false ? (
-                    <span
-                      title="Sản phẩm này được phát hiện trực tiếp từ Shopify nhưng chưa có file design trong thư viện tool"
-                      className="rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
-                    >
-                      Chưa có design trong tool
-                    </span>
+                    <div className="flex flex-col items-end gap-2">
+                      <div className="flex max-w-[300px] items-start gap-1.5 rounded-lg border border-amber-400/60 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600" />
+                        <span>
+                          <strong>Không tìm thấy sẵn design</strong> trong thư viện tool — vui lòng
+                          upload đúng file design để tiếp tục.
+                        </span>
+                      </div>
+                      <label
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700 ${
+                          uploadingCatalogDesignId === w.listingId ? "pointer-events-none opacity-60" : ""
+                        }`}
+                        title="Chọn 1 file PNG/JPG (hoặc chọn cả 2 file ver sang + ver toi)"
+                      >
+                        {uploadingCatalogDesignId === w.listingId ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Upload size={14} />
+                        )}
+                        <span>
+                          {uploadingCatalogDesignId === w.listingId
+                            ? "Đang upload..."
+                            : "Upload design để tiếp tục"}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg"
+                          multiple
+                          className="hidden"
+                          disabled={uploadingCatalogDesignId === w.listingId}
+                          onChange={(e) => {
+                            void handleUploadMissingCatalogDesign(w, e.target.files);
+                            e.currentTarget.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
                   ) : (
                     <button
                       type="button"
                       disabled={busy || picked.length === 0}
-                      onClick={() => void handleCloneWinner(w.listingId)}
-                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                      onClick={() => void handleCloneWinner(w)}
+                      className="btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
                     >
-                      <Zap size={14} /> Clone Catalog ({picked.length})
+                      <Zap size={14} /> Lưu ({picked.length})
                     </button>
                   )}
                 </div>

@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireFeature } from "@/lib/auth/guards";
-import { getOrCreateAutoQueueConfig, getStoreColorToneMap } from "@/lib/auto-queue/service";
+import {
+  extractDarkPairBase,
+  getOrCreateAutoQueueConfig,
+  getStoreColorToneMap,
+} from "@/lib/auto-queue/service";
 import {
   extractCatalogDesignBase,
   loadShopifyStoreCatalogSnapshot,
@@ -90,7 +94,17 @@ export async function GET(request: Request) {
     }),
     prisma.storeMockupTemplate.findMany({
       where: { storeId: activeStore.id },
-      select: { id: true, name: true, isDefault: true, enabledSizes: true },
+      select: {
+        id: true,
+        name: true,
+        isDefault: true,
+        enabledSizes: true,
+        colors: {
+          where: { color: { enabled: true } },
+          orderBy: { sortOrder: "asc" },
+          select: { color: { select: { id: true, name: true } } },
+        },
+      },
       orderBy: [{ isDefault: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
     }),
     prisma.listing.findMany({
@@ -348,6 +362,7 @@ export async function GET(request: Request) {
         listingId: l.id,
         title: l.title,
         designId: resolvedDesignId!,
+        darkDesignId: l.wizardDraftDesignPair?.darkDesign?.designId ?? null,
         templateId: l.templateId,
         printifyProductId: l.printifyProductId,
         shopifyProductId: l.shopifyProductId,
@@ -363,9 +378,39 @@ export async function GET(request: Request) {
     });
 
   // Also include products found live on Shopify that don't have a local Listing row yet,
-  // so 100% of Shopify store products are searchable & auditable in "Mở rộng Catalog".
+  // matching against the store's Design library so they can be cloned directly when artwork exists.
   const shopifyOnlyWinners: typeof dbWinners = [];
   if (shopifyCatalog.ok) {
+    const storeDesigns = await prisma.design.findMany({
+      where: {
+        tenantId: session.tenantId,
+        storeId: activeStore.id,
+        status: "ACTIVE",
+        deletedAt: null,
+      },
+      select: { id: true, name: true },
+      orderBy: { createdAt: "desc" },
+      take: 2000,
+    });
+    const designByBaseKey = new Map<
+      string,
+      { lightId: string | null; darkId: string | null; neutralId: string | null }
+    >();
+    for (const d of storeDesigns) {
+      const pair = extractDarkPairBase(d.name);
+      const baseKey = extractCatalogDesignBase(pair.displayName || pair.base || d.name);
+      if (!baseKey) continue;
+      const entry = designByBaseKey.get(baseKey) ?? {
+        lightId: null,
+        darkId: null,
+        neutralId: null,
+      };
+      if (pair.mode === "light" && !entry.lightId) entry.lightId = d.id;
+      else if (pair.mode === "dark" && !entry.darkId) entry.darkId = d.id;
+      else if (!entry.neutralId) entry.neutralId = d.id;
+      designByBaseKey.set(baseKey, entry);
+    }
+
     for (const summary of shopifyCatalog.designsByBase.values()) {
       if (coveredBaseKeys.has(summary.baseKey)) continue;
       if (summary.templateIds.size === 0) continue;
@@ -375,10 +420,16 @@ export async function GET(request: Request) {
       const availableTemplates = templates
         .filter((t) => !summary.templateIds.has(t.id))
         .map((t) => ({ id: t.id, name: t.name }));
+      const matchedDesign = designByBaseKey.get(summary.baseKey);
+      const primaryDesignId =
+        matchedDesign?.lightId ?? matchedDesign?.neutralId ?? matchedDesign?.darkId ?? "";
+      const pairedDarkId =
+        matchedDesign?.lightId && matchedDesign?.darkId ? matchedDesign.darkId : null;
       shopifyOnlyWinners.push({
         listingId: `shopify:${summary.shopifyProductId}`,
         title: summary.title,
-        designId: "",
+        designId: primaryDesignId,
+        darkDesignId: pairedDarkId,
         templateId: existingTemplates[0]?.id ?? null,
         printifyProductId: null,
         shopifyProductId: summary.shopifyProductId,
@@ -389,7 +440,7 @@ export async function GET(request: Request) {
         availableTemplates,
         totalTemplatesCount: templates.length,
         shopifyVerified: true,
-        canClone: false,
+        canClone: Boolean(primaryDesignId),
       });
     }
   }
@@ -518,7 +569,21 @@ export async function GET(request: Request) {
     storeColors,
     allStoreColors,
     mockupByColor,
-    templates,
+    templates: (() => {
+      const colorById = new Map(allStoreColors.map((c) => [c.id, c]));
+      return templates.map((t) => {
+        const mappedColors = t.colors
+          .map((tc) => colorById.get(tc.color.id))
+          .filter((c): c is (typeof allStoreColors)[number] => Boolean(c));
+        return {
+          id: t.id,
+          name: t.name,
+          isDefault: t.isDefault,
+          enabledSizes: t.enabledSizes,
+          colors: mappedColors.length > 0 ? mappedColors : allStoreColors,
+        };
+      });
+    })(),
     winners,
     storeQuota,
     shopifyCatalogMeta: {
