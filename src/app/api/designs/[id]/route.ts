@@ -1,5 +1,6 @@
 /**
  * GET /api/designs/:id — detail
+ * PATCH /api/designs/:id — rename design
  * DELETE /api/designs/:id — soft delete
  */
 
@@ -38,6 +39,48 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     originalUrl:
       design.assetRetentionState === "RETAINED" ? storage.getPublicUrl(design.storagePath) : null,
   });
+}
+
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const session = await validateSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const { id } = await params;
+  const body = (await request.json().catch(() => ({}))) as { name?: string };
+  const nextName = typeof body.name === "string" ? body.name.trim() : "";
+  if (!nextName || nextName.length > 200) {
+    return NextResponse.json(
+      { error: "Tên design không hợp lệ (1-200 ký tự)." },
+      { status: 400 },
+    );
+  }
+
+  const design = await prisma.design.findFirst({
+    where: { id, tenantId: session.tenantId, status: "ACTIVE", deletedAt: null },
+    select: { id: true, name: true },
+  });
+  if (!design) {
+    return NextResponse.json({ error: "Design not found" }, { status: 404 });
+  }
+
+  const updated = await prisma.design.update({
+    where: { id },
+    data: { name: nextName },
+    select: { id: true, name: true },
+  });
+
+  await logAudit({
+    tenantId: session.tenantId,
+    actorUserId: session.id,
+    action: "design.renamed",
+    resourceType: "design",
+    resourceId: id,
+    metadata: { from: design.name, to: nextName },
+  });
+
+  return NextResponse.json({ design: updated });
 }
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {

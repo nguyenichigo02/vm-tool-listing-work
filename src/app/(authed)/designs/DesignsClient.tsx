@@ -5,11 +5,15 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Download,
+  ExternalLink,
+  FolderInput,
   Grid3X3,
   History,
   Image as ImageIcon,
   Loader2,
   MoreHorizontal,
+  Pencil,
   Search,
   Settings,
   Store,
@@ -19,7 +23,7 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   RevisionRollbackModal,
   UpdateDesignFileModal,
@@ -158,6 +162,80 @@ export default function DesignsClient({
     [],
   );
 
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [movingStoreForId, setMovingStoreForId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handleOutsideClick = () => {
+      setOpenMenuId(null);
+      setMovingStoreForId(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenMenuId(null);
+        setMovingStoreForId(null);
+      }
+    };
+    window.addEventListener("click", handleOutsideClick);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("click", handleOutsideClick);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openMenuId]);
+
+  async function handleRename(design: Design) {
+    const input = window.prompt("Nhập tên mới cho design:", design.name);
+    if (input === null) return;
+    const nextName = input.trim();
+    if (!nextName || nextName === design.name) return;
+    try {
+      const res = await fetch(`/api/designs/${design.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: nextName }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "Đổi tên thất bại");
+        return;
+      }
+      setDesigns((prev) =>
+        prev.map((item) => (item.id === design.id ? { ...item, name: nextName } : item)),
+      );
+    } catch {
+      alert("Lỗi kết nối");
+    }
+  }
+
+  async function handleMoveStore(design: Design, targetStoreId: string) {
+    if (!targetStoreId || targetStoreId === design.storeId) return;
+    try {
+      const res = await fetch(`/api/designs/${design.id}/store`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId: targetStoreId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "Không chuyển được store");
+        return;
+      }
+      setOpenMenuId(null);
+      setMovingStoreForId(null);
+      // Remove from current store list immediately if moved to another store
+      if (activeStoreId && targetStoreId !== activeStoreId) {
+        setDesigns((prev) => prev.filter((item) => item.id !== design.id));
+        setTotal((prev) => Math.max(0, prev - 1));
+      } else {
+        fetchDesigns({ q: search, page, storeId: activeStoreId, fileType, status });
+      }
+    } catch {
+      alert("Lỗi kết nối");
+    }
+  }
+
   async function handleDelete(id: string) {
     setDeleting(true);
     try {
@@ -277,9 +355,25 @@ export default function DesignsClient({
         <>
           <DesignGrid
             designs={designs}
+            stores={stores}
             selectedStoreName={selectedStore.name}
+            openMenuId={openMenuId}
+            movingStoreForId={movingStoreForId}
+            onToggleMenu={(id) => {
+              setMovingStoreForId(null);
+              setOpenMenuId((prev) => (prev === id ? null : id));
+            }}
+            onToggleMoveStore={(id) =>
+              setMovingStoreForId((prev) => (prev === id ? null : id))
+            }
+            onCloseMenu={() => {
+              setOpenMenuId(null);
+              setMovingStoreForId(null);
+            }}
             formatSize={formatSize}
             formatDate={formatDate}
+            onRename={handleRename}
+            onMoveStore={handleMoveStore}
             onDelete={setDeleteConfirm}
             onUpdateFile={setUpdatingDesign}
             onOpenHistory={setHistoryDesign}
@@ -496,17 +590,33 @@ function SelectControl({
 
 function DesignGrid({
   designs,
+  stores,
   selectedStoreName,
+  openMenuId,
+  movingStoreForId,
+  onToggleMenu,
+  onToggleMoveStore,
+  onCloseMenu,
   formatSize,
   formatDate,
+  onRename,
+  onMoveStore,
   onDelete,
   onUpdateFile,
   onOpenHistory,
 }: {
   designs: Design[];
+  stores: StoreSwitcherOption[];
   selectedStoreName: string;
+  openMenuId: string | null;
+  movingStoreForId: string | null;
+  onToggleMenu: (id: string) => void;
+  onToggleMoveStore: (id: string) => void;
+  onCloseMenu: () => void;
   formatSize: (bytes: number) => string;
   formatDate: (iso: string) => string;
+  onRename: (design: Design) => void;
+  onMoveStore: (design: Design, targetStoreId: string) => void;
   onDelete: (id: string) => void;
   onUpdateFile: (design: Design) => void;
   onOpenHistory: (design: Design) => void;
@@ -517,9 +627,17 @@ function DesignGrid({
         <DesignCard
           key={design.id}
           design={design}
+          stores={stores}
           selectedStoreName={selectedStoreName}
+          menuOpen={openMenuId === design.id}
+          movingStore={movingStoreForId === design.id}
+          onToggleMenu={() => onToggleMenu(design.id)}
+          onToggleMoveStore={() => onToggleMoveStore(design.id)}
+          onCloseMenu={onCloseMenu}
           formatSize={formatSize}
           formatDate={formatDate}
+          onRename={onRename}
+          onMoveStore={onMoveStore}
           onDelete={onDelete}
           onUpdateFile={onUpdateFile}
           onOpenHistory={onOpenHistory}
@@ -531,30 +649,152 @@ function DesignGrid({
 
 function DesignCard({
   design,
+  stores,
   selectedStoreName,
+  menuOpen,
+  movingStore,
+  onToggleMenu,
+  onToggleMoveStore,
+  onCloseMenu,
   formatSize,
   formatDate,
+  onRename,
+  onMoveStore,
   onDelete,
   onUpdateFile,
   onOpenHistory,
 }: {
   design: Design;
+  stores: StoreSwitcherOption[];
   selectedStoreName: string;
+  menuOpen: boolean;
+  movingStore: boolean;
+  onToggleMenu: () => void;
+  onToggleMoveStore: () => void;
+  onCloseMenu: () => void;
   formatSize: (bytes: number) => string;
   formatDate: (iso: string) => string;
+  onRename: (design: Design) => void;
+  onMoveStore: (design: Design, targetStoreId: string) => void;
   onDelete: (id: string) => void;
   onUpdateFile: (design: Design) => void;
   onOpenHistory: (design: Design) => void;
 }) {
   const fileType = design.mimeType.split("/").pop()?.toUpperCase() ?? "FILE";
   const lowDpi = design.dpi !== null && design.dpi < 150;
+  const otherStores = stores.filter((s) => s.id !== design.storeId);
   return (
     <article style={designCard}>
       <div style={imageWrap}>
         <input type="checkbox" aria-label={`Select ${design.name}`} style={checkbox} />
-        <button type="button" style={moreButton} aria-label={`More actions for ${design.name}`}>
+        <button
+          type="button"
+          style={moreButton}
+          aria-label={`More actions for ${design.name}`}
+          aria-expanded={menuOpen}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleMenu();
+          }}
+        >
           <MoreHorizontal size={16} />
         </button>
+        {menuOpen && (
+          <div
+            role="menu"
+            style={cardDropdownMenu}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {design.previewUrl && (
+              <>
+                <a
+                  href={design.previewUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={dropdownItem}
+                  onClick={onCloseMenu}
+                >
+                  <ExternalLink size={14} /> Xem ảnh gốc
+                </a>
+                <a
+                  href={design.previewUrl}
+                  download={`${design.name}.png`}
+                  style={dropdownItem}
+                  onClick={onCloseMenu}
+                >
+                  <Download size={14} /> Tải file PNG
+                </a>
+              </>
+            )}
+            <button
+              type="button"
+              style={dropdownItem}
+              onClick={() => {
+                onCloseMenu();
+                onRename(design);
+              }}
+            >
+              <Pencil size={14} /> Đổi tên design
+            </button>
+            {otherStores.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  style={dropdownItem}
+                  onClick={onToggleMoveStore}
+                >
+                  <FolderInput size={14} /> Chuyển sang Store khác
+                </button>
+                {movingStore && (
+                  <div style={subMenuWrap}>
+                    {otherStores.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        style={subMenuItem}
+                        onClick={() => onMoveStore(design, st.id)}
+                      >
+                        {st.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+            <div style={dropdownDivider} />
+            <button
+              type="button"
+              style={dropdownItem}
+              onClick={() => {
+                onCloseMenu();
+                onUpdateFile(design);
+              }}
+            >
+              <Upload size={14} /> Cập nhật file mới
+            </button>
+            <button
+              type="button"
+              style={dropdownItem}
+              onClick={() => {
+                onCloseMenu();
+                onOpenHistory(design);
+              }}
+            >
+              <History size={14} /> Lịch sử &amp; Rollback
+            </button>
+            <div style={dropdownDivider} />
+            <button
+              type="button"
+              style={dropdownDangerItem}
+              onClick={() => {
+                onCloseMenu();
+                onDelete(design.id);
+              }}
+            >
+              <Trash2 size={14} /> Xóa design
+            </button>
+          </div>
+        )}
         {design.previewUrl ? (
           <Image
             src={design.previewUrl}
@@ -957,15 +1197,79 @@ const designCard: React.CSSProperties = {
   border: "1px solid #dfe4ea",
   borderRadius: 12,
   background: "#fff",
-  overflow: "hidden",
+  overflow: "visible",
+  position: "relative",
   boxShadow: "0 8px 20px rgba(16, 24, 40, 0.035)",
 };
 const imageWrap: React.CSSProperties = {
   position: "relative",
   aspectRatio: "1.22 / 1",
+  borderRadius: "11px 11px 0 0",
   background: "linear-gradient(180deg, #f8fafc, #f2f4f7)",
   display: "grid",
   placeItems: "center",
+};
+const cardDropdownMenu: React.CSSProperties = {
+  position: "absolute",
+  top: 42,
+  right: 10,
+  zIndex: 30,
+  minWidth: 205,
+  background: "#fff",
+  border: "1px solid #dfe4ea",
+  borderRadius: 10,
+  boxShadow: "0 10px 28px rgba(16, 24, 40, 0.14)",
+  padding: 6,
+  display: "flex",
+  flexDirection: "column",
+  gap: 2,
+};
+const dropdownItem: React.CSSProperties = {
+  width: "100%",
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "7px 10px",
+  borderRadius: 7,
+  border: "none",
+  background: "transparent",
+  color: "#101828",
+  fontSize: "0.82rem",
+  fontWeight: 500,
+  textAlign: "left",
+  textDecoration: "none",
+  cursor: "pointer",
+};
+const dropdownDangerItem: React.CSSProperties = {
+  ...dropdownItem,
+  color: "#d92d20",
+};
+const dropdownDivider: React.CSSProperties = {
+  height: 1,
+  background: "#eaecf0",
+  margin: "4px 0",
+};
+const subMenuWrap: React.CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 2,
+  padding: "4px 4px 4px 20px",
+  maxHeight: 150,
+  overflowY: "auto",
+  background: "#f9fafb",
+  borderRadius: 6,
+};
+const subMenuItem: React.CSSProperties = {
+  width: "100%",
+  padding: "5px 8px",
+  border: "none",
+  borderRadius: 5,
+  background: "transparent",
+  color: "#344054",
+  fontSize: "0.78rem",
+  fontWeight: 500,
+  textAlign: "left",
+  cursor: "pointer",
 };
 const designImage: React.CSSProperties = { objectFit: "contain", padding: 12 };
 const checkbox: React.CSSProperties = {
