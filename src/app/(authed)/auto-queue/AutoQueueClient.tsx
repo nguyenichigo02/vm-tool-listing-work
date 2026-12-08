@@ -276,6 +276,7 @@ export default function AutoQueueClient() {
   >({});
   const [catalogSearch, setCatalogSearch] = useState("");
   const [catalogFilter, setCatalogFilter] = useState<"missing" | "single" | "all">("missing");
+  const [catalogPage, setCatalogPage] = useState(1);
   const [refreshingLive, setRefreshingLive] = useState(false);
   const [uploadingCatalogDesignId, setUploadingCatalogDesignId] = useState<string | null>(null);
   // Per-card active preview shirt color (defaults to item.selectedColors[0])
@@ -528,6 +529,22 @@ export default function AutoQueueClient() {
       );
     });
   }, [winners, catalogFilter, catalogSearch]);
+  const CATALOG_PAGE_SIZE = 20;
+  const catalogTotalPages = Math.max(1, Math.ceil(filteredCatalogWinners.length / CATALOG_PAGE_SIZE));
+  const safeCatalogPage = Math.min(catalogPage, catalogTotalPages);
+  const pagedCatalogWinners = useMemo(
+    () =>
+      filteredCatalogWinners.slice(
+        (safeCatalogPage - 1) * CATALOG_PAGE_SIZE,
+        safeCatalogPage * CATALOG_PAGE_SIZE,
+      ),
+    [filteredCatalogWinners, safeCatalogPage],
+  );
+
+  useEffect(() => {
+    setCatalogPage(1);
+  }, [catalogSearch, catalogFilter, storeId]);
+
   const activeStoreDomain = useMemo(
     () => data?.stores.find((s) => s.id === storeId)?.shopifyDomain ?? null,
     [data?.stores, storeId],
@@ -2353,7 +2370,17 @@ export default function AutoQueueClient() {
                   </>
                 )}
               </span>
-              <span>Hiển thị {filteredCatalogWinners.length} mẫu</span>
+              <span>
+                Hiển thị{" "}
+                {filteredCatalogWinners.length === 0
+                  ? 0
+                  : `${(safeCatalogPage - 1) * CATALOG_PAGE_SIZE + 1}–${Math.min(
+                      safeCatalogPage * CATALOG_PAGE_SIZE,
+                      filteredCatalogWinners.length,
+                    )}`}{" "}
+                / {filteredCatalogWinners.length.toLocaleString("vi-VN")} mẫu
+                {catalogTotalPages > 1 ? ` · Trang ${safeCatalogPage}/${catalogTotalPages}` : ""}
+              </span>
             </div>
           )}
 
@@ -2364,20 +2391,22 @@ export default function AutoQueueClient() {
                 : "Không có mẫu nào đang thiếu catalog trong bộ lọc này."}
             </div>
           ) : (
-            filteredCatalogWinners.map((w) => {
-              const picked = winnerPicks[w.listingId] ?? [];
-              const existingList = w.existingTemplates ?? [];
-              const totalCount = w.totalTemplatesCount ?? (existingList.length + w.availableTemplates.length);
-              const missingCount = w.availableTemplates.length;
-              const existingCount = existingList.length || w.existingTemplateIds.length;
-              const shopifyNumericId = w.shopifyProductId?.replace(/\D+/g, "") || "";
+            <>
+              {pagedCatalogWinners.map((w) => {
+                const picked = winnerPicks[w.listingId] ?? [];
+                const existingList = w.existingTemplates ?? [];
+                const totalCount =
+                  w.totalTemplatesCount ?? existingList.length + w.availableTemplates.length;
+                const missingCount = w.availableTemplates.length;
+                const existingCount = existingList.length || w.existingTemplateIds.length;
+                const shopifyNumericId = w.shopifyProductId?.replace(/\D+/g, "") || "";
 
-              return (
-                <div
-                  key={w.listingId}
-                  className="card flex flex-wrap items-center justify-between gap-4 p-4"
-                >
-                  <div className="min-w-[240px] flex-1 space-y-1.5">
+                return (
+                  <div
+                    key={w.listingId}
+                    className="card flex flex-wrap items-start justify-between gap-4 p-4"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span
                         className={`rounded-full px-2.5 py-0.5 font-bold ${
@@ -2695,7 +2724,40 @@ export default function AutoQueueClient() {
                   )}
                 </div>
               );
-            })
+            })}
+              {catalogTotalPages > 1 && (
+                <div className="card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+                  <span className="text-[var(--text-secondary)]">
+                    Trang <strong>{safeCatalogPage}</strong> / {catalogTotalPages} · Tổng{" "}
+                    {filteredCatalogWinners.length.toLocaleString("vi-VN")} mẫu
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeCatalogPage <= 1}
+                      onClick={() => {
+                        setCatalogPage((p) => Math.max(1, p - 1));
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="rounded-lg border border-[var(--border)] px-3 py-1.5 font-semibold hover:bg-[var(--bg-secondary)] disabled:opacity-40"
+                    >
+                      ← Trang trước
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeCatalogPage >= catalogTotalPages}
+                      onClick={() => {
+                        setCatalogPage((p) => Math.min(catalogTotalPages, p + 1));
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="rounded-lg border border-[var(--border)] px-3 py-1.5 font-semibold hover:bg-[var(--bg-secondary)] disabled:opacity-40"
+                    >
+                      Trang sau →
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
