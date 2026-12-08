@@ -92,6 +92,10 @@ export default function DesignsClient({
   const [total, setTotal] = useState(initialTotal);
   const [totalPages, setTotalPages] = useState(initialTotalPages);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkTargetStoreId, setBulkTargetStoreId] = useState("");
   const [search, setSearch] = useState("");
   const [fileType, setFileType] = useState("");
   const [status, setStatus] = useState("");
@@ -115,21 +119,23 @@ export default function DesignsClient({
     async (input: {
       q: string;
       page: number;
+      limit?: number;
       storeId: string | null;
       fileType: string;
       status: string;
     }) => {
       if (!input.storeId) return;
+      const effectiveLimit = input.limit ?? pageSize;
       setLoading(true);
       try {
         const params = new URLSearchParams({
           storeId: input.storeId,
           page: String(input.page),
-          limit: String(PAGE_SIZE),
+          limit: String(effectiveLimit),
         });
         if (input.q) params.set("q", input.q);
 
-        const res = await fetch(`/api/designs?${params}`);
+        const res = await fetch(`/api/designs?${params}`, { cache: "no-store" });
         const data = (await res.json()) as DesignsApiResponse;
 
         if (!res.ok) {
@@ -152,14 +158,14 @@ export default function DesignsClient({
 
         setDesigns(nextDesigns);
         setTotal(data.total ?? nextDesigns.length);
-        setTotalPages(data.totalPages ?? Math.ceil((data.total ?? 0) / PAGE_SIZE));
+        setTotalPages(data.totalPages ?? Math.ceil((data.total ?? 0) / effectiveLimit));
       } catch {
         alert("Lỗi kết nối");
       } finally {
         setLoading(false);
       }
     },
-    [],
+    [pageSize],
   );
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -264,7 +270,93 @@ export default function DesignsClient({
 
   function handlePageChange(newPage: number) {
     setPage(newPage);
-    fetchDesigns({ q: search, page: newPage, storeId: activeStoreId, fileType, status });
+    setSelectedIds(new Set());
+    fetchDesigns({ q: search, page: newPage, limit: pageSize, storeId: activeStoreId, fileType, status });
+  }
+
+  function handlePageSizeChange(newSize: number) {
+    setPageSize(newSize);
+    setPage(1);
+    setSelectedIds(new Set());
+    fetchDesigns({ q: search, page: 1, limit: newSize, storeId: activeStoreId, fileType, status });
+  }
+
+  function toggleSelectDesign(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function handleSelectAllOnPage() {
+    if (designs.length > 0 && designs.every((d) => selectedIds.has(d.id))) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(designs.map((d) => d.id)));
+    }
+  }
+
+  async function handleBulkDelete() {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || bulkBusy) return;
+    if (!window.confirm(`Xóa ${ids.length} design đã chọn? (Các design đang dùng trong listing sẽ được giữ lại)`)) {
+      return;
+    }
+    setBulkBusy(true);
+    let deleted = 0;
+    let failed = 0;
+    try {
+      await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const res = await fetch(`/api/designs/${id}`, { method: "DELETE" });
+            if (res.ok) deleted++;
+            else failed++;
+          } catch {
+            failed++;
+          }
+        }),
+      );
+      setSelectedIds(new Set());
+      if (failed > 0) {
+        alert(`Đã xóa ${deleted} design. Bỏ qua ${failed} design (đang được dùng trong listing hoặc lỗi).`);
+      }
+      fetchDesigns({ q: search, page, limit: pageSize, storeId: activeStoreId, fileType, status });
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleBulkMoveStore(targetStoreId: string) {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || !targetStoreId || bulkBusy) return;
+    setBulkBusy(true);
+    let moved = 0;
+    try {
+      await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const res = await fetch(`/api/designs/${id}/store`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ storeId: targetStoreId }),
+            });
+            if (res.ok) moved++;
+          } catch {
+            // ignore
+          }
+        }),
+      );
+      setSelectedIds(new Set());
+      setBulkTargetStoreId("");
+      if (moved > 0) {
+        fetchDesigns({ q: search, page, limit: pageSize, storeId: activeStoreId, fileType, status });
+      }
+    } finally {
+      setBulkBusy(false);
+    }
   }
 
   function handleStoreChange(storeId: string) {
@@ -353,10 +445,75 @@ export default function DesignsClient({
 
       {!loading && selectedStore && designs.length > 0 && (
         <>
+          {selectedIds.size > 0 && (
+            <div style={bulkBar}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <strong style={{ fontSize: "0.86rem", color: "#101828" }}>
+                  Đã chọn {selectedIds.size} design
+                </strong>
+                <button
+                  type="button"
+                  style={bulkSecondaryBtn}
+                  onClick={handleSelectAllOnPage}
+                >
+                  {designs.every((d) => selectedIds.has(d.id))
+                    ? "Bỏ chọn trang này"
+                    : `Chọn cả ${designs.length} mẫu trang này`}
+                </button>
+                <button
+                  type="button"
+                  style={bulkSecondaryBtn}
+                  onClick={() => setSelectedIds(new Set())}
+                >
+                  Bỏ chọn tất cả
+                </button>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                {stores.filter((s) => s.id !== activeStoreId).length > 0 && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <select
+                      value={bulkTargetStoreId}
+                      onChange={(e) => setBulkTargetStoreId(e.target.value)}
+                      style={bulkSelect}
+                      aria-label="Chọn store đích"
+                    >
+                      <option value="">Chuyển sang store...</option>
+                      {stores
+                        .filter((s) => s.id !== activeStoreId)
+                        .map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.name}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={bulkBusy || !bulkTargetStoreId}
+                      onClick={() => void handleBulkMoveStore(bulkTargetStoreId)}
+                      style={bulkSecondaryBtn}
+                    >
+                      Chuyển
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => void handleBulkDelete()}
+                  style={bulkDangerBtn}
+                >
+                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                  Xóa ({selectedIds.size})
+                </button>
+              </div>
+            </div>
+          )}
           <DesignGrid
             designs={designs}
             stores={stores}
             selectedStoreName={selectedStore.name}
+            selectedIds={selectedIds}
+            onToggleSelect={toggleSelectDesign}
             openMenuId={openMenuId}
             movingStoreForId={movingStoreForId}
             onToggleMenu={(id) => {
@@ -380,9 +537,11 @@ export default function DesignsClient({
           />
           <DesignsPagination
             page={page}
+            pageSize={pageSize}
             totalPages={totalPages}
             totalItems={total}
             onPageChange={handlePageChange}
+            onPageSizeChange={handlePageSizeChange}
           />
         </>
       )}
@@ -592,6 +751,8 @@ function DesignGrid({
   designs,
   stores,
   selectedStoreName,
+  selectedIds,
+  onToggleSelect,
   openMenuId,
   movingStoreForId,
   onToggleMenu,
@@ -608,6 +769,8 @@ function DesignGrid({
   designs: Design[];
   stores: StoreSwitcherOption[];
   selectedStoreName: string;
+  selectedIds: Set<string>;
+  onToggleSelect: (id: string) => void;
   openMenuId: string | null;
   movingStoreForId: string | null;
   onToggleMenu: (id: string) => void;
@@ -629,6 +792,8 @@ function DesignGrid({
           design={design}
           stores={stores}
           selectedStoreName={selectedStoreName}
+          selected={selectedIds.has(design.id)}
+          onToggleSelect={() => onToggleSelect(design.id)}
           menuOpen={openMenuId === design.id}
           movingStore={movingStoreForId === design.id}
           onToggleMenu={() => onToggleMenu(design.id)}
@@ -651,6 +816,8 @@ function DesignCard({
   design,
   stores,
   selectedStoreName,
+  selected,
+  onToggleSelect,
   menuOpen,
   movingStore,
   onToggleMenu,
@@ -667,6 +834,8 @@ function DesignCard({
   design: Design;
   stores: StoreSwitcherOption[];
   selectedStoreName: string;
+  selected: boolean;
+  onToggleSelect: () => void;
   menuOpen: boolean;
   movingStore: boolean;
   onToggleMenu: () => void;
@@ -684,9 +853,20 @@ function DesignCard({
   const lowDpi = design.dpi !== null && design.dpi < 150;
   const otherStores = stores.filter((s) => s.id !== design.storeId);
   return (
-    <article style={designCard}>
+    <article
+      style={{
+        ...designCard,
+        ...(selected ? { borderColor: "#35a527", boxShadow: "0 0 0 2px rgba(53, 165, 39, 0.2)" } : null),
+      }}
+    >
       <div style={imageWrap}>
-        <input type="checkbox" aria-label={`Select ${design.name}`} style={checkbox} />
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={onToggleSelect}
+          aria-label={`Select ${design.name}`}
+          style={{ ...checkbox, cursor: "pointer" }}
+        />
         <button
           type="button"
           style={moreButton}
@@ -866,18 +1046,29 @@ function DesignCard({
 
 function DesignsPagination({
   page,
+  pageSize,
   totalPages,
   totalItems,
   onPageChange,
+  onPageSizeChange,
 }: {
   page: number;
+  pageSize: number;
   totalPages: number;
   totalItems: number;
   onPageChange: (page: number) => void;
+  onPageSizeChange: (size: number) => void;
 }) {
-  const end = Math.min(page * PAGE_SIZE, totalItems);
-  const start = totalItems === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
-  const pages = Array.from({ length: Math.min(totalPages, 3) }, (_, index) => index + 1);
+  const end = Math.min(page * pageSize, totalItems);
+  const start = totalItems === 0 ? 0 : (page - 1) * pageSize + 1;
+  const safeTotal = Math.max(1, totalPages);
+  const pageWindow: number[] = [];
+  for (let p = Math.max(1, page - 1); p <= Math.min(safeTotal, page + 1); p++) {
+    pageWindow.push(p);
+  }
+  if (!pageWindow.includes(1)) pageWindow.unshift(1);
+  if (!pageWindow.includes(safeTotal)) pageWindow.push(safeTotal);
+
   return (
     <footer style={pagination}>
       <span style={paginationText}>
@@ -892,34 +1083,46 @@ function DesignsPagination({
         >
           <ChevronLeft size={16} />
         </button>
-        {pages.map((pageNumber) => (
-          <button
-            key={pageNumber}
-            type="button"
-            style={{ ...pageNumberButton, ...(pageNumber === page ? activePageButton : null) }}
-            onClick={() => onPageChange(pageNumber)}
-          >
-            {pageNumber}
-          </button>
-        ))}
-        {totalPages > 4 && <span style={paginationText}>...</span>}
-        {totalPages > 3 && (
-          <button type="button" style={pageNumberButton} onClick={() => onPageChange(totalPages)}>
-            {totalPages}
-          </button>
-        )}
+        {pageWindow.map((pageNumber, idx) => {
+          const prev = idx > 0 ? pageWindow[idx - 1] : null;
+          const needsEllipsis = prev !== null && pageNumber - prev > 1;
+          return (
+            <span key={pageNumber} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              {needsEllipsis && <span style={paginationText}>...</span>}
+              <button
+                type="button"
+                style={{ ...pageNumberButton, ...(pageNumber === page ? activePageButton : null) }}
+                onClick={() => onPageChange(pageNumber)}
+              >
+                {pageNumber}
+              </button>
+            </span>
+          );
+        })}
         <button
           type="button"
           style={pageButton}
-          disabled={page >= totalPages}
+          disabled={page >= safeTotal}
           onClick={() => onPageChange(page + 1)}
         >
           <ChevronRight size={16} />
         </button>
       </div>
-      <button type="button" style={perPageButton}>
-        12 per page <ChevronDown size={15} />
-      </button>
+      <label style={selectControl}>
+        <select
+          value={pageSize}
+          onChange={(e) => onPageSizeChange(Number(e.target.value))}
+          style={selectInput}
+          aria-label="Designs per page"
+        >
+          {[12, 24, 48, 80].map((size) => (
+            <option key={size} value={size}>
+              {size} per page
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={15} style={{ pointerEvents: "none" }} />
+      </label>
     </footer>
   );
 }
@@ -1192,6 +1395,53 @@ const grid: React.CSSProperties = {
   display: "grid",
   gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))",
   gap: 18,
+};
+const bulkBar: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 12,
+  flexWrap: "wrap",
+  padding: "10px 14px",
+  marginBottom: 14,
+  borderRadius: 10,
+  border: "1px solid #b7e4b2",
+  background: "#f2fbf1",
+};
+const bulkSecondaryBtn: React.CSSProperties = {
+  minHeight: 32,
+  padding: "0 10px",
+  borderRadius: 7,
+  border: "1px solid #d0d5dd",
+  background: "#fff",
+  color: "#344054",
+  fontSize: "0.8rem",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+const bulkSelect: React.CSSProperties = {
+  minHeight: 32,
+  padding: "0 10px",
+  borderRadius: 7,
+  border: "1px solid #d0d5dd",
+  background: "#fff",
+  color: "#101828",
+  fontSize: "0.8rem",
+  fontWeight: 600,
+};
+const bulkDangerBtn: React.CSSProperties = {
+  minHeight: 32,
+  padding: "0 12px",
+  borderRadius: 7,
+  border: "1px solid #fecdca",
+  background: "#fef3f2",
+  color: "#d92d20",
+  fontSize: "0.8rem",
+  fontWeight: 600,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  cursor: "pointer",
 };
 const designCard: React.CSSProperties = {
   border: "1px solid #dfe4ea",
