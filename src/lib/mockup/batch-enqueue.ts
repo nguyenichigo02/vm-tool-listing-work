@@ -18,41 +18,69 @@ import {
 } from "@/lib/mockup/generation-request";
 import { buildTemplateMockupPickPlan } from "@/lib/mockup/template-mockup-matching";
 
-function buildGenerationConfiguration(
+function resolveEffectiveColorIdsForDraftDesign(
+  context: MockupGenerationContext,
+  draftDesign: MockupGenerationContext["draft"]["draftDesigns"][number],
+): string[] {
+  const { draft } = context;
+  const pair = draft.designPairs.find(
+    (p) => p.lightDraftDesignId === draftDesign.id || p.darkDraftDesignId === draftDesign.id,
+  );
+  if (pair) {
+    return pair.enabledColorIds.length > 0 ? pair.enabledColorIds : draft.enabledColorIds;
+  }
+  return draftDesign.enabledColorIds.length > 0
+    ? draftDesign.enabledColorIds
+    : draft.enabledColorIds;
+}
+
+/**
+ * Per-design generation configuration hash so tweaking colors on 1 listing
+ * ONLY regenerates that listing's mockups while reusing all unchanged designs in 0ms.
+ */
+function buildDesignGenerationConfiguration(
   context: MockupGenerationContext,
   prepared: PreparedMockupGeneration,
+  draftDesign: MockupGenerationContext["draft"]["draftDesigns"][number],
 ) {
   const { draft } = context;
+  const unitColorIds = resolveEffectiveColorIdsForDraftDesign(context, draftDesign);
+  const unitColorIdSet = new Set(unitColorIds);
+  const pair = draft.designPairs.find(
+    (p) => p.lightDraftDesignId === draftDesign.id || p.darkDraftDesignId === draftDesign.id,
+  );
+  const unitColors = prepared.effectiveStoreColors.filter((c) => unitColorIdSet.has(c.id));
+  const unitColorNames = new Set(unitColors.map((c) => c.name));
+
   return {
     draftId: draft.id,
     templateId: prepared.template.id,
     templateSource: prepared.template.defaultMockupSource,
-    enabledVariantIds: prepared.enabledVariantIds,
-    enabledColorIds: draft.enabledColorIds,
-    enabledSizes: draft.enabledSizes,
-    enabledSizesByColor: draft.enabledSizesByColor,
     placement: prepared.placementSnapshot,
-    designs: draft.draftDesigns.map((entry) => ({
-      draftDesignId: entry.id,
-      designId: entry.designId,
-      enabledColorIds: entry.enabledColorIds,
-      designUpdatedAt: entry.design.updatedAt,
-      storagePath: entry.design.storagePath,
-    })),
-    pairs: draft.designPairs.map((pair) => ({
-      ...pair,
-      enabledColorIds: pair.enabledColorIds,
-    })),
-    picks: draft.mockupLibraryPicks,
-    draftMockups: draft.draftMockupItems,
-    colors: prepared.effectiveStoreColors.map((color) => ({
+    draftDesign: {
+      draftDesignId: draftDesign.id,
+      designId: draftDesign.designId,
+      designUpdatedAt: draftDesign.design.updatedAt,
+      storagePath: draftDesign.design.storagePath,
+    },
+    pairRole: pair
+      ? pair.lightDraftDesignId === draftDesign.id
+        ? "LIGHT"
+        : "DARK"
+      : "INDEPENDENT",
+    unitColorIds,
+    picks: draft.mockupLibraryPicks.filter((pick) => unitColorIdSet.has(pick.colorId)),
+    draftMockups: draft.draftMockupItems.filter((item) => unitColorIdSet.has(item.colorId)),
+    colors: unitColors.map((color) => ({
       id: color.id,
       name: color.name,
       hex: color.hex,
       colorGroup: color.colorGroup,
     })),
     globalColorGroups: Array.from(prepared.globalColorGroupOverrides.entries()),
-    variantColors: Array.from(prepared.variantColorLookup.entries()),
+    variantColors: Array.from(prepared.variantColorLookup.entries()).filter(([, name]) =>
+      unitColorNames.has(name),
+    ),
   };
 }
 
@@ -163,24 +191,25 @@ export async function enqueueBatchMockupsForDraft(params: {
     throw new MockupGenerationError("No designs attached to draft", 400);
   }
 
-  const baseGenerationKey = buildMockupGenerationKey(
-    buildGenerationConfiguration(context, prepared),
-  );
-  const generationScopeKey = buildMockupGenerationScopeKey(
-    baseGenerationKey,
-    mode === "manual" && params.requestId
-      ? { mode: "manual", requestId: params.requestId }
-      : { mode: "auto" },
-  );
-
   const jobs: BatchMockupJobResult[] = [];
   const failures: BatchMockupJobFailure[] = [];
   let reusedJobs = 0;
+  let lastScopeKey = "";
 
   await Promise.all(
     draftDesigns.map(async (draftDesign) => {
+      const designBaseKey = buildMockupGenerationKey(
+        buildDesignGenerationConfiguration(context, prepared, draftDesign),
+      );
+      const designScopeKey = buildMockupGenerationScopeKey(
+        designBaseKey,
+        mode === "manual" && params.requestId
+          ? { mode: "manual", requestId: params.requestId }
+          : { mode: "auto" },
+      );
+      lastScopeKey = designScopeKey;
       const generationKey = buildMockupJobGenerationKey(
-        generationScopeKey,
+        designScopeKey,
         draftDesign.id,
         draftDesign.designId,
       );
@@ -211,6 +240,16 @@ export async function enqueueBatchMockupsForDraft(params: {
     }),
   );
 
+  // Clear mockupsStale in DB once batch jobs are enqueued/reused so Step 3 never double-fires
+  if (jobs.length > 0 && failures.length === 0) {
+    await prisma.wizardDraft
+      .update({
+        where: { id: params.draftId },
+        data: { mockupsStale: false, mockupsStaleReason: null },
+      })
+      .catch(() => {});
+  }
+
   const hydratedRows =
     jobs.length > 0
       ? await prisma.mockupJob.findMany({
@@ -237,6 +276,6 @@ export async function enqueueBatchMockupsForDraft(params: {
     jobs: hydratedJobs,
     failures,
     reused: reusedJobs > 0,
-    generationKey: generationScopeKey,
+    generationKey: lastScopeKey,
   };
 }

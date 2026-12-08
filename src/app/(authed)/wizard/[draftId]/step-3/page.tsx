@@ -974,7 +974,7 @@ export default function Step3PreviewPage() {
         setShowSlowMockupWarning(false);
         setHasTriggeredBatchRender(true);
         setError("");
-        setMockupJobsByDesign(new Map());
+        // Keep existing completed mockups visible on screen while updating only changed designs
 
         // Build enabledSizesByColor (colorName → string[]) from sizesByColorId (colorId → Set<size>)
         const enabledSizesByColor: Record<string, string[]> = {};
@@ -1049,9 +1049,18 @@ export default function Step3PreviewPage() {
           }
 
           setMockupJobsByDesign(next);
-          const hasQueuedJobs = (data.jobs ?? []).length > 0;
-          setGenerating(hasQueuedJobs);
-          if (!hasQueuedJobs) {
+          if (draft?.mockupsStale) {
+            setDraft({
+              ...draft,
+              mockupsStale: false,
+              mockupsStaleReason: null,
+            });
+          }
+          const hasRunningJobs = (data.jobs ?? []).some(
+            (job: { status?: string }) => !isTerminalMockupJobStatus(job.status ?? "pending"),
+          );
+          setGenerating(hasRunningJobs);
+          if (!hasRunningJobs) {
             setGenerationStartedAt(null);
             setShowSlowMockupWarning(false);
           }
@@ -1063,6 +1072,7 @@ export default function Step3PreviewPage() {
         }
       }),
     [
+      draft,
       draftId,
       placementOverride,
       saveDraftImmediately,
@@ -1070,6 +1080,7 @@ export default function Step3PreviewPage() {
       selectedMissingCustomColors,
       customAvailabilityByColorId,
       isCustomTemplateDefault,
+      setDraft,
       sizesByColorId,
       storeColors,
       selectedTemplate,
@@ -1085,11 +1096,14 @@ export default function Step3PreviewPage() {
       return;
     if (publishUnits.some((unit) => unit.enabledColorIds.length === 0)) return;
 
-    // When mockups are stale (placement/color/design changed), regenerate regardless
-    // of hasTriggeredBatchRender guard. Only check isGenerating to prevent double-fire.
+    // When mockups are stale (color/placement changed), debounce 1.2s so rapid multi-color
+    // edits batch into a single incremental update instead of firing on every single click.
     if (draft.mockupsStale) {
-      if (!isGenerating) void handleGenerate({ mode: "auto" });
-      return;
+      if (isGenerating) return;
+      const timer = window.setTimeout(() => {
+        void handleGenerate({ mode: "auto" });
+      }, 1200);
+      return () => window.clearTimeout(timer);
     }
 
     if (hasTriggeredBatchRender) return;

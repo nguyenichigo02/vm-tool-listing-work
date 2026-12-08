@@ -203,6 +203,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
   const router = useRouter();
   const [drafts, setDrafts] = useState<Draft[]>(initialDrafts);
   const [creating, setCreating] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
 
   const totalPages = Math.max(1, Math.ceil(drafts.length / DRAFTS_PAGE_SIZE));
@@ -214,7 +215,7 @@ export default function WizardListClient({ initialDrafts }: Props) {
 
   async function fetchDrafts() {
     try {
-      const res = await fetch("/api/wizard/drafts");
+      const res = await fetch("/api/wizard/drafts", { cache: "no-store" });
       const data = await res.json();
       if (res.ok) setDrafts(data.drafts);
     } catch {
@@ -238,19 +239,31 @@ export default function WizardListClient({ initialDrafts }: Props) {
   }
 
   async function handleDelete(draft: Draft) {
+    if (deletingIds.has(draft.id)) return;
     const access = getWizardAccessState({ draftStatus: draft.status, listings: draft.listings });
     if (!access.canHardDelete && !access.canArchive) return;
     const message = access.canArchive
       ? "Ẩn wizard đã publish? Listing và lịch sử tracking vẫn được giữ lại."
       : "Xóa draft này? Mockup và dữ liệu draft sẽ bị xóa.";
     if (!confirm(message)) return;
-    const res = await fetch(`/api/wizard/drafts/${draft.id}`, { method: "DELETE" });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      window.alert(data.error ?? "Không thể xóa wizard");
-      return;
+    setDeletingIds((prev) => new Set(prev).add(draft.id));
+    try {
+      const res = await fetch(`/api/wizard/drafts/${draft.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.alert(data.error ?? "Không thể xóa wizard");
+        return;
+      }
+      // Remove immediately from UI without requiring F5 or waiting for full refetch
+      setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
+      void fetchDrafts();
+    } finally {
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(draft.id);
+        return next;
+      });
     }
-    fetchDrafts();
   }
 
   return (
@@ -427,16 +440,16 @@ export default function WizardListClient({ initialDrafts }: Props) {
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); handleDelete(d); }}
-                    disabled={!access.canHardDelete && !access.canArchive}
+                    disabled={deletingIds.has(d.id) || (!access.canHardDelete && !access.canArchive)}
                     style={{
                       background: "none", border: "none",
-                      cursor: access.canHardDelete || access.canArchive ? "pointer" : "not-allowed",
+                      cursor: !deletingIds.has(d.id) && (access.canHardDelete || access.canArchive) ? "pointer" : "not-allowed",
                       padding: 6, color: "var(--color-danger)",
-                      opacity: access.canHardDelete || access.canArchive ? 0.5 : 0.2,
+                      opacity: !deletingIds.has(d.id) && (access.canHardDelete || access.canArchive) ? 0.5 : 0.2,
                     }}
                     title={access.canArchive ? "Ẩn wizard, giữ tracking" : access.canHardDelete ? "Xóa draft" : "Đang publish; chưa thể xóa"}
                   >
-                    <Trash2 size={16} />
+                    {deletingIds.has(d.id) ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
                   </button>
                   {isPublished
                     ? <Pencil size={14} style={{ opacity: 0.45, color: "#3b82f6" }} />
