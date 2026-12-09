@@ -30,7 +30,7 @@ test("detectDesignFlow honors explicit Sheet note even on larger images", () => 
   );
 });
 
-test("upscaleDesignToPrintSize applies default 1.5% top chest offset after auto-trim", async () => {
+test("upscaleDesignToPrintSize applies default 2.5% top chest offset after auto-trim", async () => {
   // Create a 200x100 solid red rectangle centered inside a 400x400 transparent PNG
   const redBox = await sharp({
     create: { width: 200, height: 100, channels: 4, background: { r: 220, g: 40, b: 40, alpha: 1 } },
@@ -66,9 +66,9 @@ test("upscaleDesignToPrintSize applies default 1.5% top chest offset after auto-
   assert.ok(artworkPixelAlpha > 200);
 });
 
-test("upscaleDesignToPrintSize aligns AI_UPSCALE artwork flush to top edge (top = 0)", async () => {
+test("upscaleDesignToPrintSize shifts AI_UPSCALE artwork down by 1% top offset", async () => {
   assert.equal(getTopOffsetRatioForFlow("AI_UPSCALE"), AI_TOP_OFFSET_RATIO);
-  assert.equal(AI_TOP_OFFSET_RATIO, 0);
+  assert.equal(AI_TOP_OFFSET_RATIO, 0.01);
 
   const redBox = await sharp({
     create: { width: 200, height: 100, channels: 4, background: { r: 220, g: 40, b: 40, alpha: 1 } },
@@ -94,7 +94,12 @@ test("upscaleDesignToPrintSize aligns AI_UPSCALE artwork flush to top edge (top 
   assert.equal(out.width, 420);
   assert.equal(out.height, 480);
 
+  const expectedTop = Math.round(480 * AI_TOP_OFFSET_RATIO);
   const { data } = await sharp(out.buffer).raw().toBuffer({ resolveWithObject: true });
   const topRowCenterAlpha = data[(0 * 420 + 210) * 4 + 3];
-  assert.ok(topRowCenterAlpha > 200, "Expected artwork to start flush at y = 0");
+  const aboveArtworkAlpha = data[((expectedTop - 2) * 420 + 210) * 4 + 3];
+  const artworkPixelAlpha = data[((expectedTop + 10) * 420 + 210) * 4 + 3];
+  assert.equal(topRowCenterAlpha, 0, "Expected top 1% strip to be transparent");
+  assert.equal(aboveArtworkAlpha, 0);
+  assert.ok(artworkPixelAlpha > 200, "Expected artwork to start at 1% top offset");
 });

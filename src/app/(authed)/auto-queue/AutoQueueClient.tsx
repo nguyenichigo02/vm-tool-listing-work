@@ -1551,7 +1551,7 @@ export default function AutoQueueClient() {
                 <Sparkles size={13} /> Luồng Design AI (Google Drive)
               </span>
               <span className="text-[var(--text-secondary)]">
-                Tự chuyển sang <strong>4200×4800 @ 300 DPI</strong> · Căn sát lề trên · Tự ghép cặp Ver_sang / Ver_toi
+                Tự chuyển sang <strong>4200×4800 @ 300 DPI</strong> · Lề trên 1% · Tự ghép cặp Ver_sang / Ver_toi
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
