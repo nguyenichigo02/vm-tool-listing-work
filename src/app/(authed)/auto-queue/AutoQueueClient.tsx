@@ -2081,11 +2081,11 @@ export default function AutoQueueClient() {
                       const overlayStyle = region
                         ? {
                             left: `${(region.x / refW) * 100}%`,
-                            top: `${(region.y / refH) * 100 + (item.flowType === "AI_UPSCALE" ? 0 : 1.5)}%`,
+                            top: `${(region.y / refH) * 100}%`,
                             width: `${(region.width / refW) * 100}%`,
                             height: `${(region.height / refH) * 100}%`,
                           }
-                        : { left: "30%", top: "23.5%", width: "40%", height: "42%" };
+                        : { left: "30%", top: "22%", width: "40%", height: "42%" };
 
                       return (
                         <div className="p-3.5 pb-2">
@@ -2119,7 +2119,7 @@ export default function AutoQueueClient() {
                                   <img
                                     src={`/api/files/${activeDesignThumbKey}`}
                                     alt={useDarkArtwork ? item.darkDesign!.name : item.design.name}
-                                    className="max-h-full max-w-full object-contain"
+                                    className="max-h-full max-w-full object-contain object-top"
                                   />
                                 </div>
                               </div>
@@ -2142,7 +2142,7 @@ export default function AutoQueueClient() {
                                   <img
                                     src={`/api/files/${activeDesignThumbKey}`}
                                     alt={useDarkArtwork ? item.darkDesign!.name : item.design.name}
-                                    className="max-h-full max-w-full object-contain"
+                                    className="max-h-full max-w-full object-contain object-top"
                                   />
                                 </div>
                               </div>
@@ -2505,11 +2505,11 @@ export default function AutoQueueClient() {
                 const overlayStyle = region
                   ? {
                       left: `${(region.x / refW) * 100}%`,
-                      top: `${(region.y / refH) * 100 + (item.flowType === "AI_UPSCALE" ? 0 : 1.5)}%`,
+                      top: `${(region.y / refH) * 100}%`,
                       width: `${(region.width / refW) * 100}%`,
                       height: `${(region.height / refH) * 100}%`,
                     }
-                  : { left: "30%", top: "23.5%", width: "40%", height: "42%" };
+                  : { left: "30%", top: "22%", width: "40%", height: "42%" };
 
                 return (
                   <article key={item.id} className="card flex flex-col overflow-hidden">
@@ -2552,7 +2552,7 @@ export default function AutoQueueClient() {
                               <img
                                 src={`/api/files/${activeDesignThumbKey}`}
                                 alt={item.title}
-                                className="max-h-full max-w-full object-contain"
+                                className="max-h-full max-w-full object-contain object-top"
                               />
                             </div>
                           </div>
@@ -3922,11 +3922,11 @@ export default function AutoQueueClient() {
         const overlayStyle = region
           ? {
               left: `${(region.x / refW) * 100}%`,
-              top: `${(region.y / refH) * 100 + (lightboxItem.flowType === "AI_UPSCALE" ? 0 : 1.5)}%`,
+              top: `${(region.y / refH) * 100}%`,
               width: `${(region.width / refW) * 100}%`,
               height: `${(region.height / refH) * 100}%`,
             }
-          : { left: "30%", top: "23.5%", width: "40%", height: "42%" };
+          : { left: "30%", top: "22%", width: "40%", height: "42%" };
 
         return (
           <div
@@ -3977,7 +3977,7 @@ export default function AutoQueueClient() {
                       <img
                         src={`/api/files/${activeDesignKey}`}
                         alt={lightboxItem.title}
-                        className="max-h-full max-w-full object-contain"
+                        className="max-h-full max-w-full object-contain object-top"
                       />
                     </div>
                   </div>

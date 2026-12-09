@@ -112,6 +112,7 @@ export async function compositeImageOnCustomMockup(
   let design = sharp(designBuffer, STORED_DESIGN_SHARP_OPTIONS)
     .resize(designWidth, designHeight, {
       fit: "contain",
+      position: "north",
       withoutEnlargement: false,
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     });

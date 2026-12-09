@@ -30,7 +30,7 @@ test("detectDesignFlow honors explicit Sheet note even on larger images", () => 
   );
 });
 
-test("upscaleDesignToPrintSize applies default 1.5% top chest offset after auto-trim", async () => {
+test("upscaleDesignToPrintSize aligns artwork flush to top edge after auto-trim", async () => {
   // Create a 200x100 solid red rectangle centered inside a 400x400 transparent PNG
   const redBox = await sharp({
     create: { width: 200, height: 100, channels: 4, background: { r: 220, g: 40, b: 40, alpha: 1 } },
@@ -55,14 +55,10 @@ test("upscaleDesignToPrintSize applies default 1.5% top chest offset after auto-
   assert.equal(out.width, 420);
   assert.equal(out.height, 480);
 
-  // Verify the top ~10% strip (y = 0..47) is completely transparent, and artwork starts at y = 48
   const expectedTop = Math.round(480 * DEFAULT_TOP_OFFSET_RATIO);
   const { data } = await sharp(out.buffer).raw().toBuffer({ resolveWithObject: true });
-  const topPixelAlpha = data[(0 * 420 + 210) * 4 + 3];
-  const aboveArtworkAlpha = data[((expectedTop - 2) * 420 + 210) * 4 + 3];
   const artworkPixelAlpha = data[((expectedTop + 10) * 420 + 210) * 4 + 3];
-  assert.equal(topPixelAlpha, 0);
-  assert.equal(aboveArtworkAlpha, 0);
+  assert.equal(expectedTop, 0);
   assert.ok(artworkPixelAlpha > 200);
 });
 

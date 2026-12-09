@@ -29,10 +29,10 @@ export const DEFAULT_PRINT_WIDTH = 4200;
 export const DEFAULT_PRINT_HEIGHT = 4800;
 export const DEFAULT_PRINT_DPI = 300;
 /**
- * Subtle vertical top margin ratio inside the front print area (1.5% of 4800px = 72px)
- * for STANDARD designs, shifting trimmed artwork slightly below the collar without shrinking its size.
+ * Align artwork flush to the top edge of the 4200x4800 print frame (top = 0px)
+ * so it sits right at the configured top edge of the mockup placement box.
  */
-export const DEFAULT_TOP_OFFSET_RATIO = 0.015;
+export const DEFAULT_TOP_OFFSET_RATIO = 0;
 /**
  * AI_UPSCALE designs are aligned flush to the top edge of the 4200x4800 print frame (top = 0px).
  */
