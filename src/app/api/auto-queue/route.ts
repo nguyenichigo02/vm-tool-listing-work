@@ -9,6 +9,7 @@ import {
 import {
   extractCatalogDesignBase,
   loadShopifyStoreCatalogSnapshot,
+  loadShopifyStoreSales30dSnapshot,
 } from "@/lib/auto-queue/shopify-catalog";
 import { prisma } from "@/lib/db";
 import { normalizeCompositeRegionPx } from "@/lib/mockup/custom-library";
@@ -245,7 +246,8 @@ export async function GET(request: Request) {
     ),
   ];
   const now = new Date();
-  const [linkedDrafts, publishedStoreListings, storeQuota, shopifyCatalog] = await Promise.all([
+  const [linkedDrafts, publishedStoreListings, storeQuota, shopifyCatalog, shopifySales30d] =
+    await Promise.all([
     approvedDraftIds.length > 0
       ? prisma.wizardDraft.findMany({
           where: { id: { in: approvedDraftIds }, tenantId: session.tenantId },
@@ -327,6 +329,10 @@ export async function GET(request: Request) {
       templates.map((t) => ({ id: t.id, name: t.name })),
       { forceRefresh: refreshCatalog },
     ),
+    loadShopifyStoreSales30dSnapshot(activeStore.id, {
+      forceRefresh: refreshCatalog,
+      days: 30,
+    }),
   ]);
 
   const seenWinnerKeys = new Set<string>();
@@ -360,6 +366,8 @@ export async function GET(request: Request) {
       const availableTemplates = templates
         .filter((t) => !combinedExisting.has(t.id))
         .map((t) => ({ id: t.id, name: t.name }));
+      const sales30d =
+        shopifySales30d.ok && baseKey ? shopifySales30d.salesByDesignBase.get(baseKey) : undefined;
       return {
         listingId: l.id,
         title: l.title,
@@ -376,6 +384,8 @@ export async function GET(request: Request) {
         totalTemplatesCount: templates.length,
         shopifyVerified: shopifyCatalog.ok,
         canClone: true,
+        sales30dUnits: sales30d?.unitsSold ?? 0,
+        sales30dOrders: sales30d?.ordersCount ?? 0,
       };
     });
 
@@ -427,6 +437,9 @@ export async function GET(request: Request) {
         matchedDesign?.lightId ?? matchedDesign?.neutralId ?? matchedDesign?.darkId ?? "";
       const pairedDarkId =
         matchedDesign?.lightId && matchedDesign?.darkId ? matchedDesign.darkId : null;
+      const sales30d = shopifySales30d.ok
+        ? shopifySales30d.salesByDesignBase.get(summary.baseKey)
+        : undefined;
       shopifyOnlyWinners.push({
         listingId: `shopify:${summary.shopifyProductId}`,
         title: summary.title,
@@ -443,11 +456,16 @@ export async function GET(request: Request) {
         totalTemplatesCount: templates.length,
         shopifyVerified: true,
         canClone: Boolean(primaryDesignId),
+        sales30dUnits: sales30d?.unitsSold ?? 0,
+        sales30dOrders: sales30d?.ordersCount ?? 0,
       });
     }
   }
 
-  const winners = [...dbWinners, ...shopifyOnlyWinners];
+  const winners = [...dbWinners, ...shopifyOnlyWinners].sort((a, b) => {
+    if (b.sales30dUnits !== a.sales30dUnits) return b.sales30dUnits - a.sales30dUnits;
+    return b.sales30dOrders - a.sales30dOrders;
+  });
 
   const draftById = new Map(linkedDrafts.map((d) => [d.id, d]));
   const publishedListingsMeta = publishedStoreListings.map((l) => {
@@ -594,6 +612,14 @@ export async function GET(request: Request) {
       totalProductsChecked: shopifyCatalog.totalProductsChecked,
       checkedAt: shopifyCatalog.checkedAt,
       error: shopifyCatalog.error ?? null,
+    },
+    sales30dMeta: {
+      ok: shopifySales30d.ok,
+      source: shopifySales30d.source,
+      days: shopifySales30d.days,
+      totalOrdersChecked: shopifySales30d.totalOrdersChecked,
+      checkedAt: shopifySales30d.checkedAt,
+      error: shopifySales30d.error ?? null,
     },
   });
 }

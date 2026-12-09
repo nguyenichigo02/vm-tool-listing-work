@@ -146,11 +146,22 @@ interface WinnerDto {
   totalTemplatesCount?: number;
   shopifyVerified?: boolean;
   canClone?: boolean;
+  sales30dUnits?: number;
+  sales30dOrders?: number;
 }
 
 interface ShopifyCatalogMetaDto {
   ok: boolean;
   totalProductsChecked: number;
+  checkedAt: string;
+  error: string | null;
+}
+
+interface Sales30dMetaDto {
+  ok: boolean;
+  source: "shopify" | "db" | "none";
+  days: number;
+  totalOrdersChecked: number;
   checkedAt: string;
   error: string | null;
 }
@@ -195,6 +206,7 @@ interface AutoQueuePayload {
   winners: WinnerDto[];
   storeQuota?: StoreQuotaDto | null;
   shopifyCatalogMeta?: ShopifyCatalogMetaDto | null;
+  sales30dMeta?: Sales30dMetaDto | null;
 }
 
 function formatQuotaResetLabel(iso: string): string {
@@ -290,7 +302,10 @@ export default function AutoQueueClient() {
     Record<string, Record<string, string[]>>
   >({});
   const [catalogSearch, setCatalogSearch] = useState("");
-  const [catalogFilter, setCatalogFilter] = useState<"missing" | "single" | "all">("missing");
+  const [catalogFilter, setCatalogFilter] = useState<"hot30d" | "missing" | "single" | "all">(
+    "missing",
+  );
+  const [hotSaleMin, setHotSaleMin] = useState(15);
   const [catalogMissingTplFilter, setCatalogMissingTplFilter] = useState<string>("ALL");
   const [winnerPasteOpen, setWinnerPasteOpen] = useState(false);
   const [winnerPasteText, setWinnerPasteText] = useState("");
@@ -528,6 +543,13 @@ export default function AutoQueueClient() {
     () => winners.filter((w) => w.availableTemplates.length > 0),
     [winners],
   );
+  const hotScalableWinners = useMemo(
+    () =>
+      winners.filter(
+        (w) => w.availableTemplates.length > 0 && (w.sales30dUnits ?? 0) >= hotSaleMin,
+      ),
+    [winners, hotSaleMin],
+  );
   const singleCatalogWinners = useMemo(
     () =>
       winners.filter(
@@ -571,6 +593,12 @@ export default function AutoQueueClient() {
   const filteredCatalogWinners = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
     return winners.filter((w) => {
+      if (
+        catalogFilter === "hot30d" &&
+        !(w.availableTemplates.length > 0 && (w.sales30dUnits ?? 0) >= hotSaleMin)
+      ) {
+        return false;
+      }
       if (catalogFilter === "missing" && w.availableTemplates.length === 0) return false;
       if (
         catalogFilter === "single" &&
@@ -607,7 +635,7 @@ export default function AutoQueueClient() {
         (w.existingTemplates ?? []).some((t) => t.name.toLowerCase().includes(q))
       );
     });
-  }, [winners, catalogFilter, catalogMissingTplFilter, pastedWinnerMatchers, catalogSearch]);
+  }, [winners, catalogFilter, hotSaleMin, catalogMissingTplFilter, pastedWinnerMatchers, catalogSearch]);
 
   const unmatchedPastedLines = useMemo(() => {
     if (pastedWinnerMatchers.length === 0) return [];
@@ -675,7 +703,7 @@ export default function AutoQueueClient() {
 
   useEffect(() => {
     setCatalogPage(1);
-  }, [catalogSearch, catalogFilter, catalogMissingTplFilter, winnerPasteText, storeId]);
+  }, [catalogSearch, catalogFilter, hotSaleMin, catalogMissingTplFilter, winnerPasteText, storeId]);
 
   const activeStoreDomain = useMemo(
     () => data?.stores.find((s) => s.id === storeId)?.shopifyDomain ?? null,
@@ -2640,6 +2668,41 @@ export default function AutoQueueClient() {
                 )}
               </button>
 
+              <button
+                type="button"
+                onClick={() => setCatalogFilter("hot30d")}
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 ${
+                  catalogFilter === "hot30d"
+                    ? "border-orange-500 bg-orange-500/15 text-orange-700"
+                    : hotScalableWinners.length > 0
+                      ? "border-orange-400/60 bg-orange-500/5 text-orange-700 hover:bg-orange-500/15"
+                      : "border-[var(--border)] text-[var(--text-secondary)]"
+                }`}
+                title="Rolling 30 ngày gần nhất từ Shopify: lọc mẫu đạt ngưỡng sale nhưng chưa đủ catalog"
+              >
+                <span>
+                  🔥 Gợi ý Scale (≥{hotSaleMin} áo / 30d) ({hotScalableWinners.length})
+                </span>
+              </button>
+
+              {catalogFilter === "hot30d" && (
+                <label className="inline-flex items-center gap-1 rounded-full border border-orange-400/50 bg-orange-500/5 px-2.5 py-0.5 text-[11px] font-semibold text-orange-800">
+                  <span>Ngưỡng:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={999}
+                    value={hotSaleMin}
+                    onChange={(e) => {
+                      const next = Number.parseInt(e.target.value, 10);
+                      setHotSaleMin(Number.isFinite(next) && next >= 1 ? next : 1);
+                    }}
+                    className="w-12 rounded border border-orange-300 bg-[var(--bg-primary)] px-1.5 py-0.5 text-center text-[11px] font-bold text-orange-900"
+                  />
+                  <span>áo/30d</span>
+                </label>
+              )}
+
               {[
                 { key: "missing" as const, label: `Thiếu catalog (${scalableWinners.length})` },
                 { key: "single" as const, label: `Mới có 1 catalog (${singleCatalogWinners.length})` },
@@ -2890,6 +2953,17 @@ export default function AutoQueueClient() {
                       minute: "2-digit",
                     })}
                     )
+                    {data.sales30dMeta?.ok && (
+                      <>
+                        {" "}
+                        · Quét{" "}
+                        <strong>
+                          {data.sales30dMeta.totalOrdersChecked.toLocaleString("vi-VN")} đơn
+                        </strong>{" "}
+                        trong {data.sales30dMeta.days} ngày gần nhất
+                        {data.sales30dMeta.source === "db" ? " (DB local)" : ""}
+                      </>
+                    )}
                   </>
                 ) : (
                   <>
@@ -2973,6 +3047,19 @@ export default function AutoQueueClient() {
                           ? `✓ Đủ ${totalCount}/${totalCount} catalog`
                           : `Có ${existingCount}/${totalCount} catalog · Thiếu ${missingCount}`}
                       </span>
+                      {(w.sales30dUnits ?? 0) > 0 && (
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-bold ${
+                            (w.sales30dUnits ?? 0) >= hotSaleMin && missingCount > 0
+                              ? "bg-orange-500/15 text-orange-700"
+                              : "bg-sky-500/15 text-sky-700"
+                          }`}
+                          title="Doanh số thực trong 30 ngày gần nhất (rolling 30 days, đã trừ đơn hủy/refund)"
+                        >
+                          {(w.sales30dUnits ?? 0) >= hotSaleMin && missingCount > 0 ? "🔥 " : ""}
+                          {w.sales30dUnits} áo ({w.sales30dOrders ?? 0} đơn) · 30d
+                        </span>
+                      )}
                       {w.printifyProductId && (
                         <span className="text-[var(--text-secondary)]">
                           Printify #{w.printifyProductId}

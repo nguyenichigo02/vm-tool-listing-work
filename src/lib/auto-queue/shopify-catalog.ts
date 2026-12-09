@@ -367,3 +367,259 @@ export async function loadShopifyStoreCatalogSnapshot(
     };
   }
 }
+
+export interface ShopifyDesignSales30d {
+  unitsSold: number;
+  ordersCount: number;
+}
+
+export interface ShopifySales30dSnapshot {
+  ok: boolean;
+  source: "shopify" | "db" | "none";
+  days: number;
+  totalOrdersChecked: number;
+  checkedAt: string;
+  /** Normalized design base key -> rolling N-day sales */
+  salesByDesignBase: Map<string, ShopifyDesignSales30d>;
+  error?: string;
+}
+
+export interface ShopifyOrderLineItemNode {
+  title: string;
+  currentQuantity?: number | null;
+  quantity: number;
+  product?: { title?: string | null } | null;
+}
+
+export interface ShopifyOrderNode {
+  id: string;
+  test?: boolean | null;
+  cancelledAt?: string | null;
+  displayFinancialStatus?: string | null;
+  lineItems: {
+    nodes: ShopifyOrderLineItemNode[];
+  };
+}
+
+const SALES_CACHE_TTL_MS = 15 * 60_000;
+const MAX_ORDER_PAGES = 20; // Up to 5,000 orders in rolling window per store
+const sales30dCache = new Map<string, { value: ShopifySales30dSnapshot; expiresAt: number }>();
+
+const EXCLUDED_FINANCIAL_STATUSES = new Set([
+  "VOIDED",
+  "REFUNDED",
+  "PENDING",
+  "EXPIRED",
+]);
+
+const SHOPIFY_ORDERS_WINDOW_QUERY = `
+  query AutoQueueSalesWindow($after: String, $query: String!) {
+    orders(first: 250, after: $after, sortKey: CREATED_AT, reverse: true, query: $query) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        id
+        test
+        cancelledAt
+        displayFinancialStatus
+        lineItems(first: 100) {
+          nodes {
+            title
+            currentQuantity
+            quantity
+            product {
+              title
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * Aggregate valid (non-test, non-cancelled, paid) orders into per-design-base sales totals.
+ * Groups all garment catalog variants of the same design ("X T-shirt", "X Hoodie") under one baseKey.
+ */
+export function aggregateOrdersToSalesByBase(
+  orders: ShopifyOrderNode[],
+): { salesByDesignBase: Map<string, ShopifyDesignSales30d>; validOrdersCount: number } {
+  const unitsByBase = new Map<string, number>();
+  const orderIdsByBase = new Map<string, Set<string>>();
+  let validOrdersCount = 0;
+
+  for (const order of orders) {
+    if (order.test) continue;
+    if (order.cancelledAt) continue;
+    const fin = (order.displayFinancialStatus || "").toUpperCase();
+    if (fin && EXCLUDED_FINANCIAL_STATUSES.has(fin)) continue;
+
+    validOrdersCount++;
+    for (const item of order.lineItems?.nodes ?? []) {
+      const qty =
+        typeof item.currentQuantity === "number" ? item.currentQuantity : item.quantity;
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+
+      const rawTitle = item.product?.title || item.title || "";
+      const base = extractCatalogDesignBase(rawTitle);
+      if (!base) continue;
+
+      unitsByBase.set(base, (unitsByBase.get(base) ?? 0) + qty);
+      const orderSet = orderIdsByBase.get(base) ?? new Set<string>();
+      orderSet.add(order.id);
+      orderIdsByBase.set(base, orderSet);
+    }
+  }
+
+  const salesByDesignBase = new Map<string, ShopifyDesignSales30d>();
+  for (const [base, unitsSold] of unitsByBase.entries()) {
+    salesByDesignBase.set(base, {
+      unitsSold,
+      ordersCount: orderIdsByBase.get(base)?.size ?? 0,
+    });
+  }
+
+  return { salesByDesignBase, validOrdersCount };
+}
+
+async function loadLocalDbSalesWindow(
+  storeId: string,
+  days: number,
+  sinceDate: Date,
+  shopifyError?: string,
+): Promise<ShopifySales30dSnapshot> {
+  try {
+    const dbOrders = await prisma.order.findMany({
+      where: {
+        storeId,
+        createdAt: { gte: sinceDate },
+      },
+      select: {
+        id: true,
+        lineItems: {
+          select: {
+            title: true,
+            quantity: true,
+          },
+        },
+      },
+      take: 5000,
+    });
+
+    const normalized: ShopifyOrderNode[] = dbOrders.map((o) => ({
+      id: o.id,
+      test: false,
+      cancelledAt: null,
+      displayFinancialStatus: "PAID",
+      lineItems: {
+        nodes: o.lineItems.map((li) => ({
+          title: li.title,
+          quantity: li.quantity,
+          currentQuantity: li.quantity,
+        })),
+      },
+    }));
+
+    const { salesByDesignBase, validOrdersCount } = aggregateOrdersToSalesByBase(normalized);
+    return {
+      ok: true,
+      source: "db",
+      days,
+      totalOrdersChecked: validOrdersCount,
+      checkedAt: new Date().toISOString(),
+      salesByDesignBase,
+      error: shopifyError,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      source: "none",
+      days,
+      totalOrdersChecked: 0,
+      checkedAt: new Date().toISOString(),
+      salesByDesignBase: new Map(),
+      error: shopifyError || (err instanceof Error ? err.message : "Không đọc được đơn hàng 30 ngày"),
+    };
+  }
+}
+
+export async function loadShopifyStoreSales30dSnapshot(
+  storeId: string,
+  options?: { forceRefresh?: boolean; days?: number },
+): Promise<ShopifySales30dSnapshot> {
+  const days = Math.max(1, Math.min(90, Math.round(options?.days ?? 30)));
+  const cacheKey = `${storeId}:${days}`;
+
+  if (!options?.forceRefresh) {
+    const hit = sales30dCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.value;
+    }
+  }
+
+  const sinceDate = new Date(Date.now() - days * 86_400_000);
+  const sinceIso = sinceDate.toISOString();
+
+  try {
+    const [store, credentials] = await Promise.all([
+      prisma.store.findUnique({ where: { id: storeId }, select: { shopifyDomain: true } }),
+      prisma.storeCredentials.findUnique({
+        where: { storeId },
+        select: { shopifyTokenEncrypted: true },
+      }),
+    ]);
+
+    if (!store?.shopifyDomain || !credentials?.shopifyTokenEncrypted) {
+      return await loadLocalDbSalesWindow(
+        storeId,
+        days,
+        sinceDate,
+        "Store chưa kết nối Shopify Admin token",
+      );
+    }
+
+    const client = new ShopifyClient(
+      store.shopifyDomain,
+      decrypt(credentials.shopifyTokenEncrypted),
+    );
+
+    const allOrders: ShopifyOrderNode[] = [];
+    let after: string | null = null;
+    const orderQuery = `created_at:>=${sinceIso} -status:cancelled`;
+
+    for (let page = 0; page < MAX_ORDER_PAGES; page++) {
+      const data: {
+        orders: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: ShopifyOrderNode[];
+        };
+      } = await client.graphql(SHOPIFY_ORDERS_WINDOW_QUERY, { after, query: orderQuery });
+
+      allOrders.push(...data.orders.nodes);
+      if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) break;
+      after = data.orders.pageInfo.endCursor;
+    }
+
+    const { salesByDesignBase, validOrdersCount } = aggregateOrdersToSalesByBase(allOrders);
+    const snapshot: ShopifySales30dSnapshot = {
+      ok: true,
+      source: "shopify",
+      days,
+      totalOrdersChecked: validOrdersCount,
+      checkedAt: new Date().toISOString(),
+      salesByDesignBase,
+    };
+
+    sales30dCache.set(cacheKey, { value: snapshot, expiresAt: Date.now() + SALES_CACHE_TTL_MS });
+    return snapshot;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Không check được đơn hàng Shopify";
+    const fallback = await loadLocalDbSalesWindow(storeId, days, sinceDate, msg);
+    if (fallback.ok) {
+      sales30dCache.set(cacheKey, { value: fallback, expiresAt: Date.now() + 5 * 60_000 });
+    }
+    return fallback;
+  }
+}

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   adaptDescriptionHtmlForCatalog,
   adaptTitleForCatalog,
+  aggregateOrdersToSalesByBase,
   classifyGarmentKind,
   extractCatalogDesignBase,
   matchShopifyTitleToTemplateIds,
@@ -95,4 +96,61 @@ test("adaptTitleForCatalog and adaptDescriptionHtmlForCatalog replace garment te
     adapted,
     "<p><strong>Desert Wildlife Sweatshirt – Vintage Graphic Sweatshirt</strong></p><p>Wear this soft sweatshirt every day.</p>",
   );
+});
+
+test("aggregateOrdersToSalesByBase groups multi-catalog sales and excludes cancelled/test/refunded orders", () => {
+  const { salesByDesignBase, validOrdersCount } = aggregateOrdersToSalesByBase([
+    {
+      id: "ord-1",
+      test: false,
+      cancelledAt: null,
+      displayFinancialStatus: "PAID",
+      lineItems: {
+        nodes: [
+          { title: "Patchwork Santa Claus T-shirt", quantity: 10, currentQuantity: 10 },
+          { title: "Patchwork Santa Claus Hoodie", quantity: 6, currentQuantity: 5 },
+        ],
+      },
+    },
+    {
+      id: "ord-2",
+      test: false,
+      cancelledAt: null,
+      displayFinancialStatus: "PARTIALLY_REFUNDED",
+      lineItems: {
+        nodes: [
+          {
+            title: "Patchwork Santa Claus Long Sleeve",
+            quantity: 3,
+            currentQuantity: 2,
+          },
+        ],
+      },
+    },
+    {
+      id: "ord-cancelled",
+      test: false,
+      cancelledAt: "2026-12-01T00:00:00Z",
+      displayFinancialStatus: "REFUNDED",
+      lineItems: {
+        nodes: [{ title: "Patchwork Santa Claus T-shirt", quantity: 20, currentQuantity: 20 }],
+      },
+    },
+    {
+      id: "ord-test",
+      test: true,
+      cancelledAt: null,
+      displayFinancialStatus: "PAID",
+      lineItems: {
+        nodes: [{ title: "Patchwork Santa Claus T-shirt", quantity: 50, currentQuantity: 50 }],
+      },
+    },
+  ]);
+
+  assert.equal(validOrdersCount, 2);
+  const santaKey = extractCatalogDesignBase("Patchwork Santa Claus T-shirt");
+  assert.deepEqual(salesByDesignBase.get(santaKey), {
+    unitsSold: 17,
+    ordersCount: 2,
+  });
 });
