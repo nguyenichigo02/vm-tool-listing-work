@@ -27,6 +27,8 @@ type GmailImapClient = Pick<
   | "mailboxDelete"
   | "messageFlagsAdd"
   | "messageFlagsRemove"
+  | "messageMove"
+  | "messageCopy"
 > & {
   authenticated: ImapFlow["authenticated"];
   usable: ImapFlow["usable"];
@@ -772,6 +774,9 @@ export function createGmailAdapter(
       const timing: GmailOperationTiming = {};
       return withClient(async (connection) => {
         if (!gmailThreadId) throw new Error("gmail_thread_id_required");
+        const allMail =
+          (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path
+          ?? DEFAULT_ALL_MAIL;
         const lockStartedAt = Date.now();
         const lock = await connection.getMailboxLock("INBOX", { acquireTimeout: MAILBOX_LOCK_ACQUIRE_TIMEOUT_MS });
         timing.lockMs = (timing.lockMs ?? 0) + Date.now() - lockStartedAt;
@@ -781,16 +786,19 @@ export function createGmailAdapter(
           timing.searchMs = (timing.searchMs ?? 0) + Date.now() - searchStartedAt;
           if (uids && uids.length > 0) {
             const storeStartedAt = Date.now();
-            const mutationApplied = await connection.messageFlagsRemove(uids, ["\\Inbox"], { uid: true, useLabels: true });
+            // Gmail IMAP ignores `STORE -X-GM-LABELS (\Inbox)` while INBOX is selected;
+            // moving the thread from INBOX to [Gmail]/All Mail reliably archives it in Gmail
+            // while keeping all custom labels and never moving it to Trash.
+            const moved = await connection.messageMove(uids, allMail, { uid: true });
             timing.storeMs = (timing.storeMs ?? 0) + Date.now() - storeStartedAt;
-            if (!mutationApplied) throw new Error("gmail_archive_mutation_not_applied");
+            if (!moved) throw new Error("gmail_archive_mutation_not_applied");
             return { outcome: "ARCHIVED", matched: uids.length, mutationApplied: true };
           }
         } finally {
           lock.release();
         }
         const fallbackLockStartedAt = Date.now();
-        const fallbackLock = await connection.getMailboxLock(DEFAULT_ALL_MAIL, {
+        const fallbackLock = await connection.getMailboxLock(allMail, {
           acquireTimeout: MAILBOX_LOCK_ACQUIRE_TIMEOUT_MS,
           readOnly: true,
         });
@@ -895,7 +903,7 @@ export function createGmailAdapter(
       try {
         const uids = await connection.search({ threadId: gmailThreadId }, { uid: true });
         if (!uids || uids.length === 0) return;
-        await connection.messageFlagsAdd(uids.map(Number), ["\\Inbox"], { uid: true, useLabels: true });
+        await connection.messageCopy(uids.map(Number), "INBOX", { uid: true });
       } finally {
         lock.release();
       }
