@@ -29,15 +29,14 @@ export const DEFAULT_PRINT_WIDTH = 4200;
 export const DEFAULT_PRINT_HEIGHT = 4800;
 export const DEFAULT_PRINT_DPI = 300;
 /**
- * Subtle vertical top margin ratio inside the front print area (2.5% of 4800px = 120px)
- * for STANDARD designs, shifting trimmed artwork slightly below the collar without shrinking its size.
+ * Align artwork flush to the top edge of the 4200x4800 print frame (top = 0px)
+ * so it sits right at the configured top edge of the mockup placement box.
  */
-export const DEFAULT_TOP_OFFSET_RATIO = 0.025;
+export const DEFAULT_TOP_OFFSET_RATIO = 0;
 /**
- * AI_UPSCALE designs are shifted down by 1% of the 4200x4800 print frame (top = 48px)
- * so artwork sits cleanly below the T-shirt collar.
+ * AI_UPSCALE designs are also aligned flush to the top edge of the 4200x4800 print frame (top = 0px).
  */
-export const AI_TOP_OFFSET_RATIO = 0.01;
+export const AI_TOP_OFFSET_RATIO = 0;
 
 export function getTopOffsetRatioForFlow(flowType: DesignFlowType): number {
   return flowType === "AI_UPSCALE" ? AI_TOP_OFFSET_RATIO : DEFAULT_TOP_OFFSET_RATIO;
