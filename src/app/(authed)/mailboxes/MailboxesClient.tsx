@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BarChart3,
   CalendarDays,
+  Check,
   ChevronDown,
   Clock3,
   Inbox,
@@ -2100,31 +2101,6 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   );
 }
 
-function MailboxSelect({
-  mailboxes,
-  selectedMailbox,
-  onChoose,
-}: {
-  mailboxes: Mailbox[];
-  selectedMailbox: Mailbox | null;
-  onChoose: (mailboxId: string) => void;
-}) {
-  return (
-    <select
-      value={selectedMailbox?.id ?? ""}
-      onChange={(event) => onChoose(event.target.value)}
-      style={mailboxSelect}
-      aria-label="Choose mailbox"
-    >
-      {mailboxes.map((mailbox) => (
-        <option key={mailbox.id} value={mailbox.id}>
-          {mailbox.email}
-        </option>
-      ))}
-    </select>
-  );
-}
-
 function StoreMenu({
   stores,
   mailboxes,
@@ -2144,35 +2120,202 @@ function StoreMenu({
   onChoose: (storeId: string | null) => void;
   onChooseMailbox: (mailboxId: string) => void;
 }) {
+  const [storeOpen, setStoreOpen] = useState(false);
+  const [mailboxOpen, setMailboxOpen] = useState(false);
+  const [storeQuery, setStoreQuery] = useState("");
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!storeOpen && !mailboxOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setStoreOpen(false);
+        setMailboxOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setStoreOpen(false);
+        setMailboxOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mailboxOpen, storeOpen]);
+
+  const filteredStores = useMemo(() => {
+    const q = storeQuery.trim().toLocaleLowerCase("en-US");
+    if (!q) return stores;
+    return stores.filter(
+      (store) =>
+        store.name.toLocaleLowerCase("en-US").includes(q) ||
+        store.domain.toLocaleLowerCase("en-US").includes(q),
+    );
+  }, [storeQuery, stores]);
+
   return (
-    <div style={{ ...storeMenu, ...(compact ? compactStoreMenu : {}) }}>
-      <div style={storeAvatar}>{initials(selectedStore?.name ?? "TU")}</div>
-      <select
-        aria-label="Choose store"
-        value={selectedStore?.id ?? ""}
-        onChange={(event) => onChoose(event.target.value || null)}
-        style={storeSelect}
-      >
-        <option value="">Choose store</option>
-        {stores.map((store) => (
-          <option key={store.id} value={store.id}>
-            {store.name}
-          </option>
-        ))}
-      </select>
-      {mailboxes.length > 0 ? (
-        <MailboxSelect
-          mailboxes={mailboxes}
-          selectedMailbox={selectedMailbox}
-          onChoose={onChooseMailbox}
-        />
-      ) : null}
-      <span style={activePill}>{selectedMailbox?.email ?? "No mailbox"}</span>
+    <div
+      ref={containerRef}
+      style={{ ...storeMenu, ...(compact ? compactStoreMenu : {}), position: "relative" }}
+    >
+      <div style={storeDropdownWrap}>
+        <button
+          type="button"
+          aria-label="Choose store"
+          aria-expanded={storeOpen}
+          style={storeTriggerButton}
+          onClick={() => {
+            setStoreOpen((value) => !value);
+            setMailboxOpen(false);
+            setStoreQuery("");
+          }}
+        >
+          <span style={storeAvatar}>{initials(selectedStore?.name ?? "ST")}</span>
+          <span style={storeTriggerName}>{selectedStore?.name ?? "Choose store"}</span>
+          <ChevronDown
+            size={15}
+            color="#5f6368"
+            style={{
+              flexShrink: 0,
+              transform: storeOpen ? "rotate(180deg)" : "none",
+              transition: "transform 150ms ease",
+            }}
+          />
+        </button>
+
+        {storeOpen ? (
+          <div style={switcherPopover} role="listbox" aria-label="Stores">
+            {stores.length > 5 ? (
+              <div style={switcherSearchWrap}>
+                <Search size={14} color="#667085" />
+                <input
+                  autoFocus
+                  type="text"
+                  value={storeQuery}
+                  onChange={(event) => setStoreQuery(event.target.value)}
+                  placeholder="Search store..."
+                  style={switcherSearchInput}
+                />
+              </div>
+            ) : null}
+            <div style={switcherList}>
+              {filteredStores.map((store) => {
+                const isSelected = store.id === selectedStore?.id;
+                return (
+                  <button
+                    key={store.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    style={{
+                      ...switcherOption,
+                      ...(isSelected ? switcherOptionActive : {}),
+                    }}
+                    onClick={() => {
+                      onChoose(store.id);
+                      setStoreOpen(false);
+                      setStoreQuery("");
+                    }}
+                  >
+                    <span
+                      style={{
+                        ...switcherOptionAvatar,
+                        ...(isSelected ? switcherOptionAvatarActive : {}),
+                      }}
+                    >
+                      {initials(store.name)}
+                    </span>
+                    <span style={switcherOptionText}>
+                      <span style={switcherOptionTitle}>{store.name}</span>
+                      {store.domain ? (
+                        <span style={switcherOptionSub}>{store.domain}</span>
+                      ) : null}
+                    </span>
+                    {isSelected ? <Check size={15} color="#1a73e8" style={{ flexShrink: 0 }} /> : null}
+                  </button>
+                );
+              })}
+              {filteredStores.length === 0 ? (
+                <div style={switcherEmpty}>No stores found</div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <span style={switcherDivider} />
+
+      {mailboxes.length > 1 ? (
+        <div style={storeDropdownWrap}>
+          <button
+            type="button"
+            aria-label="Choose mailbox"
+            aria-expanded={mailboxOpen}
+            style={mailboxTriggerButton}
+            onClick={() => {
+              setMailboxOpen((value) => !value);
+              setStoreOpen(false);
+            }}
+          >
+            <Mail size={14} color="#15803d" style={{ flexShrink: 0 }} />
+            <span style={mailboxTriggerEmail}>{selectedMailbox?.email ?? "Choose mailbox"}</span>
+            <ChevronDown
+              size={14}
+              color="#15803d"
+              style={{
+                flexShrink: 0,
+                transform: mailboxOpen ? "rotate(180deg)" : "none",
+                transition: "transform 150ms ease",
+              }}
+            />
+          </button>
+          {mailboxOpen ? (
+            <div style={{ ...switcherPopover, minWidth: 260 }} role="listbox" aria-label="Mailboxes">
+              <div style={switcherList}>
+                {mailboxes.map((mailbox) => {
+                  const isSelected = mailbox.id === selectedMailbox?.id;
+                  return (
+                    <button
+                      key={mailbox.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      style={{
+                        ...switcherOption,
+                        ...(isSelected ? switcherOptionActive : {}),
+                      }}
+                      onClick={() => {
+                        onChooseMailbox(mailbox.id);
+                        setMailboxOpen(false);
+                      }}
+                    >
+                      <Mail size={15} color={isSelected ? "#1a73e8" : "#667085"} style={{ flexShrink: 0 }} />
+                      <span style={switcherOptionText}>
+                        <span style={switcherOptionTitle}>{mailbox.email}</span>
+                      </span>
+                      {isSelected ? <Check size={15} color="#1a73e8" style={{ flexShrink: 0 }} /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <span style={activePill}>
+          <Mail size={13} style={{ flexShrink: 0 }} />
+          {selectedMailbox?.email ?? "No mailbox"}
+        </span>
+      )}
+
       <span style={unreadBlock}>
         <strong>{unread ?? "—"}</strong>
         <span>unread</span>
       </span>
-      <ChevronDown size={16} color="#475467" />
     </div>
   );
 }
@@ -4920,17 +5063,177 @@ const headerActions: React.CSSProperties = {
 };
 
 const storeMenu: React.CSSProperties = {
-  height: 58,
-  width: "min(720px, 100%)",
-  minWidth: 0,
-  display: "flex",
+  minHeight: 46,
+  width: "fit-content",
+  maxWidth: "100%",
+  display: "inline-flex",
   alignItems: "center",
-  gap: 12,
-  padding: "0 14px",
+  flexWrap: "wrap",
+  gap: 10,
+  padding: "5px 12px 5px 8px",
   background: "#fff",
   border: "1px solid #dadce0",
-  borderRadius: 16,
-  boxShadow: "0 2px 8px rgba(60, 64, 67, 0.08)",
+  borderRadius: 14,
+  boxShadow: "0 1px 4px rgba(60, 64, 67, 0.08)",
+};
+
+const storeDropdownWrap: React.CSSProperties = {
+  position: "relative",
+  display: "inline-flex",
+  alignItems: "center",
+};
+
+const storeTriggerButton: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+  height: 34,
+  padding: "0 10px 0 4px",
+  border: 0,
+  borderRadius: 10,
+  background: "transparent",
+  color: "#101828",
+  cursor: "pointer",
+};
+
+const storeTriggerName: React.CSSProperties = {
+  fontSize: 14,
+  fontWeight: 800,
+  color: "#101828",
+  whiteSpace: "nowrap",
+};
+
+const switcherDivider: React.CSSProperties = {
+  width: 1,
+  height: 22,
+  background: "#e5e7eb",
+  flexShrink: 0,
+};
+
+const mailboxTriggerButton: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  height: 30,
+  padding: "0 10px",
+  border: "1px solid #bbf7d0",
+  borderRadius: 999,
+  background: "#ecfdf3",
+  color: "#15803d",
+  fontSize: 12.5,
+  fontWeight: 700,
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+};
+
+const mailboxTriggerEmail: React.CSSProperties = {
+  whiteSpace: "nowrap",
+};
+
+const switcherPopover: React.CSSProperties = {
+  position: "absolute",
+  top: "calc(100% + 8px)",
+  left: 0,
+  minWidth: 270,
+  maxWidth: 340,
+  background: "#fff",
+  border: "1px solid #e2e8f0",
+  borderRadius: 14,
+  boxShadow: "0 14px 34px rgba(15, 23, 42, 0.14)",
+  padding: 6,
+  zIndex: 80,
+};
+
+const switcherSearchWrap: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "6px 10px",
+  marginBottom: 4,
+  borderRadius: 9,
+  background: "#f8fafc",
+  border: "1px solid #e2e8f0",
+};
+
+const switcherSearchInput: React.CSSProperties = {
+  width: "100%",
+  border: 0,
+  outline: 0,
+  background: "transparent",
+  fontSize: 13,
+  color: "#101828",
+};
+
+const switcherList: React.CSSProperties = {
+  display: "grid",
+  gap: 2,
+  maxHeight: 300,
+  overflowY: "auto",
+};
+
+const switcherOption: React.CSSProperties = {
+  width: "100%",
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "8px 10px",
+  border: 0,
+  borderRadius: 9,
+  background: "transparent",
+  textAlign: "left",
+  cursor: "pointer",
+  color: "#1f2937",
+};
+
+const switcherOptionActive: React.CSSProperties = {
+  background: "#e8f0fe",
+  color: "#174ea6",
+};
+
+const switcherOptionAvatar: React.CSSProperties = {
+  width: 28,
+  height: 28,
+  borderRadius: 8,
+  background: "#111827",
+  color: "#fff",
+  fontSize: 11,
+  fontWeight: 800,
+  display: "grid",
+  placeItems: "center",
+  flexShrink: 0,
+};
+
+const switcherOptionAvatarActive: React.CSSProperties = {
+  background: "#1a73e8",
+};
+
+const switcherOptionText: React.CSSProperties = {
+  display: "grid",
+  minWidth: 0,
+  flex: 1,
+};
+
+const switcherOptionTitle: React.CSSProperties = {
+  fontSize: 13.5,
+  fontWeight: 700,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+};
+
+const switcherOptionSub: React.CSSProperties = {
+  fontSize: 11.5,
+  color: "#667085",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+};
+
+const switcherEmpty: React.CSSProperties = {
+  padding: "12px 10px",
+  fontSize: 12.5,
+  color: "#667085",
+  textAlign: "center",
 };
 
 const compactStoreMenu: React.CSSProperties = {
@@ -4942,43 +5245,31 @@ const compactStoreMenu: React.CSSProperties = {
 };
 
 const storeAvatar: React.CSSProperties = {
-  width: 36,
-  height: 36,
+  width: 30,
+  height: 30,
   borderRadius: 8,
   display: "grid",
   placeItems: "center",
   background: "#101828",
   color: "#fff",
-  fontSize: 13,
-  fontWeight: 900,
-};
-
-const storeSelect: React.CSSProperties = {
-  border: 0,
-  outline: 0,
-  background: "transparent",
-  minWidth: 130,
-  maxWidth: 220,
+  fontSize: 12,
   fontWeight: 800,
-  color: "#101828",
-  fontSize: 14,
-};
-
-const mailboxSelect: React.CSSProperties = {
-  ...storeSelect,
-  minWidth: 210,
-  maxWidth: 300,
+  flexShrink: 0,
 };
 
 const activePill: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
   border: "1px solid #bbf7d0",
   background: "#ecfdf3",
   color: "#15803d",
   borderRadius: 999,
-  padding: "4px 9px",
-  fontSize: 12,
-  fontWeight: 800,
+  padding: "4px 10px",
+  fontSize: 12.5,
+  fontWeight: 700,
   whiteSpace: "nowrap",
+  flexShrink: 0,
 };
 
 const unreadBlock: React.CSSProperties = {
