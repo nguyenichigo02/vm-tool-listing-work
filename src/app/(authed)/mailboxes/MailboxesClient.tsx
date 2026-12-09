@@ -338,6 +338,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const conversationPageCacheRef = useRef(
     new Map<string, { conversations: Conversation[]; page: PageInfo }>(),
   );
+  const conversationDetailCacheRef = useRef(new Map<string, ConversationDetailResponse>());
 
   const selectedStore = useMemo(
     () => stores.find((store) => store.id === selectedStoreId) ?? null,
@@ -405,6 +406,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
 
   const chooseStore = (storeId: string | null) => {
     clearConversationPageCache();
+    conversationDetailCacheRef.current.clear();
     setSelectedStoreId(storeId);
     setSelectedMailbox(null);
     setSearchQuery("");
@@ -466,12 +468,12 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   const openConversation = useCallback(
     async (conv: Conversation) => {
       if (!selectedStoreId || !selectedMailbox) return;
-      setDetailLoading(true);
+      const detailCacheKey = `${selectedStoreId}:${selectedMailbox.id}:${conv.id}`;
+      const cachedDetail = conversationDetailCacheRef.current.get(detailCacheKey);
       setConvLoading(false);
       conversationListRequestVersionRef.current += 1;
       selectedConversationIdRef.current = conv.id;
       setSelectedConv(conv);
-      setThreads([]);
       setReplyContent(EMPTY_REPLY_CONTENT);
       setComposerAttachments([]);
       const detailUrl = `/api/mailbox-proxy/conversations/${conv.id}?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`;
@@ -494,8 +496,25 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         setThreads(data.threads);
         setOptimisticReplies((current) => removePersistedOptimisticReplies(current, data.threads));
       };
+      const storeCachedDetail = (data: ConversationDetailResponse) => {
+        const cache = conversationDetailCacheRef.current;
+        if (cache.has(detailCacheKey)) cache.delete(detailCacheKey);
+        cache.set(detailCacheKey, data);
+        if (cache.size > 40) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey) cache.delete(oldestKey);
+        }
+      };
+      if (cachedDetail) {
+        setDetailLoading(false);
+        applyDetail(cachedDetail);
+      } else {
+        setDetailLoading(true);
+        setThreads([]);
+      }
       try {
         const data = await apiFetch<ConversationDetailResponse>(detailUrl);
+        storeCachedDetail(data);
         applyDetail(data);
         if (data.attachmentState === "REPAIRING") {
           void (async () => {
@@ -504,6 +523,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
               if (selectedConversationIdRef.current !== conv.id) return;
               try {
                 const refreshed = await apiFetch<ConversationDetailResponse>(detailUrl);
+                storeCachedDetail(refreshed);
                 applyDetail(refreshed);
                 if (refreshed.attachmentState !== "REPAIRING") return;
               } catch {
@@ -513,7 +533,9 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
           })();
         }
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Khong the mo conversation");
+        if (!cachedDetail) {
+          toast.error(e instanceof Error ? e.message : "Khong the mo conversation");
+        }
       } finally {
         setDetailLoading(false);
       }
@@ -1149,6 +1171,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
 
   const chooseMailbox = (mailboxId: string) => {
     clearConversationPageCache();
+    conversationDetailCacheRef.current.clear();
     setSearchQuery("");
     setDebouncedQuery("");
     const mailbox = mailboxes.find((candidate) => candidate.id === mailboxId) ?? null;
@@ -1792,8 +1815,27 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search subject or content..."
+                onChange={(event) => {
+                  const nextValue = event.target.value;
+                  setSearchQuery(nextValue);
+                  if (nextValue.trim() && selectedConversationIdRef.current) {
+                    setSelectedConv(null);
+                    selectedConversationIdRef.current = null;
+                    setThreads([]);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    if (selectedConversationIdRef.current) {
+                      setSelectedConv(null);
+                      selectedConversationIdRef.current = null;
+                      setThreads([]);
+                    }
+                    setDebouncedQuery(searchQuery);
+                    setCurrentPage(1);
+                  }
+                }}
+                placeholder="Search email, sender, subject or content..."
                 aria-label="Search subject or content"
                 style={searchBarInput}
               />
@@ -2017,7 +2059,14 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
                   setThreads([]);
                 }}
                 onMarkUnread={() => {
-                  if (selectedConv) void markConversationUnread(selectedConv);
+                  if (!selectedConv) return;
+                  const target = selectedConv;
+                  conversationListRequestVersionRef.current += 1;
+                  setConvLoading(false);
+                  setSelectedConv(null);
+                  selectedConversationIdRef.current = null;
+                  setThreads([]);
+                  void markConversationUnread(target);
                 }}
                 onToggleStar={() => {
                   if (selectedConv) void toggleStarConversation(selectedConv);
@@ -2556,7 +2605,7 @@ function FilterRail({
       <RailHeader title="Views" />
       <RailButton
         active={selectedLabelId === inboxLabel?.id}
-        dot="#2563eb"
+        icon={<Inbox size={16} />}
         label="Inbox"
         count={inboxUnreadCount ?? undefined}
         onClick={inboxLabel ? () => onLabel(inboxLabel.id) : undefined}
@@ -2564,7 +2613,7 @@ function FilterRail({
       {starredLabel ? (
         <RailButton
           active={selectedLabelId === starredLabel.id}
-          dot="#f59e0b"
+          icon={<Star size={16} />}
           label="Starred"
           onClick={() => onLabel(starredLabel.id)}
         />
@@ -2572,14 +2621,14 @@ function FilterRail({
       {sentLabel ? (
         <RailButton
           active={selectedLabelId === sentLabel.id}
-          dot="#7c3aed"
+          icon={<Send size={16} />}
           label="Sent"
           onClick={() => onLabel(sentLabel.id)}
         />
       ) : null}
       <RailButton
         active={selectedLabelId === ALL_MAIL_VIEW_ID}
-        dot="#475467"
+        icon={<Layers size={16} />}
         label="All Mail"
         onClick={() => onLabel(ALL_MAIL_VIEW_ID)}
       />
@@ -2882,25 +2931,57 @@ function ConversationList({
   return (
     <section style={hidden ? conversationListHidden : listPanel}>
       <div style={listToolbar}>
-        <div style={listTitleBlock}>
-          <strong>{title}</strong>
-          {typeof total === "number" ? <span style={smallCount}>{total}</span> : null}
-        </div>
-        <div style={toolbarButtons}>
-          <label style={selectAllLabel}>
-            <input
-              type="checkbox"
-              checked={allVisibleSelected}
-              disabled={conversations.length === 0}
-              onChange={toggleAllVisible}
-              style={checkboxStyle}
-            />
-            Select all
-          </label>
+        <div style={toolbarLeftGroup}>
+          <input
+            type="checkbox"
+            checked={allVisibleSelected}
+            disabled={conversations.length === 0}
+            onChange={toggleAllVisible}
+            aria-label="Select all"
+            title="Select all"
+            style={checkboxStyle}
+          />
           <button type="button" style={iconButton} onClick={onRefresh} title="Refresh">
             <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
           </button>
+          <div style={listTitleBlock}>
+            <strong>{title}</strong>
+            {typeof total === "number" ? <span style={smallCount}>{total}</span> : null}
+          </div>
         </div>
+        {pageInfo && pageInfo.totalElements > 0 ? (
+          <div style={toolbarButtons}>
+            <span style={toolbarRangeText}>
+              {(currentPage - 1) * pageInfo.size + 1}–
+              {Math.min(currentPage * pageInfo.size, pageInfo.totalElements)} of{" "}
+              {pageInfo.totalElements.toLocaleString()}
+            </span>
+            {pageInfo.totalPages > 1 ? (
+              <>
+                <button
+                  type="button"
+                  style={iconButton}
+                  disabled={currentPage <= 1}
+                  onClick={() => onPage(currentPage - 1)}
+                  title="Newer"
+                  aria-label="Previous page"
+                >
+                  <ArrowLeft size={15} />
+                </button>
+                <button
+                  type="button"
+                  style={iconButton}
+                  disabled={currentPage >= pageInfo.totalPages}
+                  onClick={() => onPage(currentPage + 1)}
+                  title="Older"
+                  aria-label="Next page"
+                >
+                  <ArrowLeft size={15} style={{ transform: "rotate(180deg)" }} />
+                </button>
+              </>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {bulkSelectedIds.length > 0 ? (
@@ -3216,8 +3297,8 @@ function ConversationRow({
       }}
       style={{
         ...conversationRow,
-        background: selected ? "#f6fbf4" : "#fff",
-        borderLeft: selected ? "3px solid #84cc16" : "3px solid transparent",
+        background: selected ? "#e8f0fe" : unread ? "#ffffff" : "#f2f6fc",
+        borderLeft: selected ? "3px solid #1a73e8" : "3px solid transparent",
         position: "relative",
       }}
     >
@@ -4542,8 +4623,9 @@ function RailButton({
       onClick={onClick}
       style={{
         ...railButton,
-        background: active ? "#eef9e9" : "transparent",
-        color: active ? "#2f7d32" : "#344054",
+        background: active ? "#d3e3fd" : "transparent",
+        color: active ? "#001d35" : "#344054",
+        fontWeight: active ? 700 : 600,
       }}
     >
       {icon}
@@ -4875,17 +4957,17 @@ const storeSelect: React.CSSProperties = {
   border: 0,
   outline: 0,
   background: "transparent",
-  minWidth: 120,
-  maxWidth: 170,
-  fontWeight: 900,
+  minWidth: 130,
+  maxWidth: 220,
+  fontWeight: 800,
   color: "#101828",
-  fontSize: 15,
+  fontSize: 14,
 };
 
 const mailboxSelect: React.CSSProperties = {
   ...storeSelect,
-  minWidth: 180,
-  maxWidth: 260,
+  minWidth: 210,
+  maxWidth: 300,
 };
 
 const activePill: React.CSSProperties = {
@@ -5325,7 +5407,8 @@ const panel: React.CSSProperties = {
 
 const railPanel: React.CSSProperties = {
   ...panel,
-  overflow: "auto",
+  overflowX: "hidden",
+  overflowY: "auto",
   paddingBottom: 16,
 };
 
@@ -5405,27 +5488,27 @@ const railComposeIconButton: React.CSSProperties = {
 
 const railComposeButton: React.CSSProperties = {
   width: "calc(100% - 16px)",
-  minHeight: 56,
-  margin: "0 8px 14px",
+  minHeight: 48,
+  margin: "0 8px 12px",
   padding: "0 18px",
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "flex-start",
-  gap: 14,
+  gap: 12,
   border: 0,
   borderRadius: 16,
-  background: "var(--color-wise-green)",
-  color: "var(--color-wise-dark-green)",
+  background: "#c2e7ff",
+  color: "#001d35",
   fontSize: 14,
   fontWeight: 700,
   cursor: "pointer",
-  boxShadow: "var(--shadow-ring)",
+  boxShadow: "0 1px 3px rgba(16, 24, 40, 0.12)",
 };
 
 const railIconButtonActive: React.CSSProperties = {
-  background: "#eef9e9",
-  borderColor: "#d7efcd",
-  color: "#2f7d32",
+  background: "#d3e3fd",
+  borderColor: "#a8c7fa",
+  color: "#001d35",
 };
 
 const railDotButton: React.CSSProperties = {
@@ -5434,16 +5517,17 @@ const railDotButton: React.CSSProperties = {
 
 const railButton: React.CSSProperties = {
   width: "calc(100% - 16px)",
-  margin: "0 8px 3px",
-  minHeight: 42,
+  margin: "0 8px 2px",
+  minHeight: 36,
   border: 0,
-  borderRadius: 6,
+  borderRadius: 999,
   display: "flex",
   alignItems: "center",
-  gap: 10,
-  padding: "0 10px",
-  fontSize: 14,
-  fontWeight: 700,
+  gap: 12,
+  padding: "0 14px",
+  fontSize: 13.5,
+  fontWeight: 600,
+  textAlign: "left",
   cursor: "pointer",
 };
 
@@ -5465,24 +5549,26 @@ const labelTreeRow: React.CSSProperties = {
 
 const labelTreeButton: React.CSSProperties = {
   minWidth: 0,
-  minHeight: 30,
+  minHeight: 32,
   border: 0,
-  borderRadius: 6,
+  borderRadius: 999,
   background: "transparent",
   display: "grid",
   gridTemplateColumns: "8px minmax(0, 1fr) auto",
   alignItems: "center",
-  gap: 8,
-  padding: "0 8px",
+  gap: 10,
+  padding: "0 10px",
   color: "#344054",
-  fontSize: 14,
-  fontWeight: 800,
+  fontSize: 13,
+  fontWeight: 600,
+  textAlign: "left",
   cursor: "pointer",
 };
 
 const activeLabelTreeButton: React.CSSProperties = {
-  background: "#eef9e9",
-  color: "#2f7d32",
+  background: "#d3e3fd",
+  color: "#001d35",
+  fontWeight: 700,
 };
 
 const labelTreeDot: React.CSSProperties = {
@@ -5932,13 +6018,15 @@ const timeText: React.CSSProperties = {
 };
 
 const rowSubject: React.CSSProperties = {
-  color: "#101828",
-  fontSize: 14,
-  fontWeight: 800,
+  color: "#202124",
+  fontSize: 13.5,
+  fontWeight: 700,
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   minWidth: 0,
+  flex: "0 1 auto",
+  maxWidth: "58%",
 };
 
 const rowSubjectLine: React.CSSProperties = {
@@ -5952,13 +6040,28 @@ const rowSubjectLine: React.CSSProperties = {
 };
 
 const rowSnippetInline: React.CSSProperties = {
-  color: "#475467",
-  fontSize: 12,
+  color: "#5f6368",
+  fontSize: 13,
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   minWidth: 0,
-  flex: "1 1 auto",
+  flex: "1 1 0%",
+};
+
+const toolbarLeftGroup: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  minWidth: 0,
+};
+
+const toolbarRangeText: React.CSSProperties = {
+  fontSize: 12,
+  fontWeight: 600,
+  color: "#5f6368",
+  whiteSpace: "nowrap",
+  marginRight: 4,
 };
 
 const rowMeta: React.CSSProperties = {

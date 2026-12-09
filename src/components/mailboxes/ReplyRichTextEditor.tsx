@@ -152,7 +152,8 @@ export function ReplyRichTextEditor({
         alignments: ["left", "center", "right"],
       }),
       Link.configure({
-        autolink: false,
+        autolink: true,
+        linkOnPaste: true,
         openOnClick: false,
         HTMLAttributes: {
           target: "_blank",
@@ -229,16 +230,69 @@ export function ReplyRichTextEditor({
   };
 
   const openLinkEditor = () => {
+    if (editor.isActive("link") && editor.state.selection.empty) {
+      editor.chain().extendMarkRange("link").run();
+    }
     const selection = editor.state.selection;
     linkSelectionRef.current = { from: selection.from, to: selection.to };
     const currentHref = (editor.getAttributes("link") as { href?: string }).href ?? "";
     const selectedText = selection.empty
       ? ""
       : editor.state.doc.textBetween(selection.from, selection.to, "\n").trim();
-    setLinkText(selectedText);
+    const isRawUrlText = Boolean(currentHref) && selectedText.trim() === currentHref.trim();
+    setLinkText(isRawUrlText ? "" : selectedText);
     setLinkHref(currentHref);
     setLinkError("");
     setLinkOpen(true);
+  };
+
+  const handleEditorContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (isDisabled) return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const anchor = target?.closest("a");
+    const coords = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+
+    if (anchor) {
+      event.preventDefault();
+      const pos = coords?.pos ?? editor.view.posAtDOM(anchor, 0);
+      editor.chain().focus().setTextSelection(pos).extendMarkRange("link").run();
+      const selection = editor.state.selection;
+      const href =
+        (editor.getAttributes("link") as { href?: string }).href ??
+        anchor.getAttribute("href") ??
+        "";
+      const currentText = editor.state.doc.textBetween(selection.from, selection.to, "\n").trim();
+      linkSelectionRef.current = { from: selection.from, to: selection.to };
+      setLinkText(currentText === href.trim() ? "" : currentText);
+      setLinkHref(href);
+      setLinkError("");
+      setLinkOpen(true);
+      return;
+    }
+
+    if (!coords) return;
+    const $pos = editor.state.doc.resolve(coords.pos);
+    const parentText = $pos.parent.textContent;
+    const parentOffset = $pos.parentOffset;
+    const urlPattern = /(?:https?:\/\/|mailto:)[^\s<>]+/gi;
+    for (const match of parentText.matchAll(urlPattern)) {
+      const start = match.index ?? -1;
+      const rawUrl = match[0].replace(/[.,!?;:)\]]+$/, "");
+      const end = start + rawUrl.length;
+      if (start >= 0 && parentOffset >= start && parentOffset <= end) {
+        event.preventDefault();
+        const blockStart = coords.pos - parentOffset;
+        const from = blockStart + start;
+        const to = blockStart + end;
+        editor.chain().focus().setTextSelection({ from, to }).run();
+        linkSelectionRef.current = { from, to };
+        setLinkText("");
+        setLinkHref(rawUrl);
+        setLinkError("");
+        setLinkOpen(true);
+        return;
+      }
+    }
   };
 
   const applyLink = (event: FormEvent<HTMLFormElement>) => {
@@ -305,7 +359,7 @@ export function ReplyRichTextEditor({
           <span className="reply-rich-editor__sr-only">Font family</span>
           <select
             aria-label="Font family"
-            value={textStyleAttributes.fontFamily ?? ""}
+            value={textStyleAttributes.fontFamily || "Arial"}
             disabled={isDisabled}
             onChange={(event) => {
               const command = editor.chain().focus();
@@ -313,7 +367,6 @@ export function ReplyRichTextEditor({
               else command.unsetFontFamily().run();
             }}
           >
-            <option value="">Sans Serif</option>
             {FONT_FAMILIES.map((font) => (
               <option key={font} value={font}>
                 {font}
@@ -451,6 +504,12 @@ export function ReplyRichTextEditor({
               className="reply-rich-editor__link-popover"
               aria-label="Link editor"
               onSubmit={applyLink}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setLinkOpen(false);
+                }
+              }}
             >
               <div className="reply-rich-editor__link-field">
                 <Type size={18} aria-hidden="true" />
@@ -571,7 +630,7 @@ export function ReplyRichTextEditor({
           <Eraser size={16} />
         </ToolbarButton>
       </div>
-      <div className="reply-rich-editor__field">
+      <div className="reply-rich-editor__field" onContextMenu={handleEditorContextMenu}>
         <EditorContent editor={editor} />
       </div>
       <style>{`
@@ -642,7 +701,7 @@ export function ReplyRichTextEditor({
           max-width: 62px;
         }
         .reply-rich-editor__select-wrap--color select {
-          max-width: 92px;
+          max-width: 112px;
         }
         .reply-rich-editor__separator {
           width: 1px;
@@ -763,6 +822,7 @@ export function ReplyRichTextEditor({
           min-height: 125px;
           outline: none;
           color: #1f2937;
+          font-family: Arial, Helvetica, sans-serif;
           font-size: 14px;
           line-height: 1.55;
         }

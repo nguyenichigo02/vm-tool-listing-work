@@ -82,7 +82,7 @@ export function prepareReplyContent(input: { text: string; html?: string }): Pre
 
   return {
     text,
-    html,
+    html: `<div style="font-family:Arial,Helvetica,sans-serif">${html}</div>`,
     contentType: "text/html",
   };
 }

@@ -55,5 +55,7 @@ describe("Reply rich-text editor source contract", () => {
     expect(source).toContain("createReplyLinkInsertContent");
     expect(source).toContain("setTextSelection");
     expect(source).toContain("insertContent");
+    expect(source).toContain("onContextMenu={handleEditorContextMenu}");
+    expect(source).toContain('extendMarkRange("link")');
   });
 });

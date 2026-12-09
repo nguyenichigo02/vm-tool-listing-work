@@ -552,6 +552,8 @@ function mailboxConversationWhere(input: {
       ? {
           OR: [
             { subject: { contains: trimmedQ, mode: "insensitive" as const } },
+            { senderEmail: { contains: trimmedQ, mode: "insensitive" as const } },
+            { senderName: { contains: trimmedQ, mode: "insensitive" as const } },
             { latestMessagePreview: { contains: trimmedQ, mode: "insensitive" as const } },
           ],
         }
