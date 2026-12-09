@@ -243,6 +243,10 @@ function replyStatusLabel(status?: ReplyJobStatus): string | null {
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { cache: "no-store", ...init });
+  if (res.status === 401 && typeof window !== "undefined") {
+    window.location.href = "/login";
+    throw new Error("Phiên đăng nhập đã hết hạn");
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: "Unknown error" }));
     throw new Error(body.error || `HTTP ${res.status}`);
