@@ -1,15 +1,20 @@
 "use client";
 
 import {
+  Archive,
   ArrowLeft,
   BarChart3,
   CalendarDays,
   ChevronDown,
   Clock3,
   Inbox,
+  Layers,
   LoaderCircle,
   Mail,
+  MailCheck,
+  MailOpen,
   MoreHorizontal,
+  OctagonAlert,
   Paperclip,
   Pencil,
   Plus,
@@ -18,7 +23,9 @@ import {
   Search,
   Send,
   Settings,
+  Star,
   StickyNote,
+  Trash2,
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -34,6 +41,7 @@ import {
   isHtmlEmail,
 } from "@/lib/mailboxes/email-body-renderer";
 import { displayMailboxIdentity, parseEmailIdentity } from "@/lib/mailboxes/identity";
+import { GMAIL_LABEL_COLOR_PALETTE, resolveLabelColors } from "@/lib/mailboxes/label-colors";
 import {
   mergeOptimisticReplies,
   type OptimisticReplyConfirmationStatus,
@@ -79,6 +87,8 @@ interface MailboxLabel {
   type: "USER" | "INBOX" | "SENT" | "IMPORTANT" | "STARRED";
   mutable: boolean;
   state: string;
+  backgroundColor?: string | null;
+  textColor?: string | null;
   conversationCount?: number;
 }
 
@@ -212,6 +222,7 @@ const POLL_INTERVAL = 45_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const EMPTY_REPLY_CONTENT: ReplyComposerValue = { html: "", text: "" };
 const PENDING_REPLY_STORAGE_KEY = "mockupai:mailbox:pending-reply:v1";
+const ALL_MAIL_VIEW_ID = "__all_mail__";
 
 function replyStatusLabel(status?: ReplyJobStatus): string | null {
   return status === "QUEUED"
@@ -336,21 +347,30 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     () => labels.find((label) => label.type === "INBOX" && label.state === "ACTIVE") ?? null,
     [labels],
   );
-  const effectiveSelectedLabelId = selectedLabelId ?? inboxLabel?.id ?? null;
+  const isAllMailView = selectedLabelId === ALL_MAIL_VIEW_ID;
+  const effectiveSelectedLabelId = isAllMailView
+    ? ALL_MAIL_VIEW_ID
+    : (selectedLabelId ?? inboxLabel?.id ?? null);
   const searchActive = debouncedQuery.trim().length > 0;
   const selectedLabel = useMemo(
-    () => labels.find((label) => label.id === effectiveSelectedLabelId) ?? null,
-    [effectiveSelectedLabelId, labels],
+    () =>
+      isAllMailView
+        ? null
+        : (labels.find((label) => label.id === effectiveSelectedLabelId) ?? null),
+    [effectiveSelectedLabelId, isAllMailView, labels],
   );
   const totalConversations = pageInfo?.totalElements ?? conversations.length;
   const mailboxUnreadCount = selectedMailbox?.unreadCount ?? null;
   const isInboxView = selectedLabel?.type === "INBOX";
-  const conversationListTitle =
-    selectedLabel?.type === "INBOX"
+  const conversationListTitle = isAllMailView
+    ? "All Mail"
+    : selectedLabel?.type === "INBOX"
       ? "Inbox"
       : selectedLabel?.type === "SENT"
         ? "Sent"
-        : (selectedLabel?.name ?? "All conversations");
+        : selectedLabel?.type === "STARRED"
+          ? "Starred"
+          : (selectedLabel?.name ?? "All conversations");
   const readingConversation = Boolean(selectedConv);
   const inboxGridStyle = readingConversation
     ? railCollapsed
@@ -602,6 +622,131 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     ],
   );
 
+  const unarchiveConversation = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      const toastId = toast.loading("Restoring to Inbox...");
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/unarchive?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
+        if (isInboxView) {
+          setConversations((items) =>
+            items.some((item) => item.id === conv.id) ? items : [conv, ...items],
+          );
+          setPageInfo((current) =>
+            current ? { ...current, totalElements: current.totalElements + 1 } : current,
+          );
+        }
+        toast.success("Moved back to Inbox", { id: toastId });
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Khong the khoi phuc email", { id: toastId });
+      }
+    },
+    [clearConversationPageCache, isInboxView, selectedMailbox, selectedStoreId],
+  );
+
+  const toggleStarConversation = useCallback(
+    async (conv: Conversation) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      const currentlyStarred = (conv.labels ?? []).some(
+        (label) => label.type === "STARRED" && label.state === "ACTIVE",
+      );
+      const nextStarred = !currentlyStarred;
+      const starredLabel: MailboxLabel = labels.find((label) => label.type === "STARRED") ?? {
+        id: "__starred_optimistic__",
+        name: "STARRED",
+        type: "STARRED",
+        mutable: false,
+        state: "ACTIVE",
+      };
+      const applyStarState = (item: Conversation, starred: boolean): Conversation => {
+        const existing = (item.labels ?? []).filter((label) => label.type !== "STARRED");
+        return {
+          ...item,
+          labels: starred ? [...existing, starredLabel] : existing,
+        };
+      };
+      setConversations((items) =>
+        items.map((item) => (item.id === conv.id ? applyStarState(item, nextStarred) : item)),
+      );
+      setSelectedConv((current) =>
+        current?.id === conv.id ? applyStarState(current, nextStarred) : current,
+      );
+      try {
+        await apiFetch(
+          `/api/mailbox-proxy/conversations/${conv.id}/${nextStarred ? "star" : "unstar"}?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST" },
+        );
+        clearConversationPageCache();
+      } catch (e) {
+        setConversations((items) =>
+          items.map((item) =>
+            item.id === conv.id ? applyStarState(item, currentlyStarred) : item,
+          ),
+        );
+        setSelectedConv((current) =>
+          current?.id === conv.id ? applyStarState(current, currentlyStarred) : current,
+        );
+        toast.error(e instanceof Error ? e.message : "Khong the cap nhat star");
+      }
+    },
+    [clearConversationPageCache, labels, selectedMailbox, selectedStoreId],
+  );
+
+  const updateLabelColor = useCallback(
+    async (label: MailboxLabel, backgroundColor: string | null, textColor: string | null) => {
+      if (!selectedStoreId || !selectedMailbox) return;
+      const prevBg = label.backgroundColor ?? null;
+      const prevText = label.textColor ?? null;
+      const patchColor = (target: MailboxLabel): MailboxLabel =>
+        target.id === label.id ? { ...target, backgroundColor, textColor } : target;
+      setLabels((items) => items.map(patchColor));
+      setConversations((items) =>
+        items.map((item) =>
+          item.labels?.some((entry) => entry.id === label.id)
+            ? { ...item, labels: item.labels.map(patchColor) }
+            : item,
+        ),
+      );
+      setSelectedConv((current) =>
+        current?.labels?.some((entry) => entry.id === label.id)
+          ? { ...current, labels: current.labels.map(patchColor) }
+          : current,
+      );
+      try {
+        await apiFetch(`/api/mailbox-proxy/labels/${encodeURIComponent(label.id)}/color`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            storeId: selectedStoreId,
+            mailboxId: selectedMailbox.id,
+            backgroundColor,
+            textColor,
+          }),
+        });
+        clearConversationPageCache();
+      } catch (e) {
+        const revertColor = (target: MailboxLabel): MailboxLabel =>
+          target.id === label.id
+            ? { ...target, backgroundColor: prevBg, textColor: prevText }
+            : target;
+        setLabels((items) => items.map(revertColor));
+        setConversations((items) =>
+          items.map((item) =>
+            item.labels?.some((entry) => entry.id === label.id)
+              ? { ...item, labels: item.labels.map(revertColor) }
+              : item,
+          ),
+        );
+        toast.error(e instanceof Error ? e.message : "Khong the doi mau label");
+      }
+    },
+    [clearConversationPageCache, selectedMailbox, selectedStoreId],
+  );
+
   const archiveConversation = useCallback(
     async (conv: Conversation) => {
       if (!selectedStoreId || !selectedMailbox) return;
@@ -611,7 +756,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         (label) => label.type === "INBOX" && label.state === "ACTIVE",
       );
       setPendingConversationActionId(actionId);
-      const toastId = toast.loading("Queueing archive...");
+      const toastId = toast.loading("Archiving...");
       try {
         await apiFetch(
           `/api/mailbox-proxy/conversations/${conv.id}/archive?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
@@ -658,7 +803,15 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
             ),
           );
         }
-        toast.success("Archived", { id: toastId });
+        toast.success("Conversation archived", {
+          id: toastId,
+          action: {
+            label: "Undo",
+            onClick: () => {
+              void unarchiveConversation(conv);
+            },
+          },
+        });
       } catch (e) {
         toast.error(e instanceof Error ? e.message : "Khong the archive email", { id: toastId });
       } finally {
@@ -672,6 +825,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
       selectedMailbox,
       selectedConv?.id,
       selectedStoreId,
+      unarchiveConversation,
     ],
   );
 
@@ -893,7 +1047,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
       });
       if (searchActive) {
         qs.set("q", debouncedQuery.trim());
-      } else if (effectiveSelectedLabelId) {
+      } else if (effectiveSelectedLabelId && effectiveSelectedLabelId !== ALL_MAIL_VIEW_ID) {
         qs.set("labelId", effectiveSelectedLabelId);
       }
       const data = await apiFetch<{ conversations: Conversation[]; page: PageInfo }>(
@@ -973,7 +1127,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     }
     setLabelsReady(false);
     const qs = new URLSearchParams({ storeId: selectedStoreId, mailboxId: selectedMailbox.id });
-    if (selectedLabelId) qs.set("labelId", selectedLabelId);
+    if (selectedLabelId && selectedLabelId !== ALL_MAIL_VIEW_ID) qs.set("labelId", selectedLabelId);
     apiFetch<{ labels: MailboxLabel[] }>(`/api/mailbox-proxy/labels?${qs}`)
       .then((data) => {
         setLabels(data.labels);
@@ -981,6 +1135,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
           (label) => label.type === "INBOX" && label.state === "ACTIVE",
         );
         setSelectedLabelId((current) => {
+          if (current === ALL_MAIL_VIEW_ID) return current;
           if (current && data.labels.some((label) => label.id === current)) return current;
           return defaultInboxLabel?.id ?? null;
         });
@@ -1769,6 +1924,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
               onCreateLabel={() => void createLabel()}
               onRenameLabel={(label) => void renameLabel(label)}
               onDeleteLabel={(label) => void deleteLabel(label)}
+              onUpdateLabelColor={(label, bg, text) => void updateLabelColor(label, bg, text)}
             />
 
             <ConversationList
@@ -1800,6 +1956,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
               }
               onMarkRead={(conversation) => void markConversationRead(conversation)}
               onMarkUnread={(conversation) => void markConversationUnread(conversation)}
+              onToggleStar={(conversation) => void toggleStarConversation(conversation)}
               onArchive={(conversation) => void archiveConversation(conversation)}
               onReportSpam={(conversation) => void reportConversationSpam(conversation)}
               onDelete={(conversation) => void deleteConversation(conversation)}
@@ -1862,9 +2019,15 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
                 onMarkUnread={() => {
                   if (selectedConv) void markConversationUnread(selectedConv);
                 }}
+                onToggleStar={() => {
+                  if (selectedConv) void toggleStarConversation(selectedConv);
+                }}
                 onArchive={(conversation) => void archiveConversation(conversation)}
                 onReportSpam={() => {
                   if (selectedConv) void reportConversationSpam(selectedConv);
+                }}
+                onDelete={() => {
+                  if (selectedConv) void deleteConversation(selectedConv);
                 }}
                 onToggleLabel={(labelId) => {
                   setConversationLabelIds((ids) =>
@@ -2234,6 +2397,7 @@ function FilterRail({
   onCreateLabel,
   onRenameLabel,
   onDeleteLabel,
+  onUpdateLabelColor,
 }: {
   selectedMailbox: Mailbox;
   inboxUnreadCount: number | null;
@@ -2252,9 +2416,16 @@ function FilterRail({
   onCreateLabel: () => void;
   onRenameLabel: (label: MailboxLabel) => void;
   onDeleteLabel: (label: MailboxLabel) => void;
+  onUpdateLabelColor: (
+    label: MailboxLabel,
+    backgroundColor: string | null,
+    textColor: string | null,
+  ) => void;
 }) {
   const inboxLabel =
     labels.find((label) => label.type === "INBOX" && label.state === "ACTIVE") ?? null;
+  const starredLabel =
+    labels.find((label) => label.type === "STARRED" && label.state === "ACTIVE") ?? null;
   const sentLabel =
     labels.find((label) => label.type === "SENT" && label.state === "ACTIVE") ?? null;
   const userLabels = labels.filter((label) => label.type === "USER" && label.name !== "[Gmail]");
@@ -2293,6 +2464,19 @@ function FilterRail({
         >
           <Inbox size={16} />
         </button>
+        {starredLabel ? (
+          <button
+            type="button"
+            style={{
+              ...railIconButton,
+              ...(selectedLabelId === starredLabel.id ? railIconButtonActive : {}),
+            }}
+            title="Starred"
+            onClick={() => onLabel(starredLabel.id)}
+          >
+            <Star size={16} />
+          </button>
+        ) : null}
         {sentLabel ? (
           <button
             type="button"
@@ -2306,21 +2490,35 @@ function FilterRail({
             <Send size={16} />
           </button>
         ) : null}
-        {userLabels.map((label) => (
-          <button
-            key={label.id}
-            type="button"
-            disabled={label.state !== "ACTIVE"}
-            style={{
-              ...railDotButton,
-              ...(selectedLabelId === label.id ? railIconButtonActive : {}),
-            }}
-            title={label.name}
-            onClick={label.state === "ACTIVE" ? () => onLabel(label.id) : undefined}
-          >
-            <span style={labelTreeDot} />
-          </button>
-        ))}
+        <button
+          type="button"
+          style={{
+            ...railIconButton,
+            ...(selectedLabelId === ALL_MAIL_VIEW_ID ? railIconButtonActive : {}),
+          }}
+          title="All Mail"
+          onClick={() => onLabel(ALL_MAIL_VIEW_ID)}
+        >
+          <Layers size={16} />
+        </button>
+        {userLabels.map((label) => {
+          const colors = resolveLabelColors(label);
+          return (
+            <button
+              key={label.id}
+              type="button"
+              disabled={label.state !== "ACTIVE"}
+              style={{
+                ...railDotButton,
+                ...(selectedLabelId === label.id ? railIconButtonActive : {}),
+              }}
+              title={label.name}
+              onClick={label.state === "ACTIVE" ? () => onLabel(label.id) : undefined}
+            >
+              <span style={{ ...labelTreeDot, background: colors.dotColor }} />
+            </button>
+          );
+        })}
       </aside>
     );
   }
@@ -2363,6 +2561,14 @@ function FilterRail({
         count={inboxUnreadCount ?? undefined}
         onClick={inboxLabel ? () => onLabel(inboxLabel.id) : undefined}
       />
+      {starredLabel ? (
+        <RailButton
+          active={selectedLabelId === starredLabel.id}
+          dot="#f59e0b"
+          label="Starred"
+          onClick={() => onLabel(starredLabel.id)}
+        />
+      ) : null}
       {sentLabel ? (
         <RailButton
           active={selectedLabelId === sentLabel.id}
@@ -2371,6 +2577,12 @@ function FilterRail({
           onClick={() => onLabel(sentLabel.id)}
         />
       ) : null}
+      <RailButton
+        active={selectedLabelId === ALL_MAIL_VIEW_ID}
+        dot="#475467"
+        label="All Mail"
+        onClick={() => onLabel(ALL_MAIL_VIEW_ID)}
+      />
       <RailHeader title="Response labels" />
       {userLabels.map((label) => (
         <LabelListRow
@@ -2381,6 +2593,7 @@ function FilterRail({
           onLabel={onLabel}
           onRenameLabel={onRenameLabel}
           onDeleteLabel={onDeleteLabel}
+          onUpdateLabelColor={onUpdateLabelColor}
         />
       ))}
       {labelComposerOpen ? (
@@ -2442,6 +2655,7 @@ function LabelListRow({
   onLabel,
   onRenameLabel,
   onDeleteLabel,
+  onUpdateLabelColor,
 }: {
   label: MailboxLabel;
   selectedLabelId: string | null;
@@ -2449,12 +2663,18 @@ function LabelListRow({
   onLabel: (labelId: string | null) => void;
   onRenameLabel: (label: MailboxLabel) => void;
   onDeleteLabel: (label: MailboxLabel) => void;
+  onUpdateLabelColor: (
+    label: MailboxLabel,
+    backgroundColor: string | null,
+    textColor: string | null,
+  ) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const active = selectedLabelId === label.id;
   const text =
     label.state === "ACTIVE" ? label.name : `${label.name} (${label.state.toLowerCase()})`;
   const count = label.conversationCount;
+  const colors = resolveLabelColors(label);
 
   return (
     <div style={labelTreeRow}>
@@ -2464,7 +2684,7 @@ function LabelListRow({
         onClick={label.state === "ACTIVE" ? () => onLabel(label.id) : undefined}
         style={{ ...labelTreeButton, ...(active ? activeLabelTreeButton : {}) }}
       >
-        <span style={labelTreeDot} />
+        <span style={{ ...labelTreeDot, background: colors.dotColor }} />
         <span style={labelTreeText}>{text}</span>
         {typeof count === "number" ? <span style={labelTreeCount}>{count}</span> : null}
       </button>
@@ -2484,6 +2704,48 @@ function LabelListRow({
           </button>
           {menuOpen ? (
             <div style={labelTreeActionMenu}>
+              <div style={labelColorSection}>
+                <div style={labelColorHeading}>Label color</div>
+                <div style={labelColorGrid}>
+                  {GMAIL_LABEL_COLOR_PALETTE.map((preset) => {
+                    const selectedSwatch =
+                      colors.backgroundColor.toLowerCase() === preset.backgroundColor.toLowerCase();
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        title={preset.label}
+                        aria-label={`Set ${label.name} color to ${preset.label}`}
+                        style={{
+                          ...labelColorSwatch,
+                          background: preset.backgroundColor,
+                          color: preset.textColor,
+                          outline: selectedSwatch ? `2px solid ${preset.dotColor}` : "none",
+                          outlineOffset: 1,
+                        }}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onUpdateLabelColor(label, preset.backgroundColor, preset.textColor);
+                        }}
+                      >
+                        a
+                      </button>
+                    );
+                  })}
+                </div>
+                {colors.isCustom ? (
+                  <button
+                    type="button"
+                    style={labelColorResetButton}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onUpdateLabelColor(label, null, null);
+                    }}
+                  >
+                    Reset default color
+                  </button>
+                ) : null}
+              </div>
               <button
                 type="button"
                 disabled={labelSaving}
@@ -2530,6 +2792,7 @@ function ConversationList({
   onSaveLabels,
   onMarkRead,
   onMarkUnread,
+  onToggleStar,
   onArchive,
   onReportSpam,
   onDelete,
@@ -2552,6 +2815,7 @@ function ConversationList({
   onSaveLabels: (conversation: Conversation, labelIds: string[]) => void;
   onMarkRead: (conversation: Conversation) => void;
   onMarkUnread: (conversation: Conversation) => void;
+  onToggleStar: (conversation: Conversation) => void;
   onArchive: (conversation: Conversation) => void;
   onReportSpam: (conversation: Conversation) => void;
   onDelete: (conversation: Conversation) => void;
@@ -2642,6 +2906,13 @@ function ConversationList({
       {bulkSelectedIds.length > 0 ? (
         <div style={bulkToolbar}>
           <strong>{bulkSelectedIds.length} selected</strong>
+          <button
+            type="button"
+            style={bulkActionButton}
+            onClick={() => selectedConversations.forEach(onArchive)}
+          >
+            <Archive size={14} /> Archive
+          </button>
           <button
             type="button"
             style={bulkActionButton}
@@ -2737,6 +3008,7 @@ function ConversationList({
               onSaveLabels={(labelIds) => onSaveLabels(conversation, labelIds)}
               onMarkRead={() => onMarkRead(conversation)}
               onMarkUnread={() => onMarkUnread(conversation)}
+              onToggleStar={() => onToggleStar(conversation)}
               onArchive={() => onArchive(conversation)}
               onReportSpam={() => onReportSpam(conversation)}
               onDelete={() => onDelete(conversation)}
@@ -2792,6 +3064,7 @@ function ConversationRow({
   onSaveLabels,
   onMarkRead,
   onMarkUnread,
+  onToggleStar,
   onArchive,
   onReportSpam,
   onDelete,
@@ -2812,6 +3085,7 @@ function ConversationRow({
   onSaveLabels: (labelIds: string[]) => void;
   onMarkRead: () => void;
   onMarkUnread: () => void;
+  onToggleStar: () => void;
   onArchive: () => void;
   onReportSpam: () => void;
   onDelete: () => void;
@@ -2947,14 +3221,48 @@ function ConversationRow({
         position: "relative",
       }}
     >
-      <input
-        type="checkbox"
-        checked={bulkSelected}
-        aria-label={`Select ${conversation.subject || contactName}`}
-        onClick={(event) => event.stopPropagation()}
-        onChange={onToggleBulk}
-        style={checkboxStyle}
-      />
+      <div style={rowControls}>
+        <input
+          type="checkbox"
+          checked={bulkSelected}
+          aria-label={`Select ${conversation.subject || contactName}`}
+          onClick={(event) => event.stopPropagation()}
+          onChange={onToggleBulk}
+          style={checkboxStyle}
+        />
+        <button
+          type="button"
+          style={starButton}
+          aria-label={
+            rowLabels.some((label) => label.type === "STARRED" && label.state === "ACTIVE")
+              ? "Remove star"
+              : "Add star"
+          }
+          title={
+            rowLabels.some((label) => label.type === "STARRED" && label.state === "ACTIVE")
+              ? "Starred"
+              : "Not starred"
+          }
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleStar();
+          }}
+        >
+          <Star
+            size={15}
+            fill={
+              rowLabels.some((label) => label.type === "STARRED" && label.state === "ACTIVE")
+                ? "#f59e0b"
+                : "none"
+            }
+            color={
+              rowLabels.some((label) => label.type === "STARRED" && label.state === "ACTIVE")
+                ? "#f59e0b"
+                : "#98a2b3"
+            }
+          />
+        </button>
+      </div>
       <div className="mailbox-conversation-row__body" style={rowBody}>
         <div className="mailbox-conversation-row__sender" style={rowTop}>
           <div style={rowIdentity}>
@@ -2976,11 +3284,22 @@ function ConversationRow({
           </div>
         </div>
         <div className="mailbox-conversation-row__labels" style={rowMeta}>
-          {visibleLabels.map((label) => (
-            <span key={label.id} style={neutralBadge}>
-              {label.name}
-            </span>
-          ))}
+          {visibleLabels.map((label) => {
+            const colors = resolveLabelColors(label);
+            return (
+              <span
+                key={label.id}
+                style={{
+                  ...neutralBadge,
+                  background: colors.backgroundColor,
+                  color: colors.textColor,
+                  borderColor: "transparent",
+                }}
+              >
+                {label.name}
+              </span>
+            );
+          })}
           {hiddenLabelCount > 0 ? <span style={neutralBadge}>+{hiddenLabelCount}</span> : null}
           {rowInternalNotes.length > 0 ? (
             <span style={rowNoteWrap}>
@@ -3029,26 +3348,74 @@ function ConversationRow({
         </div>
       </div>
       <div className="mailbox-conversation-row__side" style={rowSide}>
-        {responseAge != null ? (
-          <span style={responseOverdue ? responseTimeBadgeDanger : responseTimeBadge}>
-            <Clock3 size={13} />
-            {formatDuration(responseAge)}
+        <div className="mailbox-row-hover-actions" onClick={(event) => event.stopPropagation()}>
+          <button
+            type="button"
+            className="mailbox-hover-action-btn"
+            style={rowHoverActionButton}
+            title="Archive"
+            aria-label="Archive"
+            disabled={actionPending}
+            onClick={onArchive}
+          >
+            <Archive size={15} />
+          </button>
+          <button
+            type="button"
+            className="mailbox-hover-action-btn"
+            style={rowHoverActionButton}
+            title="Delete"
+            aria-label="Delete"
+            disabled={actionPending}
+            onClick={onDelete}
+          >
+            <Trash2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="mailbox-hover-action-btn"
+            style={rowHoverActionButton}
+            title={unread ? "Mark as read" : "Mark as unread"}
+            aria-label={unread ? "Mark as read" : "Mark as unread"}
+            disabled={actionPending}
+            onClick={unread ? onMarkRead : onMarkUnread}
+          >
+            {unread ? <MailOpen size={15} /> : <MailCheck size={15} />}
+          </button>
+          <button
+            type="button"
+            className="mailbox-hover-action-btn"
+            style={rowHoverActionButton}
+            title="Report spam"
+            aria-label="Report spam"
+            disabled={actionPending}
+            onClick={onReportSpam}
+          >
+            <OctagonAlert size={15} />
+          </button>
+        </div>
+        <div className="mailbox-row-timestamp" style={rowTimestampGroup}>
+          {responseAge != null ? (
+            <span style={responseOverdue ? responseTimeBadgeDanger : responseTimeBadge}>
+              <Clock3 size={13} />
+              {formatDuration(responseAge)}
+            </span>
+          ) : null}
+          {conversation.replyState && !unread ? (
+            <span style={repliedBadge} role="img" title={replyLabel} aria-label={replyLabel}>
+              <Reply size={15} strokeWidth={2.5} aria-hidden="true" />
+            </span>
+          ) : null}
+          <span
+            style={{
+              ...timeText,
+              color: unread ? "#101828" : "#667085",
+              fontWeight: unread ? 800 : 600,
+            }}
+          >
+            {formatTime(conversation.updatedAt)}
           </span>
-        ) : null}
-        {conversation.replyState && !unread ? (
-          <span style={repliedBadge} role="img" title={replyLabel} aria-label={replyLabel}>
-            <Reply size={15} strokeWidth={2.5} aria-hidden="true" />
-          </span>
-        ) : null}
-        <span
-          style={{
-            ...timeText,
-            color: unread ? "#101828" : "#667085",
-            fontWeight: unread ? 800 : 600,
-          }}
-        >
-          {formatTime(conversation.updatedAt)}
-        </span>
+        </div>
       </div>
       {menuOpen && typeof document !== "undefined"
         ? createPortal(
@@ -3218,8 +3585,10 @@ function ConversationDetail({
   onUploadAttachment,
   onRemoveAttachment,
   onMarkUnread,
+  onToggleStar,
   onArchive,
   onReportSpam,
+  onDelete,
   onToggleLabel,
   onSaveLabels,
   onBack,
@@ -3245,8 +3614,10 @@ function ConversationDetail({
   onUploadAttachment: (file: File) => void;
   onRemoveAttachment: (attachmentId: string) => void;
   onMarkUnread: () => void;
+  onToggleStar: () => void;
   onArchive: (conversation: Conversation) => void;
   onReportSpam: () => void;
+  onDelete: () => void;
   onToggleLabel: (labelId: string) => void;
   onSaveLabels: () => void;
   onBack: () => void;
@@ -3353,61 +3724,91 @@ function ConversationDetail({
       label.name.toLocaleLowerCase("en-US").includes(labelQuery.trim().toLocaleLowerCase("en-US")),
   );
   const actionPending = pendingActionId?.endsWith(`:${conversation.id}`) ?? false;
+  const isStarred = conversationLabels.some(
+    (label) => label.type === "STARRED" && label.state === "ACTIVE",
+  );
   return (
     <section style={detailPanel}>
-      <header style={detailHeader}>
+      <div style={detailActionBar}>
         <button
           type="button"
           style={readerBackButton}
           onClick={onBack}
           aria-label="Back to mailbox"
+          title="Back"
         >
           <ArrowLeft size={18} />
         </button>
-        <div style={detailHeadingBlock}>
-          <h2 style={detailSubjectLine}>{detailSubject}</h2>
-          <div style={detailTags}>
-            {visibleLabelChips.map((label) => (
-              <span key={label.id} style={subjectLabelBadge}>
-                {label.name}
-              </span>
-            ))}
-            {hiddenLabelCount > 0 ? (
-              <span style={subjectLabelBadge}>+{hiddenLabelCount} more</span>
-            ) : null}
-            {internalNoteCount > 0 ? (
-              <button
-                type="button"
-                style={internalNoteBadge}
-                onClick={() => setNotesOpen((value) => !value)}
-              >
-                {internalNoteCount} internal note
-              </button>
-            ) : null}
-          </div>
-          {notesOpen ? (
-            <div style={internalNotesPanel}>
-              {internalNotes.map((note) => (
-                <div key={note.id} style={internalNoteItem}>
-                  <div style={internalNoteMeta}>{formatTime(note.createdAt)}</div>
-                  <div style={internalNoteBody}>{note.body}</div>
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {conversation.attachmentState === "REPAIRING" ? (
-            <div style={attachmentRepairNotice} role="status" aria-live="polite">
-              <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
-              <span>Loading attachments...</span>
-            </div>
-          ) : null}
-        </div>
+        <div style={detailToolbarDivider} />
+        <button
+          type="button"
+          className="mailbox-detail-toolbar-btn"
+          style={detailToolbarButton}
+          disabled={actionPending}
+          onClick={() => onArchive(conversation)}
+          title="Archive"
+          aria-label="Archive conversation"
+        >
+          <Archive size={16} />
+          <span>Archive</span>
+        </button>
+        <button
+          type="button"
+          className="mailbox-detail-toolbar-btn"
+          style={detailToolbarButton}
+          disabled={actionPending}
+          onClick={onReportSpam}
+          title="Report spam"
+          aria-label="Report spam"
+        >
+          <OctagonAlert size={16} />
+          <span>Spam</span>
+        </button>
+        <button
+          type="button"
+          className="mailbox-detail-toolbar-btn"
+          style={detailToolbarButton}
+          disabled={actionPending}
+          onClick={onDelete}
+          title="Delete"
+          aria-label="Delete conversation"
+        >
+          <Trash2 size={16} />
+          <span>Delete</span>
+        </button>
+        <button
+          type="button"
+          className="mailbox-detail-toolbar-btn"
+          style={detailToolbarButton}
+          disabled={actionPending}
+          onClick={onMarkUnread}
+          title="Mark as unread"
+          aria-label="Mark as unread"
+        >
+          <MailCheck size={16} />
+          <span>Unread</span>
+        </button>
+        <button
+          type="button"
+          className="mailbox-detail-toolbar-btn"
+          style={detailToolbarButton}
+          onClick={onToggleStar}
+          title={isStarred ? "Remove star" : "Add star"}
+          aria-label={isStarred ? "Remove star" : "Add star"}
+        >
+          <Star
+            size={16}
+            fill={isStarred ? "#f59e0b" : "none"}
+            color={isStarred ? "#f59e0b" : "#475467"}
+          />
+        </button>
         <div style={{ ...messageMenuWrap, marginLeft: "auto" }}>
           <button
             type="button"
             style={iconButton}
             onClick={() => setLabelMenuOpen((value) => !value)}
             aria-label="Conversation actions"
+            title="Labels & more actions"
           >
             <MoreHorizontal size={17} />
           </button>
@@ -3461,17 +3862,21 @@ function ConversationDetail({
                   />
                 </div>
                 <div style={labelMenuList}>
-                  {filteredUserLabels.map((label) => (
-                    <label key={label.id} style={labelMenuOption}>
-                      <input
-                        type="checkbox"
-                        checked={selectedLabelIds.includes(label.id)}
-                        disabled={labelsSaving}
-                        onChange={() => onToggleLabel(label.id)}
-                      />
-                      <span>{label.name}</span>
-                    </label>
-                  ))}
+                  {filteredUserLabels.map((label) => {
+                    const colors = resolveLabelColors(label);
+                    return (
+                      <label key={label.id} style={labelMenuOption}>
+                        <input
+                          type="checkbox"
+                          checked={selectedLabelIds.includes(label.id)}
+                          disabled={labelsSaving}
+                          onChange={() => onToggleLabel(label.id)}
+                        />
+                        <span style={{ ...labelTreeDot, background: colors.dotColor }} />
+                        <span>{label.name}</span>
+                      </label>
+                    );
+                  })}
                   {filteredUserLabels.length === 0 ? (
                     <div style={labelMenuEmpty}>No matching labels</div>
                   ) : null}
@@ -3490,6 +3895,57 @@ function ConversationDetail({
                   </button>
                 </div>
               </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <header style={detailHeader}>
+        <div style={detailHeadingBlock}>
+          <div style={detailSubjectRow}>
+            {visibleLabelChips.map((label) => {
+              const colors = resolveLabelColors(label);
+              return (
+                <span
+                  key={label.id}
+                  style={{
+                    ...subjectLabelBadge,
+                    background: colors.backgroundColor,
+                    color: colors.textColor,
+                    borderColor: "transparent",
+                  }}
+                >
+                  {label.name}
+                </span>
+              );
+            })}
+            {hiddenLabelCount > 0 ? (
+              <span style={subjectLabelBadge}>+{hiddenLabelCount} more</span>
+            ) : null}
+            <h2 style={detailSubjectLine}>{detailSubject}</h2>
+            {internalNoteCount > 0 ? (
+              <button
+                type="button"
+                style={internalNoteBadge}
+                onClick={() => setNotesOpen((value) => !value)}
+              >
+                {internalNoteCount} internal note
+              </button>
+            ) : null}
+          </div>
+          {notesOpen ? (
+            <div style={internalNotesPanel}>
+              {internalNotes.map((note) => (
+                <div key={note.id} style={internalNoteItem}>
+                  <div style={internalNoteMeta}>{formatTime(note.createdAt)}</div>
+                  <div style={internalNoteBody}>{note.body}</div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {conversation.attachmentState === "REPAIRING" ? (
+            <div style={attachmentRepairNotice} role="status" aria-live="polite">
+              <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+              <span>Loading attachments...</span>
             </div>
           ) : null}
         </div>
@@ -5074,7 +5530,7 @@ const labelTreeActionMenu: React.CSSProperties = {
   top: 30,
   right: 0,
   zIndex: 70,
-  minWidth: 120,
+  minWidth: 168,
   border: "1px solid #d8dee8",
   borderRadius: 8,
   background: "#fff",
@@ -5167,6 +5623,9 @@ const bulkActionButton: React.CSSProperties = {
   background: "#fff",
   color: "#344054",
   padding: "0 10px",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 5,
   fontSize: 13,
   fontWeight: 800,
   cursor: "pointer",
@@ -5229,12 +5688,139 @@ const conversationRow: React.CSSProperties = {
   border: 0,
   borderBottom: "1px solid #edf0f2",
   display: "grid",
-  gridTemplateColumns: "20px minmax(0, 1fr) minmax(176px, max-content)",
-  gap: 10,
+  gridTemplateColumns: "44px minmax(0, 1fr) minmax(176px, max-content)",
+  gap: 8,
   padding: "6px 14px",
   textAlign: "left",
   cursor: "pointer",
   alignItems: "center",
+};
+
+const rowControls: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+};
+
+const starButton: React.CSSProperties = {
+  width: 22,
+  height: 22,
+  border: 0,
+  borderRadius: 999,
+  background: "transparent",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  padding: 0,
+};
+
+const rowHoverActionButton: React.CSSProperties = {
+  width: 30,
+  height: 30,
+  border: 0,
+  borderRadius: 999,
+  background: "transparent",
+  color: "#475467",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  padding: 0,
+};
+
+const rowTimestampGroup: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+};
+
+const labelColorSection: React.CSSProperties = {
+  padding: "6px 8px 8px",
+  borderBottom: "1px solid #edf0f2",
+  marginBottom: 4,
+};
+
+const labelColorHeading: React.CSSProperties = {
+  fontSize: 11,
+  fontWeight: 800,
+  color: "#667085",
+  textTransform: "uppercase",
+  letterSpacing: "0.04em",
+  marginBottom: 6,
+};
+
+const labelColorGrid: React.CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(6, 20px)",
+  gap: 5,
+};
+
+const labelColorSwatch: React.CSSProperties = {
+  width: 20,
+  height: 20,
+  border: "1px solid rgba(16, 24, 40, 0.12)",
+  borderRadius: 4,
+  fontSize: 11,
+  fontWeight: 800,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  padding: 0,
+};
+
+const labelColorResetButton: React.CSSProperties = {
+  marginTop: 6,
+  width: "100%",
+  border: "1px solid #d8dee8",
+  borderRadius: 5,
+  background: "#f8fafc",
+  color: "#475467",
+  fontSize: 11,
+  fontWeight: 700,
+  padding: "3px 6px",
+  cursor: "pointer",
+};
+
+const detailActionBar: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 4,
+  padding: "8px 16px",
+  borderBottom: "1px solid #edf0f2",
+  background: "#fff",
+  flex: "0 0 auto",
+  zIndex: 4,
+};
+
+const detailToolbarDivider: React.CSSProperties = {
+  width: 1,
+  height: 20,
+  background: "#e5e7eb",
+  margin: "0 6px",
+};
+
+const detailToolbarButton: React.CSSProperties = {
+  height: 32,
+  border: 0,
+  borderRadius: 6,
+  background: "transparent",
+  color: "#475467",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 5,
+  padding: "0 8px",
+  fontSize: 12,
+  fontWeight: 700,
+  cursor: "pointer",
+};
+
+const detailSubjectRow: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: 6,
 };
 
 const rowLabelMenu: React.CSSProperties = {

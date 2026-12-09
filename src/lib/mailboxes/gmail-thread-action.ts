@@ -3,7 +3,14 @@ import { getDecryptedAppPassword } from "./credentials";
 import { createGmailAdapter } from "./gmail-client";
 import { runGmailImapOperation } from "./gmail-imap-operation";
 
-export type GmailThreadAction = "MARK_READ" | "MARK_UNREAD" | "REPORT_SPAM" | "MOVE_TO_TRASH";
+export type GmailThreadAction =
+  | "MARK_READ"
+  | "MARK_UNREAD"
+  | "REPORT_SPAM"
+  | "MOVE_TO_TRASH"
+  | "STAR"
+  | "UNSTAR"
+  | "UNARCHIVE";
 
 export type GmailThreadActionJobInput = {
   mailboxId: string;
@@ -45,6 +52,16 @@ export async function runGmailThreadAction(input: {
           return;
         case "MOVE_TO_TRASH":
           await gmail.moveThreadToTrash(input.gmailThreadId);
+          return;
+        case "STAR":
+          await gmail.starThread(input.gmailThreadId);
+          return;
+        case "UNSTAR":
+          await gmail.unstarThread(input.gmailThreadId);
+          return;
+        case "UNARCHIVE":
+          await gmail.unarchiveThread(input.gmailThreadId);
+          return;
       }
     },
     {

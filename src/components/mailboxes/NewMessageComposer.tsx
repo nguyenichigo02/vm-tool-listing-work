@@ -154,7 +154,7 @@ export function NewMessageComposer({ open, storeId, mailbox, onClose }: NewMessa
   const pollMessageJob = async (jobId: string) => {
     const query = new URLSearchParams({ storeId, mailboxId: mailbox.id });
     for (let attempt = 0; attempt < 80; attempt += 1) {
-      await wait(1_500);
+      await wait(attempt === 0 ? 350 : attempt < 4 ? 700 : 1_500);
       const status = await responseJson<MessageJobStatus>(
         await fetch(`/api/mailbox-proxy/messages/${encodeURIComponent(jobId)}?${query}`, {
           cache: "no-store",

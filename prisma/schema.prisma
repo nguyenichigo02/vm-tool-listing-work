@@ -1442,20 +1442,22 @@ model MailboxSkippedSender {
 }
 
 model GmailLabel {
-  id             String                @id @default(cuid())
-  mailboxId      String                @map("mailbox_id")
-  name           String
-  normalizedName String                @map("normalized_name")
-  type           GmailLabelType
-  isMutable      Boolean               @default(true) @map("is_mutable")
-  state          GmailLabelState       @default(ACTIVE)
-  lastErrorCode  String?               @map("last_error_code")
-  confirmedAt    DateTime?             @map("confirmed_at")
-  createdAt      DateTime              @default(now()) @map("created_at")
-  updatedAt      DateTime              @updatedAt @map("updated_at")
-  mailbox        Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
-  conversations  ConversationLabel[]
-  operations     GmailLabelOperation[]
+  id              String                @id @default(cuid())
+  mailboxId       String                @map("mailbox_id")
+  name            String
+  normalizedName  String                @map("normalized_name")
+  type            GmailLabelType
+  isMutable       Boolean               @default(true) @map("is_mutable")
+  state           GmailLabelState       @default(ACTIVE)
+  backgroundColor String?               @map("background_color")
+  textColor       String?               @map("text_color")
+  lastErrorCode   String?               @map("last_error_code")
+  confirmedAt     DateTime?             @map("confirmed_at")
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @updatedAt @map("updated_at")
+  mailbox         Mailbox               @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  conversations   ConversationLabel[]
+  operations      GmailLabelOperation[]
 
   @@unique([mailboxId, normalizedName])
   @@index([mailboxId, state])

@@ -125,6 +125,37 @@ async function persistMailboxReply({
       return { outboundLink: existingLink, created: false };
     }
 
+    const pendingSmtpLink = sent.rfcMessageId
+      ? await transaction.gmailMessageLink.findFirst({
+          where: {
+            mailboxId: mailbox.id,
+            conversationId: conversation.id,
+            rfcMessageId: sent.rfcMessageId,
+            direction: "OUTBOUND",
+          },
+          select: { id: true },
+        })
+      : null;
+    if (pendingSmtpLink) {
+      const updatedLink = await transaction.gmailMessageLink.update({
+        where: { id: pendingSmtpLink.id },
+        data: {
+          gmailMessageId: sent.gmailMessageId,
+          imapUid: sent.uid,
+          uidValidity: sent.uidValidity,
+          gmailInternalDate: sent.internalDate,
+        },
+        select: { id: true },
+      });
+      if (composerAttachments.length > 0) {
+        await transaction.mailboxComposerAttachment.updateMany({
+          where: { id: { in: composerAttachments.map((attachment) => attachment.id) } },
+          data: { state: "SENT", gmailMessageId: sent.gmailMessageId },
+        });
+      }
+      return { outboundLink: updatedLink, created: false };
+    }
+
     const createdLink = await transaction.gmailMessageLink.create({
       data: {
         mailboxId: mailbox.id,
@@ -383,6 +414,34 @@ export async function processMailboxReplyJob(
       return unknownResult(code || transportCode || "gmail_reply_transport_uncertain");
     }
     throw error;
+  }
+
+  // Persist the outbound reply immediately after SMTP acceptance so the thread
+  // reflects the sent message right away without waiting for IMAP confirmation.
+  const optimisticSentAt = new Date();
+  const optimisticGmailMessageId = `smtp:${sent.rfcMessageId}`;
+  try {
+    await persistMailboxReply({
+      input,
+      mailbox,
+      conversation,
+      preparedReply,
+      sent: {
+        rfcMessageId: sent.rfcMessageId,
+        gmailMessageId: optimisticGmailMessageId,
+        gmailThreadId: conversation.gmailThreadId,
+        uid: BigInt(0),
+        uidValidity: BigInt(0),
+        internalDate: optimisticSentAt,
+      },
+      composerAttachments,
+    });
+  } catch (error) {
+    console.warn("[MailboxReply] optimistic_persist_failed", {
+      mailboxId: mailbox.id,
+      conversationId: conversation.id,
+      error: errorCode(error),
+    });
   }
 
   const confirmationPayload: MailboxReplyConfirmationJobPayload = {

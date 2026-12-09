@@ -1550,6 +1550,38 @@ body {
   }
 }
 
+.mailbox-conversation-row:hover {
+  background: #f8fafc !important;
+  box-shadow: inset 1px 0 0 #dadce0, inset -1px 0 0 #dadce0, 0 1px 2px rgba(60, 64, 67, 0.14);
+  z-index: 1;
+}
+
+.mailbox-row-hover-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.mailbox-conversation-row:hover .mailbox-row-hover-actions,
+.mailbox-conversation-row:focus-within .mailbox-row-hover-actions {
+  display: inline-flex;
+}
+
+.mailbox-conversation-row:hover .mailbox-row-timestamp,
+.mailbox-conversation-row:focus-within .mailbox-row-timestamp {
+  display: none;
+}
+
+.mailbox-hover-action-btn:hover {
+  background: #e8eaed !important;
+  color: #101828 !important;
+}
+
+.mailbox-detail-toolbar-btn:hover {
+  background: #f2f4f7 !important;
+  color: #101828 !important;
+}
+
 @media (max-width: 767px) {
   .mailbox-page-shell {
     gap: 12px !important;

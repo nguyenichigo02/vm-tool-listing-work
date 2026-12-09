@@ -37,7 +37,7 @@ describe("mailbox label UI source contract", () => {
     expect(source).toContain("zIndex: 30");
   });
 
-  it("places Archive in the detail action menu and removes it from the bulk toolbar", () => {
+  it("exposes Archive in the detail action menu, detail top toolbar, hover actions, and bulk toolbar", () => {
     const detailStart = source.indexOf("function ConversationDetail(");
     const actionStart = source.indexOf('<div style={labelMenuList}>', detailStart);
     const actionEnd = source.indexOf('<div style={labelMenuDivider} />', actionStart);
@@ -48,7 +48,12 @@ describe("mailbox label UI source contract", () => {
     expect(source.slice(actionStart, actionEnd)).toContain(
       'pendingActionId === `archive:${conversation.id}` ? "Archiving..." : "Archive"',
     );
-    expect(source.slice(bulkStart, bulkEnd)).not.toContain("Archive");
+    expect(source.slice(bulkStart, bulkEnd)).toContain("Archive");
+    expect(source).toContain('className="mailbox-row-hover-actions"');
+    expect(source).toContain("resolveLabelColors");
+    expect(source).toContain("GMAIL_LABEL_COLOR_PALETTE");
+    expect(source).toContain('label="All Mail"');
+    expect(source).toContain('label="Starred"');
   });
 
   it("supports Gmail-like row label assignment from the conversation list", () => {

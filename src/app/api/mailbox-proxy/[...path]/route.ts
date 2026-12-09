@@ -61,6 +61,7 @@ import {
   replaceConversationLabelsSchema,
   replySchema,
   statusSchema,
+  updateLabelColorSchema,
 } from "@/lib/mailboxes/validation";
 import {
   getMailboxReplyConfirmationQueue,
@@ -581,7 +582,7 @@ async function handler(
   if (!pathSegments?.length) return errorJson("Invalid proxy path", 400);
 
   const proxyPath = parsePath(pathSegments);
-  const method = request.method as "GET" | "POST" | "PUT" | "DELETE";
+  const method = request.method as "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
   if (method === "GET" && proxyPath === "/mailboxes") {
     return handleListMailboxes(request, session.tenantId);
@@ -605,6 +606,11 @@ async function handler(
   const inboundAttachmentMatch = proxyPath.match(/^\/message-attachments\/([^/]+)$/);
   if (method === "GET" && inboundAttachmentMatch) {
     return handleGetInboundAttachment(request, session.tenantId, inboundAttachmentMatch[1]);
+  }
+
+  const labelColorMatch = proxyPath.match(/^\/labels\/([^/]+)\/color$/);
+  if (method === "PATCH" && labelColorMatch) {
+    return handleUpdateLabelColor(request, session.tenantId, labelColorMatch[1]);
   }
 
   const labelMatch = proxyPath.match(/^\/labels\/([^/]+)$/);
@@ -636,6 +642,21 @@ async function handler(
   const archiveMatch = proxyPath.match(/^\/conversations\/([^/]+)\/archive$/);
   if (method === "POST" && archiveMatch) {
     return handleArchiveConversation(request, session.tenantId, session.id, archiveMatch[1]);
+  }
+
+  const unarchiveMatch = proxyPath.match(/^\/conversations\/([^/]+)\/unarchive$/);
+  if (method === "POST" && unarchiveMatch) {
+    return handleUnarchiveConversation(request, session.tenantId, session.id, unarchiveMatch[1]);
+  }
+
+  const starMatch = proxyPath.match(/^\/conversations\/([^/]+)\/star$/);
+  if (method === "POST" && starMatch) {
+    return handleStarConversation(request, session.tenantId, session.id, starMatch[1], true);
+  }
+
+  const unstarMatch = proxyPath.match(/^\/conversations\/([^/]+)\/unstar$/);
+  if (method === "POST" && unstarMatch) {
+    return handleStarConversation(request, session.tenantId, session.id, unstarMatch[1], false);
   }
 
   const spamMatch = proxyPath.match(/^\/conversations\/([^/]+)\/report-spam$/);
@@ -750,6 +771,8 @@ async function handleListLabels(request: NextRequest, tenantId: string) {
       type: label.type,
       mutable: label.isMutable,
       state: label.state,
+      ...(label.backgroundColor ? { backgroundColor: label.backgroundColor } : {}),
+      ...(label.textColor ? { textColor: label.textColor } : {}),
       ...(label.type === "USER" ? { conversationCount: labelCountMap.get(label.id) ?? 0 } : {}),
     })),
   });
@@ -904,6 +927,51 @@ async function handleDeleteLabel(
     requestId: request.headers.get("Idempotency-Key") ?? `delete:${label.id}`,
   });
   return json({ operation, affectedConversationCount }, 202);
+}
+
+async function handleUpdateLabelColor(
+  request: NextRequest,
+  tenantId: string,
+  labelId: string,
+) {
+  const parsed = updateLabelColorSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return json({ error: "Validation failed", details: parsed.error.flatten() }, 400);
+  const mailbox = await requireProvisionedMailbox(tenantId, parsed.data.storeId, parsed.data.mailboxId);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or inactive", 403);
+  const label = await prisma.gmailLabel.findFirst({
+    where: { id: labelId, mailboxId: mailbox.id, type: "USER" },
+    select: { id: true },
+  });
+  if (!label) return errorJson("Label not found", 404);
+
+  const updated = await prisma.gmailLabel.update({
+    where: { id: label.id },
+    data: {
+      backgroundColor: parsed.data.backgroundColor,
+      textColor: parsed.data.textColor,
+    },
+    select: {
+      id: true,
+      name: true,
+      type: true,
+      isMutable: true,
+      state: true,
+      backgroundColor: true,
+      textColor: true,
+    },
+  });
+
+  return json({
+    label: {
+      id: updated.id,
+      name: updated.name,
+      type: updated.type,
+      mutable: updated.isMutable,
+      state: updated.state,
+      ...(updated.backgroundColor ? { backgroundColor: updated.backgroundColor } : {}),
+      ...(updated.textColor ? { textColor: updated.textColor } : {}),
+    },
+  });
 }
 
 async function handleListMailboxes(request: NextRequest, tenantId: string) {
@@ -2257,6 +2325,125 @@ async function handleArchiveConversation(
   }, 202);
 }
 
+async function handleUnarchiveConversation(
+  request: NextRequest,
+  tenantId: string,
+  actorUserId: string,
+  conversationToken: string,
+) {
+  const resolved = await resolveGmailConversation(request, tenantId, conversationToken);
+  if (resolved instanceof NextResponse) return resolved;
+  const { storeId, mailbox, conversation } = resolved;
+
+  const job = await enqueueGmailThreadAction({
+    mailboxId: mailbox.id,
+    conversationId: conversation.id,
+    gmailThreadId: conversation.gmailThreadId,
+    action: "UNARCHIVE",
+  });
+
+  await prisma.$transaction(async (tx) => {
+    const inboxLabel = await tx.gmailLabel.findFirst({
+      where: { mailboxId: mailbox.id, type: "INBOX", state: "ACTIVE" },
+      select: { id: true },
+    });
+    if (inboxLabel) {
+      await tx.conversationLabel.upsert({
+        where: {
+          conversationId_labelId: {
+            conversationId: conversation.id,
+            labelId: inboxLabel.id,
+          },
+        },
+        create: { conversationId: conversation.id, labelId: inboxLabel.id },
+        update: {},
+      });
+    }
+  });
+
+  await logAudit({
+    actorUserId,
+    tenantId,
+    action: "mailbox.unarchive",
+    resourceType: "rt_ticket",
+    resourceId: String(conversation.rtTicketId ?? conversation.id),
+    metadata: { mailboxId: mailbox.id, storeId, gmailThreadId: conversation.gmailThreadId },
+  });
+
+  return json({ ok: true, queued: true, jobId: job.id }, 202);
+}
+
+async function handleStarConversation(
+  request: NextRequest,
+  tenantId: string,
+  actorUserId: string,
+  conversationToken: string,
+  starred: boolean,
+) {
+  const resolved = await resolveGmailConversation(request, tenantId, conversationToken);
+  if (resolved instanceof NextResponse) return resolved;
+  const { storeId, mailbox, conversation } = resolved;
+
+  const job = await enqueueGmailThreadAction({
+    mailboxId: mailbox.id,
+    conversationId: conversation.id,
+    gmailThreadId: conversation.gmailThreadId,
+    action: starred ? "STAR" : "UNSTAR",
+  });
+
+  await prisma.$transaction(async (tx) => {
+    let starredLabel = await tx.gmailLabel.findFirst({
+      where: { mailboxId: mailbox.id, type: "STARRED" },
+      select: { id: true },
+    });
+    if (!starredLabel && starred) {
+      starredLabel = await tx.gmailLabel.create({
+        data: {
+          mailboxId: mailbox.id,
+          name: "STARRED",
+          normalizedName: "starred",
+          type: "STARRED",
+          isMutable: false,
+          state: "ACTIVE",
+        },
+        select: { id: true },
+      });
+    }
+    if (!starredLabel) return;
+
+    if (starred) {
+      await tx.conversationLabel.upsert({
+        where: {
+          conversationId_labelId: {
+            conversationId: conversation.id,
+            labelId: starredLabel.id,
+          },
+        },
+        create: { conversationId: conversation.id, labelId: starredLabel.id },
+        update: {},
+      });
+    } else {
+      await tx.conversationLabel.deleteMany({
+        where: {
+          conversationId: conversation.id,
+          labelId: starredLabel.id,
+        },
+      });
+    }
+  });
+
+  await logAudit({
+    actorUserId,
+    tenantId,
+    action: starred ? "mailbox.star" : "mailbox.unstar",
+    resourceType: "rt_ticket",
+    resourceId: String(conversation.rtTicketId ?? conversation.id),
+    metadata: { mailboxId: mailbox.id, storeId, gmailThreadId: conversation.gmailThreadId },
+  });
+
+  return json({ ok: true, queued: true, starred, jobId: job.id }, 202);
+}
+
 async function handleDeleteConversation(
   request: NextRequest,
   tenantId: string,
@@ -2510,4 +2697,5 @@ async function handleReplaceConversationLabels(
 export const GET = handler;
 export const POST = handler;
 export const PUT = handler;
+export const PATCH = handler;
 export const DELETE = handler;

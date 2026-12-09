@@ -29,8 +29,16 @@ export const testMailboxConnectionSchema = z.object({
   password: appPassword,
 }).strict();
 
+const hexColor = z.string().trim().regex(/^#[0-9a-fA-F]{6}$/);
+
 export const createLabelSchema = z.object({ storeId: id, mailboxId: id, name }).strict();
 export const renameLabelSchema = z.object({ storeId: id, mailboxId: id, name }).strict();
+export const updateLabelColorSchema = z.object({
+  storeId: id,
+  mailboxId: id,
+  backgroundColor: hexColor.nullable(),
+  textColor: hexColor.nullable(),
+}).strict();
 export const replaceConversationLabelsSchema = z.object({
   storeId: id,
   mailboxId: id,

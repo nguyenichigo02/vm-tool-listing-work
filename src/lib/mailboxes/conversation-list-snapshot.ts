@@ -25,6 +25,8 @@ export type MailboxConversationListRow = {
       type: "USER" | "INBOX" | "SENT" | "IMPORTANT" | "STARRED";
       isMutable: boolean;
       state: string;
+      backgroundColor?: string | null;
+      textColor?: string | null;
     };
   }>;
   internalNotes?: Array<{
@@ -97,6 +99,8 @@ export function normalizeMailboxConversationListRow(row: MailboxConversationList
       type: join.label.type,
       mutable: join.label.isMutable,
       state: join.label.state,
+      ...(join.label.backgroundColor ? { backgroundColor: join.label.backgroundColor } : {}),
+      ...(join.label.textColor ? { textColor: join.label.textColor } : {}),
     })),
     internalNotes: (row.internalNotes ?? []).map((note) => ({
       id: note.id,

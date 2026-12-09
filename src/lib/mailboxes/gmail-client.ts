@@ -861,6 +861,46 @@ export function createGmailAdapter(
       }
     }),
 
+    starThread: (gmailThreadId: string) => withClient(async (connection) => {
+      if (!gmailThreadId) throw new Error("gmail_thread_id_required");
+      const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path ?? DEFAULT_ALL_MAIL;
+      const lock = await connection.getMailboxLock(allMail);
+      try {
+        const uids = await connection.search({ threadId: gmailThreadId }, { uid: true });
+        if (!uids || uids.length === 0) return;
+        const latestUid = Math.max(...uids.map(Number));
+        await connection.messageFlagsAdd([latestUid], ["\\Flagged"], { uid: true });
+      } finally {
+        lock.release();
+      }
+    }),
+
+    unstarThread: (gmailThreadId: string) => withClient(async (connection) => {
+      if (!gmailThreadId) throw new Error("gmail_thread_id_required");
+      const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path ?? DEFAULT_ALL_MAIL;
+      const lock = await connection.getMailboxLock(allMail);
+      try {
+        const uids = await connection.search({ threadId: gmailThreadId }, { uid: true });
+        if (!uids || uids.length === 0) return;
+        await connection.messageFlagsRemove(uids.map(Number), ["\\Flagged"], { uid: true });
+      } finally {
+        lock.release();
+      }
+    }),
+
+    unarchiveThread: (gmailThreadId: string) => withClient(async (connection) => {
+      if (!gmailThreadId) throw new Error("gmail_thread_id_required");
+      const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path ?? DEFAULT_ALL_MAIL;
+      const lock = await connection.getMailboxLock(allMail);
+      try {
+        const uids = await connection.search({ threadId: gmailThreadId }, { uid: true });
+        if (!uids || uids.length === 0) return;
+        await connection.messageFlagsAdd(uids.map(Number), ["\\Inbox"], { uid: true, useLabels: true });
+      } finally {
+        lock.release();
+      }
+    }),
+
     lookupKnownThread: (gmailThreadId: string) => withClient(async (connection) => {
       if (!gmailThreadId) throw new Error("gmail_thread_id_required");
       const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path ?? DEFAULT_ALL_MAIL;
