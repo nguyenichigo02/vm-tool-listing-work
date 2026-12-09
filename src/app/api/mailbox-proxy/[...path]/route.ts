@@ -365,7 +365,7 @@ async function resolveGmailConversation(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: conversationWhere(mailbox.id, token),
@@ -403,14 +403,6 @@ async function requireMailbox(tenantId: string, storeId: string, mailboxId: stri
 }
 
 async function requireProvisionedMailbox(tenantId: string, storeId: string, mailboxId: string) {
-  const mailbox = await requireMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox) return null;
-  if (mailbox.rtQueueId) return mailbox;
-  console.log(
-    `[MailboxProxy] auto-provision mailboxId=${mailbox.id} email=${mailbox.email} storeId=${storeId} reason=missing_rt_queue`,
-  );
-  const provisioned = await provisionMailbox(mailbox.id);
-  if (provisioned.status !== "ACTIVE") return null;
   return requireMailbox(tenantId, storeId, mailboxId);
 }
 
@@ -704,9 +696,9 @@ async function handler(
     );
   }
 
-  const internalNoteMatch = proxyPath.match(/^\/conversations\/(\d+)\/internal-notes$/);
+  const internalNoteMatch = proxyPath.match(/^\/conversations\/([^/]+)\/internal-notes$/);
   if (method === "POST" && internalNoteMatch) {
-    return handleCreateInternalNote(request, session.tenantId, session.id, Number(internalNoteMatch[1]));
+    return handleCreateInternalNote(request, session.tenantId, session.id, internalNoteMatch[1]);
   }
 
   const attachmentMatch = proxyPath.match(/^\/conversations\/([^/]+)\/attachments$/);
@@ -1024,7 +1016,7 @@ async function handleListMailboxes(request: NextRequest, tenantId: string) {
       email: mailbox.email,
       active: mailbox.isActive,
       syncStatus: mailbox.syncStatus,
-      provisioned: Boolean(mailbox.rtQueueId),
+      provisioned: Boolean(mailbox.rtQueueId || mailbox.isActive),
       unreadCount: unreadCountByMailboxId.get(mailbox.id) ?? 0,
     })),
     storeId,
@@ -1039,7 +1031,7 @@ async function handleListConversations(request: NextRequest, tenantId: string) {
   if (mailboxId instanceof NextResponse) return mailboxId;
 
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox || !mailbox.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const status = url.searchParams.get("status") as AppStatus | null;
   const effectiveStatus =
@@ -1108,7 +1100,7 @@ async function handleGetConversation(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: conversationWhere(mailbox.id, token),
@@ -1587,7 +1579,7 @@ async function handleGetInboundAttachment(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const result = await loadInboundAttachmentForMailbox({
     mailboxId: mailbox.id,
@@ -1614,14 +1606,16 @@ async function handleCreateInternalNote(
   request: NextRequest,
   tenantId: string,
   actorUserId: string,
-  ticketId: number,
+  conversationToken: string,
 ) {
+  const token = parseConversationToken(conversationToken);
+  if (!token) return errorJson("Conversation not found", 404);
   const storeId = extractStoreId(request.nextUrl.searchParams);
   if (storeId instanceof NextResponse) return storeId;
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const parsed = internalNoteSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
@@ -1629,7 +1623,7 @@ async function handleCreateInternalNote(
   }
 
   const conversation = await prisma.mailboxConversation.findFirst({
-    where: { mailboxId: mailbox.id, rtTicketId: ticketId },
+    where: conversationWhere(mailbox.id, token),
   });
   if (!conversation) return errorJson("Conversation not found", 404);
 
@@ -1643,19 +1637,20 @@ async function handleCreateInternalNote(
     include: { actor: { select: { email: true } } },
   });
 
+  const publicConversationId = conversation.rtTicketId ?? `gmail:${conversation.id}`;
   await logAudit({
     actorUserId,
     tenantId,
     action: "mailbox.internal_note",
-    resourceType: "rt_ticket",
-    resourceId: String(ticketId),
+    resourceType: conversation.rtTicketId != null ? "rt_ticket" : "mailbox_conversation",
+    resourceId: String(conversation.rtTicketId ?? conversation.id),
     metadata: { mailboxId: mailbox.id, storeId },
   });
 
   return json({
     note: {
       id: `note-${note.id}`,
-      conversationId: ticketId,
+      conversationId: publicConversationId,
       subject: "Internal note",
       body: note.body,
       contentType: "text/plain",
@@ -1686,7 +1681,7 @@ async function handleUploadComposerAttachment(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: conversationWhere(mailbox.id, token),
@@ -1761,7 +1756,7 @@ async function handleComposeMessage(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) {
+  if (!mailbox) {
     return errorJson("Forbidden — mailbox not found or not provisioned", 403);
   }
 
@@ -1878,7 +1873,7 @@ async function handleComposeJobStatus(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) {
+  if (!mailbox) {
     return errorJson("Forbidden — mailbox not found or not provisioned", 403);
   }
 
@@ -1984,7 +1979,7 @@ async function handleReply(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const parsed = replySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
@@ -2070,7 +2065,7 @@ async function handleReplyJobStatus(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const job = await getMailboxReplyQueue().getJob(jobId);
   if (!job) return errorJson("Reply job not found", 404);
@@ -2590,7 +2585,7 @@ async function handleStatusUpdate(
   const mailboxId = extractMailboxId(request.nextUrl.searchParams);
   if (mailboxId instanceof NextResponse) return mailboxId;
   const mailbox = await requireProvisionedMailbox(tenantId, storeId, mailboxId);
-  if (!mailbox?.rtQueueId) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
+  if (!mailbox) return errorJson("Forbidden — mailbox not found or not provisioned", 403);
 
   const parsed = statusSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {

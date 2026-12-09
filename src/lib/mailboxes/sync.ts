@@ -551,16 +551,25 @@ export async function syncMailbox(
   try {
     if (!mailbox.rtQueueId) {
       console.log(
-        `[MailboxSync] auto-provision mailboxId=${mailbox.id} email=${mailbox.email} reason=missing_rt_queue`,
+        `[MailboxSync] optional_rt_provision mailboxId=${mailbox.id} email=${mailbox.email} reason=missing_rt_queue`,
       );
-      const provisioned = await deps.provisionMailbox(mailbox.id);
-      if (provisioned.status !== "ACTIVE") {
-        throw new Error(provisioned.errorCode);
-      }
-      await deps.enqueueBackfill?.(mailbox.id);
-      mailbox = await deps.findMailbox(mailbox.id);
-      if (!mailbox || !mailbox.isActive) {
-        throw new Error("mailbox_not_found");
+      try {
+        const provisioned = await deps.provisionMailbox(mailbox.id);
+        if (provisioned.status === "ACTIVE") {
+          await deps.enqueueBackfill?.(mailbox.id);
+          const refreshed = await deps.findMailbox(mailbox.id);
+          if (refreshed && refreshed.isActive) {
+            mailbox = refreshed;
+          }
+        } else {
+          console.warn(
+            `[MailboxSync] rt_provision_skipped mailboxId=${mailbox.id} errorCode=${provisioned.errorCode} continuing_gmail_only=true`,
+          );
+        }
+      } catch (error) {
+        console.warn(
+          `[MailboxSync] rt_provision_skipped mailboxId=${mailbox.id} message=${gmailErrorDetails(error).message} continuing_gmail_only=true`,
+        );
       }
     }
 

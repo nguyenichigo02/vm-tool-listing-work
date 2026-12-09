@@ -6,7 +6,11 @@ import { prisma } from "@/lib/db";
 import { removeRuntimeSecret } from "@/lib/mailboxes/credentials";
 import { createGmailAdapter } from "@/lib/mailboxes/gmail-client";
 import { verifyGmailSmtp } from "@/lib/mailboxes/gmail-smtp";
-import { removeMailboxJobs } from "@/lib/mailboxes/queue";
+import {
+  enqueueMailboxBackfill,
+  enqueueMailboxSync,
+  removeMailboxJobs,
+} from "@/lib/mailboxes/queue";
 import { removeRuntimeMailboxConfigs } from "@/lib/mailboxes/runtime-config";
 import { updateMailboxSchema } from "@/lib/mailboxes/validation";
 import { disableQueue } from "@/lib/rt/client";
@@ -147,7 +151,17 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
 
   let finalMailbox = updated;
   if (input.appPassword) {
-    await provisionMailbox(mailbox.id);
+    const provisioned = await provisionMailbox(mailbox.id);
+    if (provisioned.status !== "ACTIVE") {
+      await prisma.mailbox.update({
+        where: { id: mailbox.id },
+        data: { syncStatus: "ACTIVE", lastSyncErrorCode: null },
+      });
+    }
+    await Promise.all([
+      enqueueMailboxBackfill(mailbox.id),
+      enqueueMailboxSync(mailbox.id),
+    ]);
     finalMailbox = await prisma.mailbox.findUnique({
       where: { id: mailbox.id },
       select: {

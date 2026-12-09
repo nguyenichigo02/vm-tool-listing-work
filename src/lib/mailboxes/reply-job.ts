@@ -272,7 +272,7 @@ export async function processMailboxReplyJob(
       isActive: true,
     },
   });
-  if (!mailbox?.rtQueueId) throw new Error("mailbox_not_provisioned");
+  if (!mailbox) throw new Error("mailbox_not_provisioned");
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: conversationWhere(mailbox.id, token),
@@ -499,7 +499,7 @@ export async function processMailboxReplyConfirmationJob(
       isActive: true,
     },
   });
-  if (!mailbox?.rtQueueId) throw new Error("mailbox_not_provisioned");
+  if (!mailbox) throw new Error("mailbox_not_provisioned");
 
   const conversation = await prisma.mailboxConversation.findFirst({
     where: { id: input.conversationId, mailboxId: mailbox.id },

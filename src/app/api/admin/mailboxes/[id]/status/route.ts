@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { logAudit, getRequestInfo } from "@/lib/audit";
 import { requireMailboxAdmin } from "@/lib/auth/mailbox-admin-guard";
 import { prisma } from "@/lib/db";
+import { enqueueMailboxBackfill, enqueueMailboxSync } from "@/lib/mailboxes/queue";
 import { toggleMailboxStatusSchema } from "@/lib/mailboxes/validation";
 import { disableProvisionedMailbox, provisionMailbox } from "@/lib/rt/provisioning";
 
@@ -61,7 +62,17 @@ export async function POST(
   });
 
   if (active) {
-    await provisionMailbox(mailbox.id);
+    const provisioned = await provisionMailbox(mailbox.id);
+    if (provisioned.status !== "ACTIVE") {
+      await prisma.mailbox.update({
+        where: { id: mailbox.id },
+        data: { syncStatus: "ACTIVE", lastSyncErrorCode: null },
+      });
+    }
+    await Promise.all([
+      enqueueMailboxBackfill(mailbox.id),
+      enqueueMailboxSync(mailbox.id),
+    ]);
     updated = await prisma.mailbox.findUnique({
       where: { id: mailbox.id },
       select: {

@@ -158,12 +158,18 @@ export async function POST(request: NextRequest) {
   });
 
   const provisioned = await provisionMailbox(mailbox.id);
-  if (provisioned.status === "ACTIVE") {
-    await Promise.all([
-      enqueueMailboxBackfill(mailbox.id),
-      enqueueMailboxSync(mailbox.id),
-    ]);
+  if (provisioned.status !== "ACTIVE") {
+    // RT is optional: Gmail SMTP + IMAP probes already passed, so activate
+    // the mailbox for direct Gmail sync without blocking on RT availability.
+    await prisma.mailbox.update({
+      where: { id: mailbox.id },
+      data: { syncStatus: "ACTIVE", lastSyncErrorCode: null },
+    });
   }
+  await Promise.all([
+    enqueueMailboxBackfill(mailbox.id),
+    enqueueMailboxSync(mailbox.id),
+  ]);
   const finalMailbox = await prisma.mailbox.findUnique({
     where: { id: mailbox.id },
     select: {

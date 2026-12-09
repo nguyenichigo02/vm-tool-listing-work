@@ -45,7 +45,7 @@ export async function processMailboxComposeJob(
       isActive: true,
     },
   });
-  if (!mailbox?.rtQueueId) throw new Error("mailbox_not_provisioned");
+  if (!mailbox) throw new Error("mailbox_not_provisioned");
 
   const prepared = prepareReplyContent({ text: input.text, html: input.html });
   const storage = getStorage();
@@ -154,7 +154,7 @@ export async function processMailboxComposeConfirmationJob(
       isActive: true,
     },
   });
-  if (!mailbox?.rtQueueId) throw new Error("mailbox_not_provisioned");
+  if (!mailbox) throw new Error("mailbox_not_provisioned");
   const credentials = {
     email: mailbox.email,
     appPassword: await getDecryptedAppPassword(mailbox.id),
