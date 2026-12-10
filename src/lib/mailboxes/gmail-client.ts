@@ -565,10 +565,30 @@ export function createGmailAdapter(
         await method(uids, [label], { uid: true, useLabels: true });
         for (const uid of uids) {
           const readback = await connection.fetchOne(String(uid), { flags: true, labels: true }, { uid: true });
-          if (!readback || readback.flags?.has("\\Seen") || Boolean(readback.labels?.has(label)) !== add) {
+          if (!readback || Boolean(readback.labels?.has(label)) !== add) {
             throw new Error("gmail_readback_mismatch");
           }
         }
+      } finally {
+        lock.release();
+      }
+    });
+  }
+
+  async function mutateThreadLabel(gmailThreadId: string, label: string, add: boolean): Promise<void> {
+    assertMutableLabel(label);
+    if (!gmailThreadId) throw new Error("gmail_thread_id_required");
+    await withClient(async (connection) => {
+      const allMail =
+        (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path
+        ?? DEFAULT_ALL_MAIL;
+      const lock = await connection.getMailboxLock(allMail);
+      try {
+        const uids = await connection.search({ threadId: gmailThreadId }, { uid: true });
+        if (!uids || uids.length === 0) return;
+        const numericUids = uids.map(Number);
+        const method = add ? connection.messageFlagsAdd.bind(connection) : connection.messageFlagsRemove.bind(connection);
+        await method(numericUids, [label], { uid: true, useLabels: true });
       } finally {
         lock.release();
       }
@@ -706,6 +726,8 @@ export function createGmailAdapter(
     deleteLabel: (name: string) => { assertMutableLabel(name); return withClient(async (connection) => connection.mailboxDelete(name)); },
     assignLabel: (uids: number[], label: string) => mutateLabel(uids, label, true),
     unassignLabel: (uids: number[], label: string) => mutateLabel(uids, label, false),
+    assignLabelToThread: (gmailThreadId: string, label: string) => mutateThreadLabel(gmailThreadId, label, true),
+    unassignLabelFromThread: (gmailThreadId: string, label: string) => mutateThreadLabel(gmailThreadId, label, false),
     markThreadRead: (gmailThreadId: string) => withClient(async (connection) => {
       if (!gmailThreadId) throw new Error("gmail_thread_id_required");
       const allMail = (await connection.list()).find((mailbox) => mailbox.specialUse === "\\All")?.path ?? DEFAULT_ALL_MAIL;

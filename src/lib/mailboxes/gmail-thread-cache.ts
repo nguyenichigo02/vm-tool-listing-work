@@ -2,6 +2,7 @@ import { hasUnresolvedInlineImageReference } from "./email-body-renderer";
 import { GMAIL_ATTACHMENT_SCAN_VERSION } from "./gmail-attachment-scan-policy";
 
 export type GmailThreadCacheLink = {
+  fromEmail?: string | null;
   body?: string | null;
   attachmentsScannedAt?: Date | null;
   attachmentScanVersion?: number;
@@ -29,7 +30,9 @@ export function inspectGmailThreadCache(
     complete,
     needsRefresh:
       complete &&
-      (needsAttachmentRepair || links.some((link) => hasUnresolvedInlineImageReference(link.body))),
+      (needsAttachmentRepair ||
+        links.some((link) => link.fromEmail === null) ||
+        links.some((link) => hasUnresolvedInlineImageReference(link.body))),
     needsAttachmentRepair,
   };
 }

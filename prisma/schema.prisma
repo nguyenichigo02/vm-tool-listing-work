@@ -1554,6 +1554,10 @@ model GmailMessageLink {
   rtTransactionId              Int?                     @map("rt_transaction_id")
   direction                    GmailMessageDirection
   gmailInternalDate            DateTime?                @map("gmail_internal_date")
+  fromName                     String?                  @map("from_name")
+  fromEmail                    String?                  @map("from_email")
+  toName                       String?                  @map("to_name")
+  toEmail                      String?                  @map("to_email")
   body                         String?
   contentType                  String?                  @map("content_type")
   attachmentsScannedAt         DateTime?                @map("attachments_scanned_at")

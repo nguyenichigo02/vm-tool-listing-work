@@ -153,6 +153,10 @@ function normalizeCachedGmailThreadMessage(input: {
     gmailMessageId: string;
     gmailInternalDate: Date | null;
     createdAt: Date;
+    fromName: string | null;
+    fromEmail: string | null;
+    toName: string | null;
+    toEmail: string | null;
     body: string | null;
     contentType: string | null;
     direction: "INBOUND" | "OUTBOUND";
@@ -163,17 +167,25 @@ function normalizeCachedGmailThreadMessage(input: {
   fallbackSubject?: string | null;
   attachmentsByGmailMessageId: ReadonlyMap<string, GmailThreadAttachment[]>;
 }) {
+  const from =
+    input.link.fromName && input.link.fromEmail
+      ? `${input.link.fromName} <${input.link.fromEmail}>`
+      : (input.link.fromEmail ?? undefined);
+  const to =
+    input.link.toName && input.link.toEmail
+      ? `${input.link.toName} <${input.link.toEmail}>`
+      : (input.link.toEmail ?? undefined);
   return {
     id: `gmail-${input.link.gmailMessageId}`,
     conversationId: input.conversationId,
     subject: input.fallbackSubject ?? undefined,
     body: input.link.body ?? "",
     contentType: input.link.contentType ?? "text/plain",
-    from: undefined,
-    to: undefined,
+    from,
+    to,
     cc: "",
     type: input.link.direction === "OUTBOUND" ? "app_reply" : "email",
-    sender: undefined,
+    sender: input.link.fromEmail ?? undefined,
     internal: false,
     hidden: false,
     displayType: input.link.direction === "OUTBOUND" ? "app_reply" as const : "email" as const,
@@ -188,6 +200,10 @@ type CachedGmailThread = {
     gmailMessageId: string;
     gmailInternalDate: Date | null;
     createdAt: Date;
+    fromName: string | null;
+    fromEmail: string | null;
+    toName: string | null;
+    toEmail: string | null;
     body: string | null;
     contentType: string | null;
     direction: "INBOUND" | "OUTBOUND";
@@ -216,6 +232,10 @@ async function cachedGmailThreadMessages(
       gmailMessageId: true,
       gmailInternalDate: true,
       createdAt: true,
+      fromName: true,
+      fromEmail: true,
+      toName: true,
+      toEmail: true,
       body: true,
       contentType: true,
       direction: true,
@@ -2660,31 +2680,68 @@ async function handleReplaceConversationLabels(
   const desiredIds = new Set(requested.map((label) => label.id));
   const operations = [];
 
-  for (const label of requested) {
-    if (currentIds.has(label.id)) continue;
+  const labelsToAssign = requested.filter((label) => !currentIds.has(label.id));
+  const labelsToUnassign = [...currentIds]
+    .filter((labelId) => !desiredIds.has(labelId))
+    .map((labelId) => mailbox.labels.find((candidate) => candidate.id === labelId))
+    .filter((label): label is NonNullable<typeof label> => Boolean(label && label.type === "USER"));
+
+  // Persist label assignments immediately in PostgreSQL so sidebar counts and
+  // subsequent refreshes never drop newly assigned labels while Gmail syncs.
+  if (labelsToAssign.length > 0 || labelsToUnassign.length > 0) {
+    await prisma.$transaction(async (tx) => {
+      for (const label of labelsToAssign) {
+        await tx.conversationLabel.upsert({
+          where: {
+            conversationId_labelId: {
+              conversationId: conversation.id,
+              labelId: label.id,
+            },
+          },
+          create: { conversationId: conversation.id, labelId: label.id },
+          update: {},
+        });
+      }
+      if (labelsToUnassign.length > 0) {
+        await tx.conversationLabel.deleteMany({
+          where: {
+            conversationId: conversation.id,
+            labelId: { in: labelsToUnassign.map((label) => label.id) },
+          },
+        });
+      }
+    });
+  }
+
+  for (const label of labelsToAssign) {
     operations.push(await createLabelOperation({
       mailboxId: mailbox.id,
       actorUserId,
       conversationId: conversation.id,
       labelId: label.id,
       type: "ASSIGN",
-      desiredPayload: { labelName: label.name, labelIds: parsed.data.labelIds },
-      requestId: request.headers.get("Idempotency-Key") ?? `assign:${conversation.id}:${label.id}`,
+      desiredPayload: {
+        labelName: label.name,
+        labelIds: parsed.data.labelIds,
+        gmailThreadId: conversation.gmailThreadId,
+      },
+      requestId: request.headers.get("Idempotency-Key") ?? `assign:${conversation.id}:${label.id}:${randomUUID()}`,
     }));
   }
 
-  for (const labelId of currentIds) {
-    if (desiredIds.has(labelId)) continue;
-    const label = mailbox.labels.find((candidate) => candidate.id === labelId);
-    if (!label || label.type !== "USER") continue;
+  for (const label of labelsToUnassign) {
     operations.push(await createLabelOperation({
       mailboxId: mailbox.id,
       actorUserId,
       conversationId: conversation.id,
       labelId: label.id,
       type: "UNASSIGN",
-      desiredPayload: { labelName: label.name, labelIds: parsed.data.labelIds },
-      requestId: request.headers.get("Idempotency-Key") ?? `unassign:${conversation.id}:${label.id}`,
+      desiredPayload: {
+        labelName: label.name,
+        labelIds: parsed.data.labelIds,
+        gmailThreadId: conversation.gmailThreadId,
+      },
+      requestId: request.headers.get("Idempotency-Key") ?? `unassign:${conversation.id}:${label.id}:${randomUUID()}`,
     }));
   }
 
