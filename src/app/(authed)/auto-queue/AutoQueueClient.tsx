@@ -135,6 +135,7 @@ interface WinnerDto {
   title: string;
   designId: string;
   darkDesignId?: string | null;
+  designPairStatus?: "both" | "light_only" | "dark_only" | "none";
   templateId: string | null;
   printifyProductId: string | null;
   shopifyProductId?: string | null;
@@ -1251,7 +1252,11 @@ export default function AutoQueueClient() {
     }
   }
 
-  async function handleUploadMissingCatalogDesign(winner: WinnerDto, files: FileList | null) {
+  async function handleUploadMissingCatalogDesign(
+    winner: WinnerDto,
+    files: FileList | null,
+    forcedMode: "auto" | "light" | "dark" = "auto",
+  ) {
     if (!storeId || !files || files.length === 0) return;
     setUploadingCatalogDesignId(winner.listingId);
     try {
@@ -1264,10 +1269,28 @@ export default function AutoQueueClient() {
         .trim() || winner.title.trim();
 
       let uploadedCount = 0;
+      const uploadedModes: string[] = [];
       for (const file of Array.from(files)) {
-        const lowerFile = file.name.toLowerCase();
-        const isDark = /(?:ver[\s_-]*t[oố]i|[\s_-]dark)(?:\.[^.]+)?$/i.test(lowerFile);
-        const isLight = /(?:ver[\s_-]*s[aá]ng|[\s_-]light)(?:\.[^.]+)?$/i.test(lowerFile);
+        const normalizedFile = file.name
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/\.[^.]+$/, "")
+          .toLowerCase();
+
+        const isDark =
+          forcedMode === "dark" ||
+          (forcedMode === "auto" &&
+            /(?:^|[\s_\-.(])(?:ver[\s_-]*toi|toi|dark|black)(?:[\s_\-.)0-9]*$)/i.test(
+              normalizedFile,
+            ));
+        const isLight =
+          forcedMode === "light" ||
+          (forcedMode === "auto" &&
+            !isDark &&
+            /(?:^|[\s_\-.(])(?:ver[\s_-]*sang|sang|light|white)(?:[\s_\-.)0-9]*$)/i.test(
+              normalizedFile,
+            ));
+
         const targetName = isDark
           ? `${baseTitle}_ver toi`
           : isLight
@@ -1288,10 +1311,11 @@ export default function AutoQueueClient() {
           throw new Error(json.error || `Không upload được file ${file.name}`);
         }
         uploadedCount++;
+        uploadedModes.push(isDark ? "ver tối" : isLight ? "ver sáng" : "gốc");
       }
 
       toast.success(
-        `Đã upload ${uploadedCount} file design cho "${baseTitle}" — bạn có thể chọn catalog & bấm Lưu ngay!`,
+        `Đã upload ${uploadedCount} file (${uploadedModes.join(" + ")}) cho "${baseTitle}"!`,
       );
       await fetchQueue(storeId, { silent: true });
     } catch (err) {
@@ -3308,51 +3332,134 @@ export default function AutoQueueClient() {
 
                   {w.canClone === false ? (
                     <div className="flex flex-col items-end gap-2">
-                      <div className="flex max-w-[300px] items-start gap-1.5 rounded-lg border border-amber-400/60 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <div className="flex max-w-[320px] items-start gap-1.5 rounded-lg border border-amber-400/60 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                         <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600" />
                         <span>
-                          <strong>Không tìm thấy sẵn design</strong> trong thư viện tool — vui lòng
-                          upload đúng file design để tiếp tục.
+                          <strong>Không tìm thấy sẵn design</strong> — upload riêng từng bản{" "}
+                          <strong>Ver Sáng / Ver Tối</strong> hoặc chọn cùng lúc cả 2 file.
                         </span>
                       </div>
-                      <label
-                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700 ${
-                          uploadingCatalogDesignId === w.listingId ? "pointer-events-none opacity-60" : ""
-                        }`}
-                        title="Chọn 1 file PNG/JPG (hoặc chọn cả 2 file ver sang + ver toi)"
-                      >
-                        {uploadingCatalogDesignId === w.listingId ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : (
-                          <Upload size={14} />
-                        )}
-                        <span>
-                          {uploadingCatalogDesignId === w.listingId
-                            ? "Đang upload..."
-                            : "Upload design để tiếp tục"}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg"
-                          multiple
-                          className="hidden"
-                          disabled={uploadingCatalogDesignId === w.listingId}
-                          onChange={(e) => {
-                            void handleUploadMissingCatalogDesign(w, e.target.files);
-                            e.currentTarget.value = "";
-                          }}
-                        />
-                      </label>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <label
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400 bg-sky-50 px-2.5 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 ${
+                            uploadingCatalogDesignId === w.listingId ? "pointer-events-none opacity-60" : ""
+                          }`}
+                          title="Upload bản thiết kế cho áo sáng màu (tự đặt tên _ver sang)"
+                        >
+                          <Upload size={12} />
+                          <span>+ Ver Sáng</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg"
+                            className="hidden"
+                            disabled={uploadingCatalogDesignId === w.listingId}
+                            onChange={(e) => {
+                              void handleUploadMissingCatalogDesign(w, e.target.files, "light");
+                              e.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
+                        <label
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-500 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-slate-900 ${
+                            uploadingCatalogDesignId === w.listingId ? "pointer-events-none opacity-60" : ""
+                          }`}
+                          title="Upload bản thiết kế cho áo tối màu (tự đặt tên _ver toi)"
+                        >
+                          <Upload size={12} />
+                          <span>+ Ver Tối</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg"
+                            className="hidden"
+                            disabled={uploadingCatalogDesignId === w.listingId}
+                            onChange={(e) => {
+                              void handleUploadMissingCatalogDesign(w, e.target.files, "dark");
+                              e.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
+                        <label
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700 ${
+                            uploadingCatalogDesignId === w.listingId ? "pointer-events-none opacity-60" : ""
+                          }`}
+                          title="Chọn cùng lúc 2 file có tên chứa ver sang / ver toi (hoặc light / dark)"
+                        >
+                          {uploadingCatalogDesignId === w.listingId ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Upload size={13} />
+                          )}
+                          <span>
+                            {uploadingCatalogDesignId === w.listingId
+                              ? "Đang upload..."
+                              : "Upload cặp (2 file)"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg"
+                            multiple
+                            className="hidden"
+                            disabled={uploadingCatalogDesignId === w.listingId}
+                            onChange={(e) => {
+                              void handleUploadMissingCatalogDesign(w, e.target.files, "auto");
+                              e.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={busy || picked.length === 0}
-                      onClick={() => void handleCloneWinner(w)}
-                      className="btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
-                    >
-                      <Zap size={14} /> Lưu ({picked.length})
-                    </button>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy || picked.length === 0}
+                        onClick={() => void handleCloneWinner(w)}
+                        className="btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                      >
+                        <Zap size={14} /> Lưu ({picked.length})
+                      </button>
+                      {w.darkDesignId ? (
+                        <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                          ✓ Đủ cặp Sáng + Tối
+                        </span>
+                      ) : (
+                        <label
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/70 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100 ${
+                            uploadingCatalogDesignId === w.listingId ? "pointer-events-none opacity-60" : ""
+                          }`}
+                          title={
+                            w.designPairStatus === "dark_only"
+                              ? "Hiện mới có Ver Tối — bấm để upload thêm bản Ver Sáng"
+                              : "Hiện mới có 1 bản — bấm để upload thêm bản Ver Tối cho áo tối màu"
+                          }
+                        >
+                          {uploadingCatalogDesignId === w.listingId ? (
+                            <Loader2 size={11} className="animate-spin" />
+                          ) : (
+                            <Upload size={11} />
+                          )}
+                          <span>
+                            {w.designPairStatus === "dark_only"
+                              ? "+ Thêm Ver Sáng"
+                              : "+ Thêm Ver Tối"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg"
+                            className="hidden"
+                            disabled={uploadingCatalogDesignId === w.listingId}
+                            onChange={(e) => {
+                              void handleUploadMissingCatalogDesign(
+                                w,
+                                e.target.files,
+                                w.designPairStatus === "dark_only" ? "light" : "dark",
+                              );
+                              e.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
                   )}
                 </div>
               );

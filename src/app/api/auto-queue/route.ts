@@ -335,6 +335,37 @@ export async function GET(request: Request) {
     }),
   ]);
 
+  // Preload store designs so BOTH local listings and Shopify-only products can pair light + dark versions
+  const storeDesigns = await prisma.design.findMany({
+    where: {
+      tenantId: session.tenantId,
+      storeId: activeStore.id,
+      status: "ACTIVE",
+      deletedAt: null,
+    },
+    select: { id: true, name: true },
+    orderBy: { createdAt: "desc" },
+    take: 2000,
+  });
+  const designByBaseKey = new Map<
+    string,
+    { lightId: string | null; darkId: string | null; neutralId: string | null }
+  >();
+  for (const d of storeDesigns) {
+    const pair = extractDarkPairBase(d.name);
+    const baseKey = extractCatalogDesignBase(pair.displayName || pair.base || d.name);
+    if (!baseKey) continue;
+    const entry = designByBaseKey.get(baseKey) ?? {
+      lightId: null,
+      darkId: null,
+      neutralId: null,
+    };
+    if (pair.mode === "light" && !entry.lightId) entry.lightId = d.id;
+    else if (pair.mode === "dark" && !entry.darkId) entry.darkId = d.id;
+    else if (!entry.neutralId) entry.neutralId = d.id;
+    designByBaseKey.set(baseKey, entry);
+  }
+
   const seenWinnerKeys = new Set<string>();
   const coveredBaseKeys = new Set<string>();
   const dbWinners = activeListings
@@ -368,11 +399,21 @@ export async function GET(request: Request) {
         .map((t) => ({ id: t.id, name: t.name }));
       const sales30d =
         shopifySales30d.ok && baseKey ? shopifySales30d.salesByDesignBase.get(baseKey) : undefined;
+      const matchedLibrary = baseKey ? designByBaseKey.get(baseKey) : undefined;
+      const resolvedDarkId =
+        l.wizardDraftDesignPair?.darkDesign?.designId ??
+        (matchedLibrary?.darkId && matchedLibrary.darkId !== resolvedDesignId
+          ? matchedLibrary.darkId
+          : null);
+      const designPairStatus: "both" | "light_only" | "dark_only" | "none" = resolvedDarkId
+        ? "both"
+        : "light_only";
       return {
         listingId: l.id,
         title: l.title,
         designId: resolvedDesignId!,
-        darkDesignId: l.wizardDraftDesignPair?.darkDesign?.designId ?? null,
+        darkDesignId: resolvedDarkId,
+        designPairStatus,
         templateId: l.templateId,
         printifyProductId: l.printifyProductId,
         shopifyProductId: l.shopifyProductId,
@@ -393,36 +434,6 @@ export async function GET(request: Request) {
   // matching against the store's Design library so they can be cloned directly when artwork exists.
   const shopifyOnlyWinners: typeof dbWinners = [];
   if (shopifyCatalog.ok) {
-    const storeDesigns = await prisma.design.findMany({
-      where: {
-        tenantId: session.tenantId,
-        storeId: activeStore.id,
-        status: "ACTIVE",
-        deletedAt: null,
-      },
-      select: { id: true, name: true },
-      orderBy: { createdAt: "desc" },
-      take: 2000,
-    });
-    const designByBaseKey = new Map<
-      string,
-      { lightId: string | null; darkId: string | null; neutralId: string | null }
-    >();
-    for (const d of storeDesigns) {
-      const pair = extractDarkPairBase(d.name);
-      const baseKey = extractCatalogDesignBase(pair.displayName || pair.base || d.name);
-      if (!baseKey) continue;
-      const entry = designByBaseKey.get(baseKey) ?? {
-        lightId: null,
-        darkId: null,
-        neutralId: null,
-      };
-      if (pair.mode === "light" && !entry.lightId) entry.lightId = d.id;
-      else if (pair.mode === "dark" && !entry.darkId) entry.darkId = d.id;
-      else if (!entry.neutralId) entry.neutralId = d.id;
-      designByBaseKey.set(baseKey, entry);
-    }
-
     for (const summary of shopifyCatalog.designsByBase.values()) {
       if (coveredBaseKeys.has(summary.baseKey)) continue;
       if (summary.templateIds.size === 0) continue;
@@ -433,10 +444,19 @@ export async function GET(request: Request) {
         .filter((t) => !summary.templateIds.has(t.id))
         .map((t) => ({ id: t.id, name: t.name }));
       const matchedDesign = designByBaseKey.get(summary.baseKey);
-      const primaryDesignId =
-        matchedDesign?.lightId ?? matchedDesign?.neutralId ?? matchedDesign?.darkId ?? "";
+      const lightOrNeutralId = matchedDesign?.lightId ?? matchedDesign?.neutralId ?? null;
+      const primaryDesignId = lightOrNeutralId ?? matchedDesign?.darkId ?? "";
       const pairedDarkId =
-        matchedDesign?.lightId && matchedDesign?.darkId ? matchedDesign.darkId : null;
+        lightOrNeutralId && matchedDesign?.darkId && matchedDesign.darkId !== lightOrNeutralId
+          ? matchedDesign.darkId
+          : null;
+      const designPairStatus: "both" | "light_only" | "dark_only" | "none" = !primaryDesignId
+        ? "none"
+        : pairedDarkId
+          ? "both"
+          : !lightOrNeutralId && matchedDesign?.darkId
+            ? "dark_only"
+            : "light_only";
       const sales30d = shopifySales30d.ok
         ? shopifySales30d.salesByDesignBase.get(summary.baseKey)
         : undefined;
@@ -445,6 +465,7 @@ export async function GET(request: Request) {
         title: summary.title,
         designId: primaryDesignId,
         darkDesignId: pairedDarkId,
+        designPairStatus,
         templateId: existingTemplates[0]?.id ?? null,
         printifyProductId: null,
         shopifyProductId: summary.shopifyProductId,
