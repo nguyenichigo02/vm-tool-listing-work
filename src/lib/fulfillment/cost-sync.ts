@@ -50,13 +50,47 @@ const INKHUB_DONE_STATUSES = new Set([
   "sent-to-production",
 ]);
 
-function extractInkhubOrderCode(raw: JsonRecord): string {
-  const candidates = [raw.shopOrderLabel, raw.orderCode, raw.externalId, raw.label, raw.name];
+/**
+ * Extract ALL normalized order codes from an InkHub order payload.
+ * Printify/Manual orders (e.g. `26361138.6259`) may store the Printify ID in `orderCode`
+ * or `externalId` while `shopOrderLabel` holds `#MCxxxx` (or vice versa).
+ */
+export function extractInkhubOrderCodes(raw: JsonRecord): string[] {
+  const meta = asRec(raw.metadata);
+  const candidates = [
+    raw.shopOrderLabel,
+    raw.orderCode,
+    raw.externalId,
+    raw.label,
+    raw.name,
+    raw.printifyOrderId,
+    raw.appOrderId,
+    meta.label,
+    meta.external_id,
+    meta.app_order_id,
+    meta.order_code,
+  ];
+  const out: string[] = [];
+  const seen = new Set<string>();
   for (const c of candidates) {
-    const s = asStr(c);
-    if (s) return s;
+    const norm = normalizeOrderCode(asStr(c));
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
   }
-  return "";
+  return out;
+}
+
+function extractInkhubItemMockup(inkIt: JsonRecord): string | null {
+  const areas = Array.isArray(inkIt.printAreas) ? inkIt.printAreas : [];
+  for (const area of areas) {
+    const rec = asRec(area);
+    const url = asStr(rec.mockupUrl ?? rec.mockup_url);
+    if (/^https?:\/\//i.test(url)) return url;
+  }
+  const direct = asStr(inkIt.mockupUrl ?? inkIt.imageUrl ?? inkIt.thumbnailUrl);
+  return /^https?:\/\//i.test(direct) ? direct : null;
 }
 
 function extractInkhubPrinter(raw: JsonRecord): string {
@@ -136,22 +170,51 @@ export async function syncInkhubLiveToFfm(params: {
 
       const fromDate = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000);
 
-      // Preload candidate FFM orders within window (+14 days buffer)
+      // Preload candidate FFM orders: all orders within window PLUS all unfinished orders
+      // (NEW/ROUTED/PENDING/HAS_ISSUE) regardless of orderDate so legacy/manual orders match.
       const ffmSince = new Date(Date.now() - (daysBack + 21) * 24 * 60 * 60 * 1000);
       const ffmOrders = await prisma.ffmOrder.findMany({
         where: {
           tenantId: params.tenantId,
-          orderDate: { gte: ffmSince },
           ...(targetStore ? { storeCode: targetStore } : {}),
+          OR: [
+            { orderDate: { gte: ffmSince } },
+            {
+              items: {
+                some: {
+                  status: {
+                    in: [
+                      FfmItemStatus.NEW,
+                      FfmItemStatus.ROUTED,
+                      FfmItemStatus.PENDING,
+                      FfmItemStatus.HAS_ISSUE,
+                    ],
+                  },
+                },
+              },
+            },
+          ],
         },
         include: { items: { orderBy: { lineIndex: "asc" } } },
       });
 
       const ordersByNorm = new Map<string, typeof ffmOrders>();
+      const addOrderKey = (
+        rawKey: string | null | undefined,
+        order: (typeof ffmOrders)[number],
+      ) => {
+        const key = normalizeOrderCode(rawKey);
+        if (!key) return;
+        const list = ordersByNorm.get(key) ?? [];
+        if (!list.some((existing) => existing.id === order.id)) {
+          list.push(order);
+          ordersByNorm.set(key, list);
+        }
+      };
       for (const o of ffmOrders) {
-        const list = ordersByNorm.get(o.orderCodeNorm) ?? [];
-        list.push(o);
-        ordersByNorm.set(o.orderCodeNorm, list);
+        addOrderKey(o.orderCodeNorm, o);
+        addOrderKey(o.manualOrderCode, o);
+        addOrderKey(o.originalOrderCode, o);
       }
 
       let inkhubOrdersRead = 0;
@@ -165,7 +228,7 @@ export async function syncInkhubLiveToFfm(params: {
         let page = 1;
         let totalPages = 1;
 
-        while (page <= totalPages && page <= 15) {
+        while (page <= totalPages && page <= 20) {
           const res = await fetchInkhubOrdersPage(params.tenantId, shop.id, page, 100, {
             fromDate,
           });
@@ -177,14 +240,19 @@ export async function syncInkhubLiveToFfm(params: {
             const statusRaw = normText(asStr(raw.status));
             if (INKHUB_CANCELLED.has(statusRaw)) continue;
 
-            const codeRaw = extractInkhubOrderCode(raw);
-            const codeNorm = normalizeOrderCode(codeRaw);
-            if (!codeNorm) continue;
+            const codeNorms = extractInkhubOrderCodes(raw);
+            if (codeNorms.length === 0) continue;
 
-            const candidates = ordersByNorm.get(codeNorm) ?? [];
-            const ffmOrder =
-              (mappedStore ? candidates.find((c) => c.storeCode === mappedStore) : candidates[0]) ??
-              candidates[0];
+            let ffmOrder: (typeof ffmOrders)[number] | undefined;
+            for (const codeNorm of codeNorms) {
+              const candidates = ordersByNorm.get(codeNorm) ?? [];
+              if (candidates.length === 0) continue;
+              ffmOrder =
+                (mappedStore
+                  ? candidates.find((c) => c.storeCode === mappedStore)
+                  : candidates[0]) ?? candidates[0];
+              if (ffmOrder) break;
+            }
             if (!ffmOrder) continue;
 
             matchedOrders += 1;
@@ -207,12 +275,14 @@ export async function syncInkhubLiveToFfm(params: {
               string,
               { base: number | null; ship: number | null; total: number | null }
             >();
+            const mockupByItemId = new Map<string, string>();
 
             if (inkItems.length > 0 && ffmOrder.items.length > 0) {
               for (let idx = 0; idx < inkItems.length; idx++) {
                 const inkIt = inkItems[idx];
                 const inkSku = normText(asStr(inkIt.SKU ?? inkIt.sku));
                 const lineCost = normalizedCosts.lines[idx];
+                const mockupUrl = extractInkhubItemMockup(inkIt);
 
                 const match =
                   ffmOrder.items.find((fi) => {
@@ -224,6 +294,9 @@ export async function syncInkhubLiveToFfm(params: {
 
                 if (match) {
                   matchedIds.add(match.id);
+                  if (mockupUrl && !match.imageUrl) {
+                    mockupByItemId.set(match.id, mockupUrl);
+                  }
                   if (lineCost && lineCost.totalCents !== null) {
                     lineCostByItemId.set(match.id, {
                       base: centsToDollars(lineCost.fulfillmentCents),
@@ -275,9 +348,11 @@ export async function syncInkhubLiveToFfm(params: {
                     : item.status;
 
               const cost = lineCostByItemId.get(item.id);
+              const mockupUrl = mockupByItemId.get(item.id);
               const shouldUpdateFactory = Boolean(factory && !item.factoryCode);
               const shouldUpdateStatus = nextStatus !== item.status;
               const shouldUpdateTracking = Boolean(tracking && !item.trackingNumber);
+              const shouldUpdateImage = Boolean(mockupUrl && !item.imageUrl);
               const shouldUpdateCost = Boolean(
                 cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL",
               );
@@ -286,6 +361,7 @@ export async function syncInkhubLiveToFfm(params: {
                 !shouldUpdateFactory &&
                 !shouldUpdateStatus &&
                 !shouldUpdateTracking &&
+                !shouldUpdateImage &&
                 !shouldUpdateCost
               ) {
                 continue;
@@ -299,6 +375,7 @@ export async function syncInkhubLiveToFfm(params: {
                     : {}),
                   ...(shouldUpdateStatus ? { status: nextStatus } : {}),
                   ...(shouldUpdateTracking ? { trackingNumber: tracking } : {}),
+                  ...(shouldUpdateImage && mockupUrl ? { imageUrl: mockupUrl } : {}),
                   ...(shouldUpdateCost && cost
                     ? {
                         baseCost: cost.base,
@@ -389,13 +466,20 @@ export async function syncInkhubLiveToFfm(params: {
 }
 
 /**
- * 2. Sync CKF costs directly from CKF Google Sheet (Column Y: "Total amount").
+ * 2. Sync CKF orders & costs directly from CKF Google Sheet:
+ *    - Backfills factory = CKF and status = FF_DONE for orders already pushed on CKF Sheet
+ *    - Syncs Column Y ("Total amount") cost into DB
  */
 export async function syncCkfCostsFromSheet(params: {
   tenantId: string;
   userId: string;
   storeCode?: string;
-}): Promise<{ storesScanned: number; costsUpdated: number; rowsRead: number }> {
+}): Promise<{
+  storesScanned: number;
+  itemsUpdated: number;
+  costsUpdated: number;
+  rowsRead: number;
+}> {
   await ensureFulfillmentDefaults(params.tenantId);
   const targetStore = params.storeCode?.trim().toUpperCase() || undefined;
 
@@ -404,21 +488,28 @@ export async function syncCkfCostsFromSheet(params: {
     60_000,
     async () => {
       const { client, cred } = await getTenantSheetsContext(params.tenantId);
-      const stores = await prisma.ffmStoreConfig.findMany({
-        where: {
-          tenantId: params.tenantId,
-          isActive: true,
-          ckfTabName: { not: null },
-          ...(targetStore ? { code: targetStore } : {}),
-        },
-      });
+      const [stores, ckfFactory] = await Promise.all([
+        prisma.ffmStoreConfig.findMany({
+          where: {
+            tenantId: params.tenantId,
+            isActive: true,
+            ckfTabName: { not: null },
+            ...(targetStore ? { code: targetStore } : {}),
+          },
+        }),
+        prisma.ffmFactory.findFirst({
+          where: { tenantId: params.tenantId, code: "CKF" },
+          select: { id: true, code: true },
+        }),
+      ]);
 
       let rowsRead = 0;
+      let itemsUpdated = 0;
       let costsUpdated = 0;
 
       for (const store of stores) {
         if (!store.ckfTabName) continue;
-        const rows = await client.readRange(cred.ckfSheetId, `'${store.ckfTabName}'!A1:Z`);
+        const rows = await client.readRange(cred.ckfSheetId, `'${store.ckfTabName}'!A1:Z5000`);
         if (rows.length < 2) continue;
 
         // Detect header row (row 0 or row 1)
@@ -426,62 +517,87 @@ export async function syncCkfCostsFromSheet(params: {
         const headers = (rows[headerIdx] ?? []).map((h) => normText(h));
         const orderCol = (() => {
           const found = headers.findIndex((h) => h.includes("order") && !h.includes("date"));
-          return found >= 0 ? found : 1; // Col B fallback
+          return found >= 0 ? found : 3; // Col D fallback (matches ckf-push.ts)
         })();
         const totalCol = (() => {
           const found = headers.findIndex((h) => h.includes("total amount"));
           return found >= 0 ? found : 24; // Col Y (index 24)
         })();
 
+        const seenOrders = new Set<string>();
         const costByOrder = new Map<string, number>();
         for (let r = headerIdx + 1; r < rows.length; r++) {
           const row = rows[r];
           const codeNorm = normalizeOrderCode(row[orderCol]);
+          if (!codeNorm) continue;
+          seenOrders.add(codeNorm);
           const amount = parseMoney(row[totalCol]);
-          if (!codeNorm || amount === null || amount <= 0) continue;
-          rowsRead += 1;
-          costByOrder.set(codeNorm, (costByOrder.get(codeNorm) ?? 0) + amount);
+          if (amount !== null && amount > 0) {
+            rowsRead += 1;
+            costByOrder.set(codeNorm, (costByOrder.get(codeNorm) ?? 0) + amount);
+          }
         }
 
-        if (costByOrder.size === 0) continue;
+        if (seenOrders.size === 0) continue;
 
         const orders = await prisma.ffmOrder.findMany({
           where: {
             tenantId: params.tenantId,
             storeCode: store.code,
-            orderCodeNorm: { in: [...costByOrder.keys()] },
+            orderCodeNorm: { in: [...seenOrders] },
           },
           include: { items: true },
         });
 
         for (const order of orders) {
-          const totalAmount = costByOrder.get(order.orderCodeNorm);
-          if (!totalAmount) continue;
+          const totalAmount = costByOrder.get(order.orderCodeNorm) ?? null;
 
           const ckfItems = order.items.filter(
             (it) =>
               it.status !== FfmItemStatus.CANCELLED &&
-              (it.factoryCode === "CKF" || order.items.length === 1),
+              (it.factoryCode === "CKF" || (it.factoryCode === null && order.items.length === 1)),
           );
           if (ckfItems.length === 0) continue;
 
-          const perItem = Math.round((totalAmount / ckfItems.length) * 100) / 100;
+          const perItem =
+            totalAmount && totalAmount > 0
+              ? Math.round((totalAmount / ckfItems.length) * 100) / 100
+              : null;
+
           for (const item of ckfItems) {
-            if (item.costSource === "MANUAL") continue;
-            if (Number(item.totalCost ?? 0) === perItem && item.costSource === "CKF_SHEET") {
-              continue;
-            }
+            const shouldSetFactory = Boolean(ckfFactory && !item.factoryCode);
+            const shouldSetDone =
+              item.status === FfmItemStatus.NEW ||
+              item.status === FfmItemStatus.ROUTED ||
+              item.status === FfmItemStatus.PENDING;
+            const shouldSetCost = Boolean(
+              perItem !== null &&
+                item.costSource !== "MANUAL" &&
+                !(Number(item.totalCost ?? 0) === perItem && item.costSource === "CKF_SHEET"),
+            );
+
+            if (!shouldSetFactory && !shouldSetDone && !shouldSetCost) continue;
+
             await prisma.ffmOrderItem.update({
               where: { id: item.id },
               data: {
-                totalCost: perItem,
-                costSource: "CKF_SHEET",
-                costUpdatedAt: new Date(),
+                ...(shouldSetFactory && ckfFactory
+                  ? { factoryId: ckfFactory.id, factoryCode: ckfFactory.code }
+                  : {}),
+                ...(shouldSetDone ? { status: FfmItemStatus.FF_DONE } : {}),
+                ...(shouldSetCost && perItem !== null
+                  ? {
+                      totalCost: perItem,
+                      costSource: "CKF_SHEET",
+                      costUpdatedAt: new Date(),
+                    }
+                  : {}),
                 updatedBy: params.userId,
                 version: { increment: 1 },
               },
             });
-            costsUpdated += 1;
+            itemsUpdated += 1;
+            if (shouldSetCost) costsUpdated += 1;
           }
         }
       }
@@ -494,25 +610,27 @@ export async function syncCkfCostsFromSheet(params: {
           storeCode: targetStore ?? "ALL",
           level: "INFO",
           resultCode: "SUCCESS",
-          message: `Sync Cost CKF (${stores.length} store): đọc ${rowsRead} dòng có Total amount, cập nhật ${costsUpdated} item.`,
-          metaJson: { storesScanned: stores.length, rowsRead, costsUpdated },
+          message: `Sync CKF Sheet (${stores.length} store): cập nhật ${itemsUpdated} item (+${costsUpdated} cost từ ${rowsRead} dòng có Total amount).`,
+          metaJson: { storesScanned: stores.length, rowsRead, itemsUpdated, costsUpdated },
         },
       });
 
-      return { storesScanned: stores.length, costsUpdated, rowsRead };
+      return { storesScanned: stores.length, itemsUpdated, costsUpdated, rowsRead };
     },
   );
 }
 
 /**
- * 3. Sync Merchize Direct API costs for Merchize items not fulfilled via InkHub.
+ * 3. Sync Merchize orders & costs from both Merchize Google Sheet (Whole Order tab)
+ *    and Merchize Direct API (if token is configured).
  */
 export async function syncMerchizeCostsFromApi(params: {
   tenantId: string;
   userId: string;
   orderMonth: string;
   storeCode?: string;
-}): Promise<{ queriedOrders: number; costsUpdated: number }> {
+  allowMissingToken?: boolean;
+}): Promise<{ queriedOrders: number; itemsUpdated: number; costsUpdated: number }> {
   await ensureFulfillmentDefaults(params.tenantId);
   const targetStore = params.storeCode?.trim().toUpperCase() || undefined;
 
@@ -520,10 +638,93 @@ export async function syncMerchizeCostsFromApi(params: {
     `${params.tenantId}:merchize_cost_sync:${params.orderMonth}:${targetStore ?? "ALL"}`,
     60_000,
     async () => {
-      const cred = await prisma.ffmGoogleCredential.findUnique({
-        where: { tenantId: params.tenantId },
-      });
+      const [cred, merchizeFactory] = await Promise.all([
+        prisma.ffmGoogleCredential.findUnique({ where: { tenantId: params.tenantId } }),
+        prisma.ffmFactory.findFirst({
+          where: { tenantId: params.tenantId, code: "MERCHIZE" },
+          select: { id: true, code: true },
+        }),
+      ]);
+
+      let itemsUpdated = 0;
+      let costsUpdated = 0;
+      let queriedOrders = 0;
+
+      // Step A: Reconcile orders already present on Merchize Whole Order sheet tabs
+      if (cred?.serviceAccountJsonEnc && cred.merchizeSheetId) {
+        try {
+          const { client } = await getTenantSheetsContext(params.tenantId);
+          const stores = await prisma.ffmStoreConfig.findMany({
+            where: {
+              tenantId: params.tenantId,
+              isActive: true,
+              merchizeWholeTab: { not: null },
+              ...(targetStore ? { code: targetStore } : {}),
+            },
+          });
+
+          for (const store of stores) {
+            if (!store.merchizeWholeTab) continue;
+            const rows = await client.readRange(
+              cred.merchizeSheetId,
+              `'${store.merchizeWholeTab}'!A2:B5000`,
+            );
+            const wholeCodes = new Set<string>();
+            for (const row of rows) {
+              const code = normalizeOrderCode(row[0] || row[1]);
+              if (code) wholeCodes.add(code);
+            }
+            if (wholeCodes.size === 0) continue;
+
+            const sheetOrders = await prisma.ffmOrder.findMany({
+              where: {
+                tenantId: params.tenantId,
+                storeCode: store.code,
+                orderCodeNorm: { in: [...wholeCodes] },
+              },
+              include: { items: true },
+            });
+
+            for (const order of sheetOrders) {
+              for (const item of order.items) {
+                if (item.status === FfmItemStatus.CANCELLED) continue;
+                const eligible =
+                  item.factoryCode === "MERCHIZE" ||
+                  (item.factoryCode === null && order.items.length === 1);
+                if (!eligible) continue;
+
+                const shouldSetFactory = Boolean(merchizeFactory && !item.factoryCode);
+                const shouldSetDone =
+                  item.status === FfmItemStatus.NEW ||
+                  item.status === FfmItemStatus.ROUTED ||
+                  item.status === FfmItemStatus.PENDING;
+
+                if (!shouldSetFactory && !shouldSetDone) continue;
+
+                await prisma.ffmOrderItem.update({
+                  where: { id: item.id },
+                  data: {
+                    ...(shouldSetFactory && merchizeFactory
+                      ? { factoryId: merchizeFactory.id, factoryCode: merchizeFactory.code }
+                      : {}),
+                    ...(shouldSetDone ? { status: FfmItemStatus.FF_DONE } : {}),
+                    updatedBy: params.userId,
+                    version: { increment: 1 },
+                  },
+                });
+                itemsUpdated += 1;
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: continue to Merchize Direct API if configured
+        }
+      }
+
       if (!cred?.merchizeApiTokenEnc) {
+        if (params.allowMissingToken) {
+          return { queriedOrders, itemsUpdated, costsUpdated };
+        }
         throw new Error(
           "Chưa cấu hình Merchize Access Token. Vui lòng vào tab Cấu hình để nhập token Merchize.",
         );
@@ -535,13 +736,16 @@ export async function syncMerchizeCostsFromApi(params: {
         "https://bo-group-1-2.merchize.com/bo-api/order/external/orders/list"
       ).replace(/\/$/, "");
 
-      // Find MERCHIZE items missing cost (not from InkHub)
+      // Find MERCHIZE items missing cost AND unassigned NEW items in target month
       const candidates = await prisma.ffmOrderItem.findMany({
         where: {
           tenantId: params.tenantId,
-          factoryCode: "MERCHIZE",
           status: { not: FfmItemStatus.CANCELLED },
-          OR: [{ totalCost: null }, { totalCost: 0 }],
+          OR: [
+            { factoryCode: "MERCHIZE", totalCost: null },
+            { factoryCode: "MERCHIZE", totalCost: 0 },
+            { factoryCode: null, status: { in: [FfmItemStatus.NEW, FfmItemStatus.PENDING] } },
+          ],
           order: {
             tenantId: params.tenantId,
             orderMonth: params.orderMonth,
@@ -552,7 +756,7 @@ export async function syncMerchizeCostsFromApi(params: {
       });
 
       if (candidates.length === 0) {
-        return { queriedOrders: 0, costsUpdated: 0 };
+        return { queriedOrders, itemsUpdated, costsUpdated };
       }
 
       const byOrderCode = new Map<string, typeof candidates>();
@@ -564,7 +768,7 @@ export async function syncMerchizeCostsFromApi(params: {
       }
 
       const orderCodes = [...byOrderCode.keys()];
-      let costsUpdated = 0;
+      queriedOrders = orderCodes.length;
 
       // Query in chunks of 50
       for (let i = 0; i < orderCodes.length; i += 50) {
@@ -620,28 +824,55 @@ export async function syncMerchizeCostsFromApi(params: {
             (total !== null && shipping !== null
               ? Math.max(0, Math.round((total - shipping) * 100) / 100)
               : null);
+          const tracking = asStr(mo.tracking_number ?? mo.tracking_code ?? mo.tracking);
 
-          if (total === null || total <= 0) continue;
-
-          const perTotal = Math.round((total / items.length) * 100) / 100;
+          const hasCost = total !== null && total > 0;
+          const perTotal = hasCost ? Math.round((total / items.length) * 100) / 100 : null;
           const perBase = base !== null ? Math.round((base / items.length) * 100) / 100 : null;
           const perShip =
             shipping !== null ? Math.round((shipping / items.length) * 100) / 100 : null;
 
           for (const item of items) {
+            const shouldSetFactory = Boolean(merchizeFactory && !item.factoryCode);
+            const shouldSetTracking = Boolean(tracking && !item.trackingNumber);
+            const nextStatus =
+              tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
+                ? FfmItemStatus.TRACKING_UPDATED
+                : item.status === FfmItemStatus.NEW ||
+                    item.status === FfmItemStatus.ROUTED ||
+                    item.status === FfmItemStatus.PENDING
+                  ? FfmItemStatus.FF_DONE
+                  : item.status;
+            const shouldSetStatus = nextStatus !== item.status;
+            const shouldSetCost = Boolean(perTotal !== null && item.costSource !== "MANUAL");
+
+            if (!shouldSetFactory && !shouldSetStatus && !shouldSetTracking && !shouldSetCost) {
+              continue;
+            }
+
             await prisma.ffmOrderItem.update({
               where: { id: item.id },
               data: {
-                baseCost: perBase,
-                shippingCost: perShip,
-                totalCost: perTotal,
-                costSource: "MERCHIZE_API",
-                costUpdatedAt: new Date(),
+                ...(shouldSetFactory && merchizeFactory
+                  ? { factoryId: merchizeFactory.id, factoryCode: merchizeFactory.code }
+                  : {}),
+                ...(shouldSetStatus ? { status: nextStatus } : {}),
+                ...(shouldSetTracking ? { trackingNumber: tracking } : {}),
+                ...(shouldSetCost && perTotal !== null
+                  ? {
+                      baseCost: perBase,
+                      shippingCost: perShip,
+                      totalCost: perTotal,
+                      costSource: "MERCHIZE_API",
+                      costUpdatedAt: new Date(),
+                    }
+                  : {}),
                 updatedBy: params.userId,
                 version: { increment: 1 },
               },
             });
-            costsUpdated += 1;
+            itemsUpdated += 1;
+            if (shouldSetCost) costsUpdated += 1;
           }
         }
       }
@@ -654,14 +885,83 @@ export async function syncMerchizeCostsFromApi(params: {
           storeCode: targetStore ?? "ALL",
           level: "INFO",
           resultCode: "SUCCESS",
-          message: `Sync Cost Merchize API (${params.orderMonth}): kiểm tra ${orderCodes.length} đơn, cập nhật ${costsUpdated} item.`,
-          metaJson: { queriedOrders: orderCodes.length, costsUpdated },
+          message: `Sync Merchize (${params.orderMonth}): kiểm tra ${queriedOrders} đơn, cập nhật ${itemsUpdated} item (+${costsUpdated} cost).`,
+          metaJson: { queriedOrders, itemsUpdated, costsUpdated },
         },
       });
 
-      return { queriedOrders: orderCodes.length, costsUpdated };
+      return { queriedOrders, itemsUpdated, costsUpdated };
     },
   );
+}
+
+/**
+ * 3b. Unified one-click reconciliation across InkHub Live (Printify/Beeful/Dreamship),
+ *     CKF Google Sheet, and Merchize (Sheet + Direct API).
+ */
+export async function reconcileAllFulfillmentSources(params: {
+  tenantId: string;
+  userId: string;
+  orderMonth: string;
+  storeCode?: string;
+  daysBack?: number;
+}) {
+  const daysBack = Math.min(60, Math.max(1, params.daysBack ?? 30));
+
+  let inkhub: Awaited<ReturnType<typeof syncInkhubLiveToFfm>> | null = null;
+  let inkhubError: string | null = null;
+  try {
+    inkhub = await syncInkhubLiveToFfm({
+      tenantId: params.tenantId,
+      userId: params.userId,
+      daysBack,
+      storeCode: params.storeCode,
+    });
+  } catch (err) {
+    inkhubError = err instanceof Error ? err.message : "Lỗi đồng bộ InkHub";
+  }
+
+  let ckf: Awaited<ReturnType<typeof syncCkfCostsFromSheet>> | null = null;
+  let ckfError: string | null = null;
+  try {
+    ckf = await syncCkfCostsFromSheet({
+      tenantId: params.tenantId,
+      userId: params.userId,
+      storeCode: params.storeCode,
+    });
+  } catch (err) {
+    ckfError = err instanceof Error ? err.message : "Lỗi đồng bộ CKF Sheet";
+  }
+
+  let merchize: Awaited<ReturnType<typeof syncMerchizeCostsFromApi>> | null = null;
+  let merchizeError: string | null = null;
+  try {
+    merchize = await syncMerchizeCostsFromApi({
+      tenantId: params.tenantId,
+      userId: params.userId,
+      orderMonth: params.orderMonth,
+      storeCode: params.storeCode,
+      allowMissingToken: true,
+    });
+  } catch (err) {
+    merchizeError = err instanceof Error ? err.message : "Lỗi đồng bộ Merchize";
+  }
+
+  const totalItemsUpdated =
+    (inkhub?.itemsUpdated ?? 0) + (ckf?.itemsUpdated ?? 0) + (merchize?.itemsUpdated ?? 0);
+  const totalCostsUpdated =
+    (inkhub?.costsUpdated ?? 0) + (ckf?.costsUpdated ?? 0) + (merchize?.costsUpdated ?? 0);
+
+  return {
+    totalItemsUpdated,
+    totalCostsUpdated,
+    inkhub,
+    inkhubError,
+    ckf,
+    ckfError,
+    merchize,
+    merchizeError,
+  };
 }
 
 /**

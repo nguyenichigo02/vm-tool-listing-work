@@ -470,12 +470,23 @@ export async function enrichExistingOrdersFromShopify(params: {
   scannedOrders: number;
   ordersUpdated: number;
   itemsUpdated: number;
+  itemsCreated: number;
 }> {
   await ensureFulfillmentDefaults(params.tenantId);
   const storeCode = params.storeCode.toUpperCase();
 
   return withFulfillmentLock(`${params.tenantId}:ffm_enrich:${storeCode}`, 60_000, async () => {
-    const { client } = await getFfmShopifyClient(params.tenantId, storeCode);
+    const [{ client }, cfg, factories] = await Promise.all([
+      getFfmShopifyClient(params.tenantId, storeCode),
+      prisma.ffmStoreConfig.findUnique({
+        where: { tenantId_code: { tenantId: params.tenantId, code: storeCode } },
+      }),
+      prisma.ffmFactory.findMany({
+        where: { tenantId: params.tenantId, isActive: true },
+      }),
+    ]);
+    const factoryByCode = new Map(factories.map((f) => [f.code, f]));
+
     const daysBack = Math.min(60, Math.max(1, params.daysBack ?? 21));
     const sinceIso = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
     const queryStr = `created_at:>='${sinceIso}' -status:cancelled`;
@@ -489,9 +500,17 @@ export async function enrichExistingOrdersFromShopify(params: {
         shopifyTotalQty: number;
         lineItems: Array<{
           id: string;
+          name: string;
           nameNorm: string;
+          parsedTitle: string;
           parsedTitleNorm: string;
+          color: string | null;
+          size: string | null;
+          sku: string | null;
+          quantity: number;
           imageUrl: string | null;
+          personalizeText: string | null;
+          autoFactoryCode: string | null;
         }>;
       }
     >();
@@ -520,12 +539,26 @@ export async function enrichExistingOrdersFromShopify(params: {
           orderDate: createdAt,
           orderMonth: toLosAngelesMonth(createdAt),
           shopifyTotalQty,
-          lineItems: validLines.map((li) => ({
-            id: li.id,
-            nameNorm: normText(li.name),
-            parsedTitleNorm: normText(parseItemTitle(li.name).parsedTitle),
-            imageUrl: li.image?.url?.trim() || null,
-          })),
+          lineItems: validLines.map((li) => {
+            const parsed = parseItemTitle(li.name);
+            const personalizeParts = (li.customAttributes ?? [])
+              .filter((a) => a.value && a.value.trim().length > 0 && !a.key.startsWith("_"))
+              .map((a) => `${a.key}: ${a.value?.trim()}`);
+            return {
+              id: li.id,
+              name: li.name,
+              nameNorm: normText(li.name),
+              parsedTitle: parsed.parsedTitle,
+              parsedTitleNorm: normText(parsed.parsedTitle),
+              color: parsed.color,
+              size: parsed.size,
+              sku: li.sku?.trim() || null,
+              quantity: li.currentQuantity,
+              imageUrl: li.image?.url?.trim() || null,
+              personalizeText: personalizeParts.join(" | ") || null,
+              autoFactoryCode: cfg?.ckfTabName && isCkfAutoTitle(li.name) ? "CKF" : null,
+            };
+          }),
         });
       }
 
@@ -534,7 +567,7 @@ export async function enrichExistingOrdersFromShopify(params: {
     }
 
     if (fetched.size === 0) {
-      return { storeCode, scannedOrders: 0, ordersUpdated: 0, itemsUpdated: 0 };
+      return { storeCode, scannedOrders: 0, ordersUpdated: 0, itemsUpdated: 0, itemsCreated: 0 };
     }
 
     const dbOrders = await prisma.ffmOrder.findMany({
@@ -549,6 +582,9 @@ export async function enrichExistingOrdersFromShopify(params: {
           select: {
             id: true,
             lineIndex: true,
+            status: true,
+            quantity: true,
+            sku: true,
             itemTitle: true,
             parsedTitle: true,
             imageUrl: true,
@@ -560,6 +596,7 @@ export async function enrichExistingOrdersFromShopify(params: {
 
     let ordersUpdated = 0;
     let itemsUpdated = 0;
+    let itemsCreated = 0;
 
     for (const dbOrder of dbOrders) {
       const sh = fetched.get(dbOrder.orderCodeNorm);
@@ -585,30 +622,87 @@ export async function enrichExistingOrdersFromShopify(params: {
         ordersUpdated += 1;
       }
 
+      const usedLineIds = new Set<string>();
+      for (const dbItem of dbOrder.items) {
+        if (dbItem.shopifyLineItemId) {
+          usedLineIds.add(dbItem.shopifyLineItemId);
+        }
+      }
+
       for (let i = 0; i < dbOrder.items.length; i += 1) {
         const dbItem = dbOrder.items[i];
-        if (dbItem.imageUrl && dbItem.shopifyLineItemId) continue;
-
         const dbTitleNorm = normText(dbItem.itemTitle);
         const dbParsedNorm = normText(dbItem.parsedTitle);
-        const matchedLine =
-          sh.lineItems.find((li) => li.nameNorm === dbTitleNorm) ??
-          sh.lineItems.find((li) => li.parsedTitleNorm === dbParsedNorm) ??
-          (sh.lineItems.length === dbOrder.items.length ? sh.lineItems[i] : sh.lineItems[0]);
+
+        const matchedLine = dbItem.shopifyLineItemId
+          ? sh.lineItems.find((li) => li.id === dbItem.shopifyLineItemId)
+          : (sh.lineItems.find((li) => !usedLineIds.has(li.id) && li.nameNorm === dbTitleNorm) ??
+            sh.lineItems.find(
+              (li) => !usedLineIds.has(li.id) && li.parsedTitleNorm === dbParsedNorm,
+            ) ??
+            sh.lineItems.find((li) => !usedLineIds.has(li.id)));
 
         if (!matchedLine) continue;
+        usedLineIds.add(matchedLine.id);
+
         const nextImage = dbItem.imageUrl ?? matchedLine.imageUrl;
         const nextLineId = dbItem.shopifyLineItemId ?? matchedLine.id;
-        if (nextImage === dbItem.imageUrl && nextLineId === dbItem.shopifyLineItemId) continue;
+        const nextSku = dbItem.sku ?? matchedLine.sku;
+        if (
+          nextImage === dbItem.imageUrl &&
+          nextLineId === dbItem.shopifyLineItemId &&
+          nextSku === dbItem.sku
+        ) {
+          continue;
+        }
 
         await prisma.ffmOrderItem.update({
           where: { id: dbItem.id },
           data: {
             imageUrl: nextImage,
             shopifyLineItemId: nextLineId,
+            sku: nextSku,
           },
         });
         itemsUpdated += 1;
+      }
+
+      // Backfill missing Shopify line items (e.g. legacy Sheet only had 1 of 3 items)
+      const dbActiveQty = dbOrder.items
+        .filter((it) => it.status !== FfmItemStatus.CANCELLED)
+        .reduce((sum, it) => sum + (it.quantity || 1), 0);
+
+      if (dbActiveQty < sh.shopifyTotalQty) {
+        let nextLineIndex = dbOrder.items.reduce((max, it) => Math.max(max, it.lineIndex), -1) + 1;
+
+        for (const li of sh.lineItems) {
+          if (usedLineIds.has(li.id)) continue;
+          const autoFac = li.autoFactoryCode
+            ? (factoryByCode.get(li.autoFactoryCode) ?? null)
+            : null;
+          await prisma.ffmOrderItem.create({
+            data: {
+              tenantId: params.tenantId,
+              orderId: dbOrder.id,
+              lineIndex: nextLineIndex,
+              shopifyLineItemId: li.id,
+              factoryId: autoFac?.id ?? null,
+              factoryCode: autoFac?.code ?? null,
+              status: autoFac ? FfmItemStatus.ROUTED : FfmItemStatus.NEW,
+              itemTitle: li.name,
+              parsedTitle: li.parsedTitle,
+              color: li.color,
+              size: li.size,
+              sku: li.sku,
+              quantity: li.quantity,
+              imageUrl: li.imageUrl,
+              personalizeText: li.personalizeText,
+              updatedBy: params.userId,
+            },
+          });
+          nextLineIndex += 1;
+          itemsCreated += 1;
+        }
       }
     }
 
@@ -620,8 +714,14 @@ export async function enrichExistingOrdersFromShopify(params: {
         storeCode,
         level: "INFO",
         resultCode: "SUCCESS",
-        message: `Làm giàu từ Shopify (${storeCode}, ${daysBack} ngày): quét ${fetched.size} đơn, cập nhật ngày/SL cho ${ordersUpdated} đơn và ảnh cho ${itemsUpdated} dòng.`,
-        metaJson: { scannedOrders: fetched.size, ordersUpdated, itemsUpdated, daysBack },
+        message: `Làm giàu từ Shopify (${storeCode}, ${daysBack} ngày): quét ${fetched.size} đơn, cập nhật ${ordersUpdated} đơn, cập nhật ảnh ${itemsUpdated} dòng, bổ sung ${itemsCreated} dòng item còn thiếu.`,
+        metaJson: {
+          scannedOrders: fetched.size,
+          ordersUpdated,
+          itemsUpdated,
+          itemsCreated,
+          daysBack,
+        },
       },
     });
 
@@ -630,6 +730,7 @@ export async function enrichExistingOrdersFromShopify(params: {
       scannedOrders: fetched.size,
       ordersUpdated,
       itemsUpdated,
+      itemsCreated,
     };
   });
 }

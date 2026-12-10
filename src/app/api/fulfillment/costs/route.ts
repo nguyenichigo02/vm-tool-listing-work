@@ -3,13 +3,14 @@ import { z } from "zod";
 import { recordFulfillmentAudit, requireFulfillmentAccess } from "@/lib/fulfillment/auth";
 import {
   getMonthlyCostReport,
+  reconcileAllFulfillmentSources,
   syncCkfCostsFromSheet,
   syncInkhubLiveToFfm,
   syncMerchizeCostsFromApi,
 } from "@/lib/fulfillment/cost-sync";
 
 const syncCostSchema = z.object({
-  source: z.enum(["inkhub_live", "ckf_sheet", "merchize_api"]),
+  source: z.enum(["inkhub_live", "ckf_sheet", "merchize_api", "reconcile_all"]),
   orderMonth: z
     .string()
     .regex(/^\d{4}-\d{2}$/)
@@ -63,7 +64,15 @@ export async function POST(request: Request) {
       `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
     let result: unknown;
-    if (parsed.data.source === "inkhub_live") {
+    if (parsed.data.source === "reconcile_all") {
+      result = await reconcileAllFulfillmentSources({
+        tenantId: auth.session.tenantId,
+        userId: auth.session.userId,
+        orderMonth,
+        daysBack: parsed.data.daysBack ?? 30,
+        storeCode: parsed.data.storeCode,
+      });
+    } else if (parsed.data.source === "inkhub_live") {
       result = await syncInkhubLiveToFfm({
         tenantId: auth.session.tenantId,
         userId: auth.session.userId,

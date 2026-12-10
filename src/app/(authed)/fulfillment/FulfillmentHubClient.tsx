@@ -65,11 +65,11 @@ export default function FulfillmentHubClient({
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [liveSyncingInkhub, setLiveSyncingInkhub] = useState(false);
 
-  // Filters (default to NEEDS_FF so unfinished/new orders appear first)
+  // Filters (default to All orders sorted with Needs FF first)
   const [storeFilter, setStoreFilter] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
   const [factoryFilter, setFactoryFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("NEEDS_FF");
+  const [statusFilter, setStatusFilter] = useState("");
   const [sortBy, setSortBy] = useState<"priority" | "newest" | "order_desc" | "oldest">("priority");
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -217,20 +217,33 @@ export default function FulfillmentHubClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          source: "inkhub_live",
-          daysBack: 21,
+          source: "reconcile_all",
+          daysBack: 30,
+          ...(monthFilter ? { orderMonth: monthFilter } : {}),
           ...(storeFilter ? { storeCode: storeFilter } : {}),
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Đồng bộ InkHub Live thất bại");
+      if (!res.ok) throw new Error(data.error || "Đối soát tự động thất bại");
       const r = data.result;
+      const parts: string[] = [];
+      if (r.inkhub) {
+        parts.push(
+          `InkHub/Printify: ${r.inkhub.itemsUpdated} dòng (+${r.inkhub.costsUpdated} cost)`,
+        );
+      }
+      if (r.ckf) {
+        parts.push(`CKF: ${r.ckf.itemsUpdated} dòng (+${r.ckf.costsUpdated} cost)`);
+      }
+      if (r.merchize) {
+        parts.push(`Merchize: ${r.merchize.itemsUpdated} dòng (+${r.merchize.costsUpdated} cost)`);
+      }
       toast.success(
-        `InkHub Live: khớp ${r.matchedOrders} đơn, cập nhật ${r.itemsUpdated} dòng (+${r.costsUpdated} cost, ${r.missingItemFlagged} cảnh báo thiếu item).`,
+        `Đã tự động đối soát (${r.totalItemsUpdated} dòng cập nhật): ${parts.join(" · ") || "Không có thay đổi mới"}.`,
       );
       await loadOrders();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lỗi đồng bộ InkHub Live");
+      toast.error(err instanceof Error ? err.message : "Lỗi đối soát tự động");
     } finally {
       setLiveSyncingInkhub(false);
     }
@@ -294,7 +307,7 @@ export default function FulfillmentHubClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Lỗi đồng bộ ngày & ảnh từ Shopify");
       toast.success(
-        `Shopify (${syncStore}): đã quét ${data.scannedOrders} đơn, cập nhật ngày/SL cho ${data.ordersUpdated} đơn và ảnh cho ${data.itemsUpdated} dòng.`,
+        `Shopify (${syncStore}): đã quét ${data.scannedOrders} đơn, cập nhật ${data.ordersUpdated} đơn, cập nhật ảnh ${data.itemsUpdated} dòng${data.itemsCreated ? `, bổ sung ${data.itemsCreated} item còn thiếu` : ""}.`,
       );
       await loadOrders();
     } catch (err) {
@@ -390,8 +403,8 @@ export default function FulfillmentHubClient({
         <div>
           <h1 className="text-xl font-bold tracking-tight">Fulfillment Hub</h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Điều phối đa store – đa xưởng chuẩn hóa (thay Tool FF &amp; VMG SHOPIFY FFM) · Đang đăng
-            nhập: <span className="font-mono">{userEmail}</span>
+            Điều phối đa store – đa xưởng chuẩn hóa · Tự động sync tất cả store mỗi 30 phút · Đang
+            đăng nhập: <span className="font-mono">{userEmail}</span>
           </p>
         </div>
 
@@ -438,6 +451,20 @@ export default function FulfillmentHubClient({
             return (
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter("");
+                      setPage(1);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition border ${
+                      statusFilter === ""
+                        ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                        : "border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-emerald-400"
+                    }`}
+                  >
+                    Tất cả đơn: {allCount}
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -497,20 +524,6 @@ export default function FulfillmentHubClient({
                     }`}
                   >
                     <DollarSign size={12} /> Thiếu Cost: {missingCostCount}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStatusFilter("");
-                      setPage(1);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition border ${
-                      statusFilter === ""
-                        ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
-                        : "border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    Tất cả đơn: {allCount}
                   </button>
                   <span className="text-[11px] text-[var(--text-secondary)] ml-auto">
                     Bấm vào bất kỳ ô trạng thái bên dưới để lọc nhanh
@@ -603,14 +616,14 @@ export default function FulfillmentHubClient({
               disabled={liveSyncingInkhub}
               onClick={() => void handleLiveInkhubSync()}
               className="btn btn-secondary text-xs flex items-center gap-1.5"
-              title="Tự động kéo trạng thái FF Done, Xưởng, Tracking, Cost và kiểm tra thiếu item trực tiếp từ InkHub API"
+              title="Tự động đối soát và điền Xưởng, Trạng thái FF Done, Tracking, Ảnh và Cost từ InkHub (Printify/Beeful/Dreamship), CKF Sheet và Merchize"
             >
               {liveSyncingInkhub ? (
                 <Loader2 size={13} className="animate-spin" />
               ) : (
                 <RefreshCw size={13} />
               )}
-              Sync InkHub Live (Trạng thái + Cost)
+              Đối soát tự động (InkHub · CKF · Merchize)
             </button>
 
             <button
