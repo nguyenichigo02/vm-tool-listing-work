@@ -1,11 +1,18 @@
-import { FfmIssueTag, FfmItemStatus } from "@prisma/client";
+import { FfmIssueTag, FfmItemStatus, FfmOrderKind } from "@prisma/client";
 import { decrypt } from "@/lib/crypto/envelope";
 import { prisma } from "@/lib/db";
 import { normalizeInkhubOrderCosts } from "@/lib/inkhub/costs";
 import { fetchInkhubOrdersPage, fetchInkhubShopStats } from "@/lib/inkhub/orders-client";
 import { ensureFulfillmentDefaults, getTenantSheetsContext } from "./bootstrap";
 import { withFulfillmentLock } from "./lock";
-import { isColorMatch, normalizeOrderCode, normText, resolveFactory } from "./normalize";
+import {
+  isColorMatch,
+  normalizeOrderCode,
+  normalizeSizeKey,
+  normText,
+  parseInkhubSkus,
+  resolveFactory,
+} from "./normalize";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -61,6 +68,7 @@ export function extractInkhubOrderCodes(raw: JsonRecord): string[] {
   const meta = asRec(raw.metadata);
   const candidates = [
     raw.shopOrderLabel,
+    raw.code,
     raw.orderCode,
     raw.externalId,
     raw.label,
@@ -82,6 +90,127 @@ export function extractInkhubOrderCodes(raw: JsonRecord): string[] {
     }
   }
   return out;
+}
+
+export interface InkhubRecipientInfo {
+  customerName: string;
+  zip5: string;
+  phoneDigits: string;
+  address1: string;
+}
+
+function digitsOnly(raw: string): string {
+  return raw.replace(/\D+/g, "");
+}
+
+function normalizeZip5(raw: string): string {
+  const cleaned = raw.trim().toUpperCase();
+  const us = cleaned.match(/^(\d{5})/);
+  return us ? us[1] : cleaned;
+}
+
+export function extractInkhubRecipient(raw: JsonRecord): InkhubRecipientInfo {
+  const meta = asRec(raw.metadata);
+  const addrTo = asRec(meta.address_to);
+  const ship = asRec(raw.shippingAddress ?? raw.shippingInfo ?? raw.shipping ?? raw.address);
+  const cust = asRec(raw.customer);
+
+  const firstLast = [
+    asStr(ship.firstName ?? ship.first_name ?? addrTo.first_name ?? cust.firstName),
+    asStr(ship.lastName ?? ship.last_name ?? addrTo.last_name ?? cust.lastName),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+
+  const customerName =
+    asStr(
+      ship.name ??
+        ship.fullName ??
+        ship.full_name ??
+        raw.customerName ??
+        raw.fullName ??
+        raw.recipientName ??
+        cust.name,
+    ) || firstLast;
+
+  const zipRaw = asStr(
+    ship.zip ??
+      ship.zipCode ??
+      ship.postalCode ??
+      ship.postal_code ??
+      addrTo.zip ??
+      raw.zip ??
+      raw.postalCode,
+  );
+
+  const phoneRaw = asStr(
+    ship.phone ?? addrTo.phone ?? raw.phone ?? raw.customerPhone ?? cust.phone,
+  );
+
+  const address1 = asStr(
+    ship.address1 ?? ship.address ?? ship.street ?? addrTo.address1 ?? raw.address1,
+  );
+
+  return {
+    customerName: normText(customerName),
+    zip5: normalizeZip5(zipRaw),
+    phoneDigits: digitsOnly(phoneRaw),
+    address1: normText(address1),
+  };
+}
+
+export function isSameRecipientForSplitOrder(
+  ink: InkhubRecipientInfo,
+  ffm: { customerName: string; zip: string; phone: string | null; address1: string },
+): boolean {
+  if (!ink.customerName || normText(ffm.customerName) !== ink.customerName) {
+    return false;
+  }
+  const ffmZip5 = normalizeZip5(ffm.zip || "");
+  if (ink.zip5 && ffmZip5 && ink.zip5 === ffmZip5) return true;
+
+  const ffmPhone = digitsOnly(ffm.phone ?? "");
+  if (
+    ink.phoneDigits.length >= 7 &&
+    ffmPhone.length >= 7 &&
+    ink.phoneDigits.slice(-7) === ffmPhone.slice(-7)
+  ) {
+    return true;
+  }
+
+  const ffmAddr = normText(ffm.address1);
+  if (ink.address1 && ffmAddr && (ink.address1 === ffmAddr || ffmAddr.includes(ink.address1))) {
+    return true;
+  }
+
+  return false;
+}
+
+export function doesInkhubSkuMatchFfmItem(
+  inkSkuRaw: string,
+  ffmItem: { sku: string | null; color: string | null; size: string | null },
+): boolean {
+  const inkSku = normText(inkSkuRaw);
+  if (!inkSku) return false;
+  if (ffmItem.sku && normText(ffmItem.sku) === inkSku) return true;
+
+  const parsed = parseInkhubSkus(inkSkuRaw)[0];
+  if (!parsed) {
+    return Boolean(ffmItem.color && isColorMatch(ffmItem.color, inkSku));
+  }
+
+  const ffmSize = normalizeSizeKey(ffmItem.size);
+  const inkSize = normalizeSizeKey(parsed.size);
+  const sizeMatches = !ffmSize || !inkSize || ffmSize === inkSize;
+
+  if (ffmItem.color && parsed.color) {
+    return isColorMatch(ffmItem.color, parsed.color) && sizeMatches;
+  }
+  if (ffmItem.color && isColorMatch(ffmItem.color, inkSku)) {
+    return sizeMatches;
+  }
+  return Boolean(ffmSize && inkSize && ffmSize === inkSize);
 }
 
 function extractInkhubItemMockup(inkIt: JsonRecord): string | null {
@@ -224,6 +353,12 @@ export async function syncInkhubLiveToFfm(params: {
       let itemsUpdated = 0;
       let costsUpdated = 0;
       let missingItemFlagged = 0;
+      const splitCandidates: Array<{
+        mappedStore: string | null;
+        primaryCode: string;
+        statusRaw: string;
+        raw: JsonRecord;
+      }> = [];
 
       for (const shop of targetShops) {
         const mappedStore = resolveStoreCode(shop.label);
@@ -245,6 +380,8 @@ export async function syncInkhubLiveToFfm(params: {
             const codeNorms = extractInkhubOrderCodes(raw);
             if (codeNorms.length === 0) continue;
 
+            const isManualDotOrder = codeNorms.some((c) => /^\d+\.\d+$/.test(c));
+
             let ffmOrder: (typeof ffmOrders)[number] | undefined;
             for (const codeNorm of codeNorms) {
               const candidates = ordersByNorm.get(codeNorm) ?? [];
@@ -255,6 +392,18 @@ export async function syncInkhubLiveToFfm(params: {
                   : candidates[0]) ?? candidates[0];
               if (ffmOrder) break;
             }
+
+            // Collect manual split orders (e.g. 19831287.38989) or unmatched InkHub orders
+            // for Pass 2 split-order reconciliation onto parent Shopify NORMAL orders.
+            if (!ffmOrder || ffmOrder.orderKind !== FfmOrderKind.NORMAL || isManualDotOrder) {
+              splitCandidates.push({
+                mappedStore,
+                primaryCode: codeNorms[0],
+                statusRaw,
+                raw,
+              });
+            }
+
             if (!ffmOrder) continue;
 
             matchedOrders += 1;
@@ -407,6 +556,13 @@ export async function syncInkhubLiveToFfm(params: {
 
               itemsUpdated += 1;
               if (shouldUpdateCost) costsUpdated += 1;
+              if (shouldUpdateFactory && factory) {
+                item.factoryId = factory.id;
+                item.factoryCode = factory.code;
+              }
+              if (shouldUpdateStatus) item.status = nextStatus;
+              if (shouldUpdateTracking) item.trackingNumber = tracking;
+              if (item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC) item.issueTag = null;
             }
 
             // Missing-item audit: exclude items routed to non-InkHub factories (CKF / MERCHIZE / CJ)
@@ -482,6 +638,173 @@ export async function syncInkhubLiveToFfm(params: {
                 }
               }
             }
+          }
+        }
+      }
+
+      // Pass 2: Reconcile split/manual InkHub orders (e.g. 19831287.38989 on Mechanize/Printify)
+      // onto still-unfinished items of their parent Shopify NORMAL order (e.g. #TM39231)
+      // using strict store + recipient name + zip/phone/address + SKU/color/size matching.
+      const normalOrdersWithOpenItems = ffmOrders.filter(
+        (o) =>
+          o.orderKind === FfmOrderKind.NORMAL &&
+          o.items.some(
+            (it) =>
+              it.status === FfmItemStatus.NEW ||
+              it.status === FfmItemStatus.ROUTED ||
+              it.status === FfmItemStatus.PENDING ||
+              it.status === FfmItemStatus.HAS_ISSUE,
+          ),
+      );
+
+      for (const cand of splitCandidates) {
+        if (normalOrdersWithOpenItems.length === 0) break;
+        const recipient = extractInkhubRecipient(cand.raw);
+        if (!recipient.customerName) continue;
+
+        const inkCreatedRaw = asStr(cand.raw.createdAt ?? cand.raw.updatedAt);
+        const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
+
+        const parentOrder = normalOrdersWithOpenItems.find((o) => {
+          if (cand.mappedStore && o.storeCode !== cand.mappedStore) return false;
+          if (!isSameRecipientForSplitOrder(recipient, o)) return false;
+          if (Number.isFinite(inkDateMs)) {
+            const diffDays = Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
+            if (diffDays > 14) return false;
+          }
+          return o.items.some(
+            (it) =>
+              it.status === FfmItemStatus.NEW ||
+              it.status === FfmItemStatus.ROUTED ||
+              it.status === FfmItemStatus.PENDING ||
+              it.status === FfmItemStatus.HAS_ISSUE,
+          );
+        });
+        if (!parentOrder) continue;
+
+        const printerRaw = extractInkhubPrinter(cand.raw);
+        const factory = resolveFactory(printerRaw, factories);
+        const tracking = extractInkhubTracking(cand.raw);
+        const isDone = isInkhubOrderFulfilledStatus(cand.statusRaw) || Boolean(tracking);
+        const normalizedCosts = normalizeInkhubOrderCosts(cand.raw);
+        const inkItems = Array.isArray(cand.raw.items) ? (cand.raw.items as JsonRecord[]) : [];
+        if (inkItems.length === 0) continue;
+
+        const matchedParentItemIds = new Set<string>();
+        const splitCostByItemId = new Map<
+          string,
+          { base: number | null; ship: number | null; total: number | null }
+        >();
+        const splitMockupByItemId = new Map<string, string>();
+
+        for (let idx = 0; idx < inkItems.length; idx++) {
+          const inkIt = inkItems[idx];
+          const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
+          const lineCost = normalizedCosts.lines[idx];
+          const mockupUrl = extractInkhubItemMockup(inkIt);
+
+          const openMatch = parentOrder.items.find((fi) => {
+            if (matchedParentItemIds.has(fi.id)) return false;
+            if (
+              fi.status === FfmItemStatus.FF_DONE ||
+              fi.status === FfmItemStatus.TRACKING_UPDATED ||
+              fi.status === FfmItemStatus.CANCELLED
+            ) {
+              return false;
+            }
+            return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
+          });
+
+          if (openMatch) {
+            matchedParentItemIds.add(openMatch.id);
+            if (mockupUrl && !openMatch.imageUrl) {
+              splitMockupByItemId.set(openMatch.id, mockupUrl);
+            }
+            if (lineCost && lineCost.totalCents !== null) {
+              splitCostByItemId.set(openMatch.id, {
+                base: centsToDollars(lineCost.fulfillmentCents),
+                ship: centsToDollars(lineCost.shippingCents),
+                total: centsToDollars(lineCost.totalCents),
+              });
+            }
+          }
+        }
+
+        if (matchedParentItemIds.size === 0) continue;
+
+        if (splitCostByItemId.size === 0 && normalizedCosts.totalCents !== null) {
+          const count = matchedParentItemIds.size;
+          const perTotal = Math.round(normalizedCosts.totalCents / count) / 100;
+          const perBase =
+            normalizedCosts.fulfillmentCents !== null
+              ? Math.round(normalizedCosts.fulfillmentCents / count) / 100
+              : null;
+          const perShip =
+            normalizedCosts.shippingCents !== null
+              ? Math.round(normalizedCosts.shippingCents / count) / 100
+              : null;
+          for (const id of matchedParentItemIds) {
+            splitCostByItemId.set(id, { base: perBase, ship: perShip, total: perTotal });
+          }
+        }
+
+        const splitNoteTag = `Đơn tách InkHub: ${cand.primaryCode}`;
+        for (const item of parentOrder.items) {
+          if (!matchedParentItemIds.has(item.id)) continue;
+
+          const nextStatus =
+            tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
+              ? FfmItemStatus.TRACKING_UPDATED
+              : isDone
+                ? FfmItemStatus.FF_DONE
+                : factory && item.status === FfmItemStatus.NEW
+                  ? FfmItemStatus.ROUTED
+                  : item.status;
+
+          const cost = splitCostByItemId.get(item.id);
+          const mockupUrl = splitMockupByItemId.get(item.id);
+          const cleanedOldNote = (item.factoryNote ?? "")
+            .replace(/Thiếu item trên InkHub \([^)]*\) — kiểm tra SKU\/Printify(\s*\|\s*)?/g, "")
+            .trim();
+          const nextNote = cleanedOldNote.includes(splitNoteTag)
+            ? cleanedOldNote
+            : cleanedOldNote
+              ? `${splitNoteTag} | ${cleanedOldNote}`
+              : splitNoteTag;
+
+          await prisma.ffmOrderItem.update({
+            where: { id: item.id },
+            data: {
+              ...(factory ? { factoryId: factory.id, factoryCode: factory.code } : {}),
+              status: nextStatus,
+              ...(tracking && !item.trackingNumber ? { trackingNumber: tracking } : {}),
+              ...(mockupUrl && !item.imageUrl ? { imageUrl: mockupUrl } : {}),
+              ...(cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL"
+                ? {
+                    baseCost: cost.base,
+                    shippingCost: cost.ship,
+                    totalCost: cost.total,
+                    costSource: "INKHUB",
+                    costUpdatedAt: new Date(),
+                  }
+                : {}),
+              issueTag: null,
+              factoryNote: nextNote,
+              updatedBy: params.userId,
+              version: { increment: 1 },
+            },
+          });
+
+          if (factory) {
+            item.factoryId = factory.id;
+            item.factoryCode = factory.code;
+          }
+          item.status = nextStatus;
+          item.issueTag = null;
+          item.factoryNote = nextNote;
+          itemsUpdated += 1;
+          if (cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL") {
+            costsUpdated += 1;
           }
         }
       }
