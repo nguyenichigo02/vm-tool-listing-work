@@ -30,7 +30,13 @@ import {
   Underline,
   Undo2,
 } from "lucide-react";
-import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import type {
+  ClipboardEvent as ReactClipboardEvent,
+  FormEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  ReactNode,
+} from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReplyComposerValue } from "@/lib/mailboxes/reply-content";
 import { createReplyLinkInsertContent, REPLY_LINK_HREF_PATTERN } from "@/lib/mailboxes/reply-link";
@@ -81,12 +87,58 @@ const ReplyIndent = Extension.create({
   },
 });
 
+function normalizePastedImageFile(file: File, index: number): File {
+  const mime = file.type || "image/png";
+  const extFromMime = mime.split("/")[1]?.split(";")[0]?.replace("jpeg", "jpg") || "png";
+  const currentName = file.name?.trim() ?? "";
+  const isGenericName =
+    !currentName || /^image\.(?:png|jpe?g|gif|webp|bmp)$/i.test(currentName);
+  if (!isGenericName) return file;
+
+  const now = new Date();
+  const stamp = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+    "-",
+    String(now.getHours()).padStart(2, "0"),
+    String(now.getMinutes()).padStart(2, "0"),
+    String(now.getSeconds()).padStart(2, "0"),
+  ].join("");
+  const suffix = index > 0 ? `-${index + 1}` : "";
+  return new File([file], `screenshot-${stamp}${suffix}.${extFromMime}`, {
+    type: mime,
+    lastModified: file.lastModified || Date.now(),
+  });
+}
+
+function extractPastedImageFiles(clipboardData: DataTransfer | null): File[] {
+  if (!clipboardData) return [];
+  const files: File[] = [];
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+  }
+  if (files.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    for (const file of Array.from(clipboardData.files)) {
+      if (file.type.startsWith("image/")) files.push(file);
+    }
+  }
+  return files.map((file, index) => normalizePastedImageFile(file, index));
+}
+
 interface ReplyRichTextEditorProps {
   value: ReplyComposerValue;
   onChange: (value: ReplyComposerValue) => void;
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  autoFocus?: boolean;
+  onPasteFiles?: (files: File[]) => void;
 }
 
 interface ToolbarButtonProps {
@@ -123,6 +175,8 @@ export function ReplyRichTextEditor({
   disabled = false,
   placeholder = "Write your reply...",
   ariaLabel = "Reply body",
+  autoFocus = false,
+  onPasteFiles,
 }: ReplyRichTextEditorProps) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -131,6 +185,8 @@ export function ReplyRichTextEditor({
   const [linkError, setLinkError] = useState("");
   const linkInputId = useId();
   const linkTextInputRef = useRef<HTMLInputElement>(null);
+  const linkUrlInputRef = useRef<HTMLInputElement>(null);
+  const linkFocusTargetRef = useRef<"text" | "url">("text");
   const linkSelectionRef = useRef<{ from: number; to: number } | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -198,7 +254,22 @@ export function ReplyRichTextEditor({
   }, [editor, value.html]);
 
   useEffect(() => {
-    if (linkOpen) linkTextInputRef.current?.focus();
+    if (!editor || !autoFocus || disabled) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (!editor.isDestroyed && editor.isEditable) {
+        editor.commands.focus("end");
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [autoFocus, disabled, editor]);
+
+  useEffect(() => {
+    if (!linkOpen) return;
+    if (linkFocusTargetRef.current === "url") {
+      linkUrlInputRef.current?.focus();
+    } else {
+      linkTextInputRef.current?.focus();
+    }
   }, [linkOpen]);
 
   if (!editor) return null;
@@ -240,10 +311,29 @@ export function ReplyRichTextEditor({
       ? ""
       : editor.state.doc.textBetween(selection.from, selection.to, "\n").trim();
     const isRawUrlText = Boolean(currentHref) && selectedText.trim() === currentHref.trim();
-    setLinkText(isRawUrlText ? "" : selectedText);
+    const nextLinkText = isRawUrlText ? "" : selectedText;
+    linkFocusTargetRef.current = nextLinkText && !currentHref ? "url" : "text";
+    setLinkText(nextLinkText);
     setLinkHref(currentHref);
     setLinkError("");
     setLinkOpen(true);
+  };
+
+  const handleEditorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isDisabled) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      event.stopPropagation();
+      openLinkEditor();
+    }
+  };
+
+  const handleEditorPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
+    if (isDisabled || !onPasteFiles) return;
+    const imageFiles = extractPastedImageFiles(event.clipboardData);
+    if (imageFiles.length === 0) return;
+    event.preventDefault();
+    onPasteFiles(imageFiles);
   };
 
   const handleEditorContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -263,6 +353,7 @@ export function ReplyRichTextEditor({
         "";
       const currentText = editor.state.doc.textBetween(selection.from, selection.to, "\n").trim();
       linkSelectionRef.current = { from: selection.from, to: selection.to };
+      linkFocusTargetRef.current = "text";
       setLinkText(currentText === href.trim() ? "" : currentText);
       setLinkHref(href);
       setLinkError("");
@@ -286,6 +377,7 @@ export function ReplyRichTextEditor({
         const to = blockStart + end;
         editor.chain().focus().setTextSelection({ from, to }).run();
         linkSelectionRef.current = { from, to };
+        linkFocusTargetRef.current = "text";
         setLinkText("");
         setLinkHref(rawUrl);
         setLinkError("");
@@ -507,7 +599,9 @@ export function ReplyRichTextEditor({
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
                   event.preventDefault();
+                  event.stopPropagation();
                   setLinkOpen(false);
+                  editor.commands.focus();
                 }
               }}
             >
@@ -540,6 +634,7 @@ export function ReplyRichTextEditor({
                   Link URL
                 </label>
                 <input
+                  ref={linkUrlInputRef}
                   id={`reply-link-url-${linkInputId}`}
                   type="text"
                   inputMode="url"
@@ -630,7 +725,12 @@ export function ReplyRichTextEditor({
           <Eraser size={16} />
         </ToolbarButton>
       </div>
-      <div className="reply-rich-editor__field" onContextMenu={handleEditorContextMenu}>
+      <div
+        className="reply-rich-editor__field"
+        onContextMenu={handleEditorContextMenu}
+        onKeyDown={handleEditorKeyDown}
+        onPaste={handleEditorPaste}
+      >
         <EditorContent editor={editor} />
       </div>
       <style>{`

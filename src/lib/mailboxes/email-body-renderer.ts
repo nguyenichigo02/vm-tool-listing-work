@@ -6,13 +6,26 @@ const BLOCK_TAG_PATTERN =
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: "&",
   apos: "'",
+  bull: "•",
   gt: ">",
+  hellip: "…",
+  ldquo: "“",
+  lsquo: "‘",
   lt: "<",
+  mdash: "—",
   nbsp: " ",
+  ndash: "–",
   quot: '"',
+  rdquo: "”",
+  rsquo: "’",
+  shy: "",
+  zwj: "",
+  zwnj: "",
 };
 
 const HTML_ENTITY_PATTERN = /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z][a-z0-9]+));/gi;
+const TRAILING_TRUNCATED_INVISIBLE_ENTITY_PATTERN =
+  /&(?:z|zw|zwn|zwnj|zwj|sh|shy|nb|nbs|nbsp)\.{0,3}$/i;
 
 export function normalizeContentType(contentType: string | null | undefined): string {
   return (contentType ?? "").split(";")[0].trim().toLowerCase();
@@ -55,7 +68,9 @@ export function decodeHtmlEntities(value: string): string {
     },
   );
 
-  return decoded.replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, "");
+  return decoded
+    .replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, "")
+    .replace(TRAILING_TRUNCATED_INVISIBLE_ENTITY_PATTERN, "");
 }
 
 export function htmlToReadableText(html: string): string {

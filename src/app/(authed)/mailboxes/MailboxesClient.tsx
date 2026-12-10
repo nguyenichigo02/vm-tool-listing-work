@@ -241,6 +241,26 @@ function replyStatusLabel(status?: ReplyJobStatus): string | null {
               : null;
 }
 
+const NETWORK_ERROR_TOAST_ID = "mailbox-network-error";
+
+function isNetworkFetchError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    error.name === "TypeError" ||
+    /failed to fetch|networkerror|load failed|fetch failed/i.test(error.message)
+  );
+}
+
+function showMailboxErrorToast(error: unknown, fallback: string) {
+  if (isNetworkFetchError(error)) {
+    toast.error("Mất kết nối tạm thời tới máy chủ, vui lòng thử lại", {
+      id: NETWORK_ERROR_TOAST_ID,
+    });
+    return;
+  }
+  toast.error(error instanceof Error ? error.message : fallback);
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { cache: "no-store", ...init });
   if (res.status === 401 && typeof window !== "undefined") {
@@ -443,7 +463,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   };
 
   const loadMailboxes = useCallback(
-    async (showLoading = true) => {
+    async (showLoading = true, silent = false) => {
       if (!selectedStoreId) {
         setMailboxes([]);
         setSelectedMailbox(null);
@@ -462,7 +482,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
           return activeMailboxes.find((mailbox) => mailbox.id === current.id) ?? activeMailboxes[0];
         });
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Khong the tai mailboxes");
+        if (!silent) showMailboxErrorToast(e, "Không thể tải mailboxes");
       } finally {
         if (showLoading) setLoadingMailboxes(false);
       }
@@ -1057,7 +1077,8 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     ],
   );
 
-  const loadConversations = useCallback(async () => {
+  const loadConversations = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = options?.silent ?? false;
     // Keep the list snapshot stable while reading a conversation. A reply changes
     // updatedAt and can reorder the current page before the user presses Back.
     if (selectedConversationIdRef.current) return;
@@ -1072,7 +1093,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
       setConversations(cached.conversations);
       setPageInfo(cached.page);
     }
-    setConvLoading(true);
+    if (!silent) setConvLoading(true);
     try {
       const qs = new URLSearchParams({
         storeId: selectedStoreId,
@@ -1125,7 +1146,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
       ) {
         return;
       }
-      toast.error(e instanceof Error ? e.message : "Khong the tai conversations");
+      if (!silent) showMailboxErrorToast(e, "Không thể tải conversations");
     } finally {
       if (requestVersion === conversationListRequestVersionRef.current) {
         setConvLoading(false);
@@ -1270,7 +1291,11 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   useEffect(() => {
     if (!labels.some((label) => label.state.startsWith("PENDING"))) return;
     const timer = setInterval(() => {
-      void refreshLabels().catch((e: Error) => toast.error(e.message));
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      void refreshLabels().catch((e: Error) => {
+        if (!isNetworkFetchError(e)) toast.error(e.message);
+      });
     }, 2_000);
     return () => clearInterval(timer);
   }, [labels, refreshLabels]);
@@ -1371,8 +1396,10 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   useEffect(() => {
     if (pollRef.current) clearInterval(pollRef.current);
     pollRef.current = setInterval(() => {
-      void loadConversations();
-      void loadMailboxes(false);
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      void loadConversations({ silent: true });
+      void loadMailboxes(false, true);
     }, POLL_INTERVAL);
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
@@ -1784,23 +1811,33 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
     toast.success("Internal note saved");
   };
 
-  const uploadComposerAttachment = async (file: File) => {
-    if (!selectedConv || !selectedStoreId || !selectedMailbox) return;
+  const uploadComposerAttachments = async (files: File[]) => {
+    if (!selectedConv || !selectedStoreId || !selectedMailbox || files.length === 0) return;
     setUploadingAttachment(true);
     try {
-      const form = new FormData();
-      form.set("file", file);
-      const data = await apiFetch<{ attachment: ComposerAttachment }>(
-        `/api/mailbox-proxy/conversations/${selectedConv.id}/attachments?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
-        { method: "POST", body: form },
+      const uploaded: ComposerAttachment[] = [];
+      for (const file of files) {
+        const form = new FormData();
+        form.set("file", file);
+        const data = await apiFetch<{ attachment: ComposerAttachment }>(
+          `/api/mailbox-proxy/conversations/${selectedConv.id}/attachments?storeId=${encodeURIComponent(selectedStoreId)}&mailboxId=${encodeURIComponent(selectedMailbox.id)}`,
+          { method: "POST", body: form },
+        );
+        uploaded.push(data.attachment);
+      }
+      setComposerAttachments((items) => [...items, ...uploaded]);
+      toast.success(
+        uploaded.length === 1 ? "Attachment uploaded" : `${uploaded.length} attachments uploaded`,
       );
-      setComposerAttachments((items) => [...items, data.attachment]);
-      toast.success("Attachment uploaded");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Khong the upload attachment");
+      showMailboxErrorToast(e, "Không thể upload attachment");
     } finally {
       setUploadingAttachment(false);
     }
+  };
+
+  const uploadComposerAttachment = async (file: File) => {
+    await uploadComposerAttachments([file]);
   };
 
   const displayedThreads = useMemo(
@@ -2049,6 +2086,7 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
                 onSend={() => void sendReply()}
                 onSaveInternalNote={(text) => void saveInternalNote(text)}
                 onUploadAttachment={(file) => void uploadComposerAttachment(file)}
+                onPasteAttachments={(files) => void uploadComposerAttachments(files)}
                 onRemoveAttachment={(attachmentId) => {
                   setComposerAttachments((items) =>
                     items.filter((attachment) => attachment.id !== attachmentId),
@@ -3819,6 +3857,7 @@ function ConversationDetail({
   onOpenSent,
   onSaveInternalNote,
   onUploadAttachment,
+  onPasteAttachments,
   onRemoveAttachment,
   onMarkUnread,
   onToggleStar,
@@ -3848,6 +3887,7 @@ function ConversationDetail({
   onOpenSent: () => void;
   onSaveInternalNote: (text: string) => void;
   onUploadAttachment: (file: File) => void;
+  onPasteAttachments: (files: File[]) => void;
   onRemoveAttachment: (attachmentId: string) => void;
   onMarkUnread: () => void;
   onToggleStar: () => void;
@@ -4271,6 +4311,7 @@ function ConversationDetail({
                   setInternalNoteText("");
                 }}
                 onUploadAttachment={onUploadAttachment}
+                onPasteAttachments={onPasteAttachments}
                 onRemoveAttachment={onRemoveAttachment}
                 onClose={() => setComposerOpen(false)}
               />
@@ -4296,6 +4337,7 @@ function ReplyComposerInline({
   onSend,
   onSaveInternalNote,
   onUploadAttachment,
+  onPasteAttachments,
   onRemoveAttachment,
   onClose,
 }: {
@@ -4312,6 +4354,7 @@ function ReplyComposerInline({
   onSend: () => void;
   onSaveInternalNote: (text: string) => void;
   onUploadAttachment: (file: File) => void;
+  onPasteAttachments: (files: File[]) => void;
   onRemoveAttachment: (attachmentId: string) => void;
   onClose: () => void;
 }) {
@@ -4329,6 +4372,7 @@ function ReplyComposerInline({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") onClose();
     };
     document.addEventListener("keydown", handleKeyDown);
@@ -4363,6 +4407,8 @@ function ReplyComposerInline({
             value={replyContent}
             onChange={onReplyContent}
             disabled={sending || replyPending || uploadingAttachment}
+            autoFocus
+            onPasteFiles={onPasteAttachments}
           />
         ) : (
           <textarea
@@ -4370,6 +4416,7 @@ function ReplyComposerInline({
             onChange={(event) => onInternalNoteText(event.target.value)}
             placeholder="Write an internal note..."
             rows={4}
+            autoFocus
             style={replyTextarea}
           />
         )}
