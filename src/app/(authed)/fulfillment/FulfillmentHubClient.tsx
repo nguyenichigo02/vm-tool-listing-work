@@ -20,7 +20,12 @@ import {
   FFM_ORDER_KIND_LABELS,
 } from "@/lib/fulfillment/constants";
 import { SettingsTab } from "./SettingsTab";
-import type { FfmFactoryDto, FfmOrderItemDto, FfmStoreConfigDto } from "./types";
+import type {
+  AppStoreSummaryDto,
+  FfmFactoryDto,
+  FfmOrderItemDto,
+  FfmStoreConfigDto,
+} from "./types";
 import { CkfTab, InkhubTab, MerchizeTab, TrackingTab } from "./WorkflowTabs";
 
 type ActiveTab = "orders" | "ckf" | "merchize" | "inkhub" | "tracking" | "settings";
@@ -35,6 +40,7 @@ export default function FulfillmentHubClient({
   const [activeTab, setActiveTab] = useState<ActiveTab>("orders");
   const [factories, setFactories] = useState<FfmFactoryDto[]>([]);
   const [stores, setStores] = useState<FfmStoreConfigDto[]>([]);
+  const [appStores, setAppStores] = useState<AppStoreSummaryDto[]>([]);
 
   // Orders master state
   const [items, setItems] = useState<FfmOrderItemDto[]>([]);
@@ -94,6 +100,7 @@ export default function FulfillmentHubClient({
     if (sRes.ok) {
       const d = await sRes.json();
       setStores(d.stores ?? []);
+      setAppStores(d.appStores ?? []);
     }
   }, []);
 
@@ -296,8 +303,8 @@ export default function FulfillmentHubClient({
               onClick={() => setActiveTab(t.id)}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                 activeTab === t.id
-                  ? "bg-[var(--accent)] text-white"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
               }`}
             >
               {t.icon}
@@ -322,7 +329,7 @@ export default function FulfillmentHubClient({
                 }}
                 className={`rounded-xl border p-2.5 text-left transition ${
                   statusFilter === st
-                    ? "border-[var(--accent)] bg-[var(--accent)]/10"
+                    ? "border-emerald-500 bg-emerald-500/10"
                     : "border-[var(--border)] bg-[var(--bg-card)]"
                 }`}
               >
@@ -675,8 +682,10 @@ export default function FulfillmentHubClient({
         <SettingsTab
           factories={factories}
           stores={stores}
+          appStores={appStores}
           canConfig={canConfig}
           onReloadBase={loadBase}
+          onImported={loadOrders}
         />
       )}
 
