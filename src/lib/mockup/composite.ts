@@ -92,6 +92,9 @@ export async function compositeImage(options: CompositeImageOptions): Promise<vo
     .toFile(outputPath);
 }
 
+/** Drop the design frame 3% below the configured top edge so artwork never hugs the T-shirt collar. */
+const MOCKUP_FRAME_TOP_DROP_RATIO = 0.03;
+
 export async function compositeImageOnCustomMockup(
   mockupBuffer: Buffer,
   designBuffer: Buffer,
@@ -103,8 +106,9 @@ export async function compositeImageOnCustomMockup(
   const { width: mockupW = 9999, height: mockupH = 9999 } =
     mockupDimensions ?? (await sharp(mockupBuffer, SHARP_OPTIONS).metadata());
 
+  const topDropPx = Math.round(mockupH * MOCKUP_FRAME_TOP_DROP_RATIO);
   const left = Math.max(0, Math.min(Math.round(region.x), mockupW - 1));
-  const top  = Math.max(0, Math.min(Math.round(region.y), mockupH - 1));
+  const top  = Math.max(0, Math.min(Math.round(region.y) + topDropPx, mockupH - 1));
   // Clamp design size to not exceed remaining space after offset
   const designWidth  = Math.max(1, Math.min(Math.round(region.width),  mockupW - left));
   const designHeight = Math.max(1, Math.min(Math.round(region.height), mockupH - top));
