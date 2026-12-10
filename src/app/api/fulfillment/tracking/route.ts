@@ -8,11 +8,16 @@ import {
   applyYanwenPaste,
   getTrackingSummary,
   pushApprovedTrackingToShopify,
+  reconcileTrackingWithShopify,
   syncTrackingFromSupplier,
 } from "@/lib/fulfillment/tracking-sync";
 
 const postSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sync_supplier") }),
+  z.object({
+    action: z.literal("check_shopify"),
+    storeCode: z.string().optional(),
+  }),
   z.object({ action: z.literal("yanwen_paste"), rawText: z.string().min(1) }),
   z.object({
     action: z.literal("approve"),
@@ -90,6 +95,14 @@ export async function POST(request: Request) {
           await syncTrackingFromSupplier({
             tenantId: auth.session.tenantId,
             userId: auth.session.userId,
+          }),
+        );
+      case "check_shopify":
+        return NextResponse.json(
+          await reconcileTrackingWithShopify({
+            tenantId: auth.session.tenantId,
+            userId: auth.session.userId,
+            storeCode: parsed.data.storeCode,
           }),
         );
       case "yanwen_paste":

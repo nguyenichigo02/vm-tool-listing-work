@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractInkhubOrderCodes } from "./cost-sync";
+import { extractInkhubOrderCodes, isInkhubOrderFulfilledStatus } from "./cost-sync";
 
 describe("extractInkhubOrderCodes", () => {
   it("extracts both shopOrderLabel and Printify manual orderCode without dropping either", () => {
@@ -20,5 +20,21 @@ describe("extractInkhubOrderCodes", () => {
       },
     });
     expect(codes).toEqual(["TM39281", "17609997.36244"]);
+  });
+});
+
+describe("isInkhubOrderFulfilledStatus", () => {
+  it("does not treat processing/pending/on-hold orders as FF_DONE", () => {
+    expect(isInkhubOrderFulfilledStatus("processing")).toBe(false);
+    expect(isInkhubOrderFulfilledStatus("pending")).toBe(false);
+    expect(isInkhubOrderFulfilledStatus("on-hold")).toBe(false);
+    expect(isInkhubOrderFulfilledStatus("partial")).toBe(false);
+  });
+
+  it("treats printing/in-production/fulfilled/shipped orders as FF_DONE", () => {
+    expect(isInkhubOrderFulfilledStatus("Printing")).toBe(true);
+    expect(isInkhubOrderFulfilledStatus("in-production")).toBe(true);
+    expect(isInkhubOrderFulfilledStatus("fulfilled")).toBe(true);
+    expect(isInkhubOrderFulfilledStatus("shipped")).toBe(true);
   });
 });

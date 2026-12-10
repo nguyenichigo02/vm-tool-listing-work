@@ -572,3 +572,249 @@ export async function pushApprovedTrackingToShopify(params: {
     return { pushed, skipped, review };
   });
 }
+
+const CHECK_SHOPIFY_TRACKING_QUERY = `
+query FfmCheckOrderTrackings($query: String!) {
+  orders(first: 50, query: $query) {
+    nodes {
+      id
+      name
+      cancelledAt
+      displayFulfillmentStatus
+      fulfillments(first: 10) {
+        status
+        trackingInfo {
+          company
+          number
+          url
+        }
+      }
+    }
+  }
+}
+`;
+
+interface CheckShopifyTrackingResponse {
+  orders: {
+    nodes: Array<{
+      id: string;
+      name: string;
+      cancelledAt: string | null;
+      displayFulfillmentStatus: string;
+      fulfillments: Array<{
+        status: string;
+        trackingInfo: Array<{
+          company: string | null;
+          number: string | null;
+          url: string | null;
+        }>;
+      }>;
+    }>;
+  };
+}
+
+/**
+ * Checks pending tracking queue rows (WAITING / READY / REVIEW) directly against Shopify.
+ * Orders that already have tracking info or are FULFILLED on Shopify are marked DONE;
+ * cancelled orders are marked SKIPPED. Leaves only genuinely unfulfilled orders waiting.
+ */
+export async function reconcileTrackingWithShopify(params: {
+  tenantId: string;
+  userId: string;
+  storeCode?: string;
+}): Promise<{
+  checked: number;
+  markedDone: number;
+  markedSkipped: number;
+  stillPending: number;
+  errors: string[];
+}> {
+  const storeFilter = params.storeCode?.trim().toUpperCase() || undefined;
+
+  return withFulfillmentLock(
+    `${params.tenantId}:tracking_check_shopify:${storeFilter ?? "ALL"}`,
+    120_000,
+    async () => {
+      const pendingRows = await prisma.ffmTrackingQueue.findMany({
+        where: {
+          tenantId: params.tenantId,
+          ...(storeFilter ? { storeCode: storeFilter } : {}),
+          state: {
+            in: [FfmTrackingState.WAITING, FfmTrackingState.READY, FfmTrackingState.REVIEW],
+          },
+        },
+        orderBy: [{ storeCode: "asc" }, { orderNumberInt: "desc" }],
+      });
+
+      if (pendingRows.length === 0) {
+        return { checked: 0, markedDone: 0, markedSkipped: 0, stillPending: 0, errors: [] };
+      }
+
+      const byStore = new Map<string, typeof pendingRows>();
+      for (const row of pendingRows) {
+        const list = byStore.get(row.storeCode) ?? [];
+        list.push(row);
+        byStore.set(row.storeCode, list);
+      }
+
+      let checked = 0;
+      let markedDone = 0;
+      let markedSkipped = 0;
+      const errors: string[] = [];
+      const now = new Date();
+
+      for (const [storeCode, rows] of byStore.entries()) {
+        let client: Awaited<ReturnType<typeof getFfmShopifyClient>>["client"];
+        try {
+          const resolved = await getFfmShopifyClient(params.tenantId, storeCode);
+          client = resolved.client;
+        } catch (err) {
+          errors.push(
+            `${storeCode}: ${err instanceof Error ? err.message : "Chưa kết nối Shopify"}`,
+          );
+          continue;
+        }
+
+        // Deduplicate order codes per store for batched GraphQL lookup
+        const rowsByNorm = new Map<string, typeof rows>();
+        for (const r of rows) {
+          const norm = normalizeOrderCode(r.orderCode);
+          if (!norm) continue;
+          const list = rowsByNorm.get(norm) ?? [];
+          list.push(r);
+          rowsByNorm.set(norm, list);
+        }
+
+        const uniqueCodes = Array.from(rowsByNorm.keys());
+        for (let i = 0; i < uniqueCodes.length; i += 25) {
+          const chunk = uniqueCodes.slice(i, i + 25);
+          const queryStr = chunk
+            .map((code) => {
+              const safe = code.replace(/"/g, "");
+              return `name:"#${safe}" OR name:"${safe}"`;
+            })
+            .join(" OR ");
+
+          let data: CheckShopifyTrackingResponse;
+          try {
+            data = await client.graphql<CheckShopifyTrackingResponse>(
+              CHECK_SHOPIFY_TRACKING_QUERY,
+              { query: queryStr },
+            );
+          } catch (err) {
+            errors.push(
+              `${storeCode} batch ${Math.floor(i / 25) + 1}: ${err instanceof Error ? err.message : "Lỗi GraphQL"}`,
+            );
+            continue;
+          }
+
+          const foundMap = new Map<
+            string,
+            CheckShopifyTrackingResponse["orders"]["nodes"][number]
+          >();
+          for (const node of data.orders.nodes) {
+            const norm = normalizeOrderCode(node.name);
+            if (norm) foundMap.set(norm, node);
+          }
+
+          for (const norm of chunk) {
+            const matchedRows = rowsByNorm.get(norm) ?? [];
+            checked += matchedRows.length;
+            const shOrder = foundMap.get(norm);
+            if (!shOrder) continue;
+
+            if (shOrder.cancelledAt) {
+              for (const row of matchedRows) {
+                await prisma.ffmTrackingQueue.update({
+                  where: { id: row.id },
+                  data: {
+                    state: FfmTrackingState.SKIPPED,
+                    approved: false,
+                    lastCheckAt: now,
+                    note: "Đơn đã bị hủy (Cancelled) trên Shopify",
+                  },
+                });
+                markedSkipped += 1;
+              }
+              continue;
+            }
+
+            const activeFulfillments = (shOrder.fulfillments ?? []).filter(
+              (f) => f.status !== "CANCELLED" && f.status !== "ERROR",
+            );
+            const allTracking = activeFulfillments.flatMap((f) => f.trackingInfo ?? []);
+            const firstTracking = allTracking.find((t) => Boolean(t.number?.trim()));
+            const isFulfilled =
+              shOrder.displayFulfillmentStatus === "FULFILLED" || Boolean(firstTracking);
+
+            if (!isFulfilled) {
+              continue;
+            }
+
+            const trackingNumber = firstTracking?.number?.trim() || null;
+            const trackingCompany = firstTracking?.company?.trim() || null;
+            const trackingUrl = firstTracking?.url?.trim() || null;
+
+            for (const row of matchedRows) {
+              await prisma.ffmTrackingQueue.update({
+                where: { id: row.id },
+                data: {
+                  state: FfmTrackingState.DONE,
+                  approved: false,
+                  lastMileNo: row.lastMileNo || trackingNumber,
+                  lastMileCarrier: row.lastMileCarrier || trackingCompany,
+                  trackingUrl: row.trackingUrl || trackingUrl,
+                  trackingStatus: shOrder.displayFulfillmentStatus,
+                  pushedAt: row.pushedAt ?? now,
+                  lastCheckAt: now,
+                  note: trackingNumber
+                    ? `Đã có tracking trên Shopify (${trackingNumber})`
+                    : "Đã Fulfilled trên Shopify",
+                },
+              });
+              markedDone += 1;
+            }
+
+            // Also update FFM Master items for this order so status/tracking stay in sync
+            if (trackingNumber) {
+              await prisma.ffmOrderItem.updateMany({
+                where: {
+                  tenantId: params.tenantId,
+                  status: { not: FfmItemStatus.CANCELLED },
+                  order: {
+                    tenantId: params.tenantId,
+                    storeCode,
+                    orderCodeNorm: norm,
+                  },
+                },
+                data: {
+                  status: FfmItemStatus.TRACKING_UPDATED,
+                  trackingNumber,
+                  updatedBy: params.userId,
+                  version: { increment: 1 },
+                },
+              });
+            }
+          }
+        }
+      }
+
+      const stillPending = Math.max(0, pendingRows.length - markedDone - markedSkipped);
+
+      await prisma.ffmSyncLog.create({
+        data: {
+          tenantId: params.tenantId,
+          userId: params.userId,
+          module: "TRACKING_CHECK_SHOPIFY",
+          storeCode: storeFilter ?? "ALL",
+          level: errors.length > 0 ? "WARN" : "INFO",
+          resultCode: "CHECKED_SHOPIFY",
+          message: `Đối soát Tracking trên Shopify: kiểm tra ${checked} dòng → ${markedDone} đã điền tracking/Fulfilled (DONE), ${markedSkipped} đã hủy (SKIPPED), còn lại ${stillPending} chưa điền.`,
+          metaJson: { checked, markedDone, markedSkipped, stillPending, errors },
+        },
+      });
+
+      return { checked, markedDone, markedSkipped, stillPending, errors };
+    },
+  );
+}

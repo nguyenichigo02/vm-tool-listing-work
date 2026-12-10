@@ -782,6 +782,31 @@ export function TrackingTab() {
           type="button"
           disabled={Boolean(busy)}
           onClick={async () => {
+            const d = await postAction("check_shopify", {
+              storeCode: storeFilter || undefined,
+            });
+            if (d) {
+              toast.success(
+                `Đã kiểm tra Shopify (${d.checked} dòng): ${d.markedDone} đã điền tracking (DONE), ${d.markedSkipped} đã hủy, còn ${d.stillPending} chưa điền.`,
+              );
+            }
+          }}
+          className="btn btn-secondary text-xs flex items-center gap-1"
+          title="Kiểm tra trực tiếp trên Shopify xem đơn nào đã điền tracking / Fulfilled để tự chuyển sang DONE, chỉ giữ lại đơn thực sự chưa điền"
+        >
+          {busy === "check_shopify" ? (
+            <Loader2 size={13} className="animate-spin" />
+          ) : (
+            <RefreshCw size={13} />
+          )}
+          {busy === "check_shopify"
+            ? "Đang kiểm tra Shopify..."
+            : `Check đã điền trên Shopify ${storeFilter ? `(${storeFilter})` : "(Tất cả)"}`}
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(busy)}
+          onClick={async () => {
             const d = await postAction("approve", {
               approveAllReady: true,
               storeCode: storeFilter || undefined,

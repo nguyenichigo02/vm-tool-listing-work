@@ -65,12 +65,12 @@ export default function FulfillmentHubClient({
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [liveSyncingInkhub, setLiveSyncingInkhub] = useState(false);
 
-  // Filters (default to All orders sorted with Needs FF first)
+  // Filters (default to All orders in chronological newest-first order like Shopify)
   const [storeFilter, setStoreFilter] = useState("");
   const [monthFilter, setMonthFilter] = useState("");
   const [factoryFilter, setFactoryFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [sortBy, setSortBy] = useState<"priority" | "newest" | "order_desc" | "oldest">("priority");
+  const [sortBy, setSortBy] = useState<"priority" | "newest" | "order_desc" | "oldest">("newest");
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkFactory, setBulkFactory] = useState("");

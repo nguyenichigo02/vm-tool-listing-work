@@ -33,6 +33,7 @@ function parseMoney(raw: string | number | null | undefined): number | null {
 }
 
 const INKHUB_CANCELLED = new Set(["canceled", "cancelled", "refunded"]);
+const NON_INKHUB_FACTORIES = new Set(["CKF", "MERCHIZE", "CJDROPSHIPPING"]);
 const INKHUB_DONE_STATUSES = new Set([
   "fulfilled",
   "shipped",
@@ -44,11 +45,12 @@ const INKHUB_DONE_STATUSES = new Set([
   "in_production",
   "ready-to-ship",
   "ready_to_ship",
-  "partially-fulfilled",
-  "partial",
-  "processing",
   "sent-to-production",
 ]);
+
+export function isInkhubOrderFulfilledStatus(statusRaw: string): boolean {
+  return INKHUB_DONE_STATUSES.has(normText(statusRaw));
+}
 
 /**
  * Extract ALL normalized order codes from an InkHub order payload.
@@ -260,7 +262,7 @@ export async function syncInkhubLiveToFfm(params: {
             const printerRaw = extractInkhubPrinter(raw);
             const factory = resolveFactory(printerRaw, factories);
             const tracking = extractInkhubTracking(raw);
-            const isDone = INKHUB_DONE_STATUSES.has(statusRaw) || Boolean(tracking);
+            const isDone = isInkhubOrderFulfilledStatus(statusRaw) || Boolean(tracking);
 
             const normalizedCosts = normalizeInkhubOrderCosts(raw);
             const inkItems = Array.isArray(raw.items) ? (raw.items as JsonRecord[]) : [];
@@ -337,6 +339,14 @@ export async function syncInkhubLiveToFfm(params: {
               if (!matchedIds.has(item.id)) continue;
               if (item.status === FfmItemStatus.CANCELLED) continue;
 
+              const hasExistingCost = item.totalCost !== null && Number(item.totalCost) > 0;
+              const isPrematureDone =
+                !isDone &&
+                item.status === FfmItemStatus.FF_DONE &&
+                !item.trackingNumber &&
+                !hasExistingCost &&
+                item.costSource !== "MANUAL";
+
               const nextStatus =
                 tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
                   ? FfmItemStatus.TRACKING_UPDATED
@@ -345,7 +355,11 @@ export async function syncInkhubLiveToFfm(params: {
                         item.status === FfmItemStatus.ROUTED ||
                         item.status === FfmItemStatus.PENDING)
                     ? FfmItemStatus.FF_DONE
-                    : item.status;
+                    : isPrematureDone
+                      ? item.factoryCode || factory
+                        ? FfmItemStatus.ROUTED
+                        : FfmItemStatus.NEW
+                      : item.status;
 
               const cost = lineCostByItemId.get(item.id);
               const mockupUrl = mockupByItemId.get(item.id);
@@ -395,14 +409,53 @@ export async function syncInkhubLiveToFfm(params: {
               if (shouldUpdateCost) costsUpdated += 1;
             }
 
-            // Missing-item audit: InkHub received fewer items than Shopify order total
+            // Missing-item audit: exclude items routed to non-InkHub factories (CKF / MERCHIZE / CJ)
+            // so split orders like Blouse (CKF) + T-Shirt (InkHub) never raise false missing-item alerts.
+            const nonInkhubQty = ffmOrder.items
+              .filter(
+                (it) =>
+                  it.status !== FfmItemStatus.CANCELLED &&
+                  it.factoryCode !== null &&
+                  NON_INKHUB_FACTORIES.has(it.factoryCode),
+              )
+              .reduce((s, it) => s + (it.quantity || 1), 0);
+
+            // Clear any previously mis-flagged MISSING_ITEM_SYNC on non-InkHub factory lines
+            for (const item of ffmOrder.items) {
+              if (
+                item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC &&
+                item.factoryCode !== null &&
+                NON_INKHUB_FACTORIES.has(item.factoryCode)
+              ) {
+                const cleanedNote = item.factoryNote
+                  ? item.factoryNote
+                      .replace(
+                        /Thiếu item trên InkHub \([^)]*\) — kiểm tra SKU\/Printify(\s*\|\s*)?/g,
+                        "",
+                      )
+                      .trim() || null
+                  : null;
+                await prisma.ffmOrderItem.update({
+                  where: { id: item.id },
+                  data: {
+                    issueTag: null,
+                    factoryNote: cleanedNote,
+                    updatedBy: params.userId,
+                    version: { increment: 1 },
+                  },
+                });
+              }
+            }
+
             const expectedQty =
               ffmOrder.shopifyTotalQty ??
               ffmOrder.items.reduce((s, it) => s + (it.quantity || 1), 0);
+            const expectedInkhubQty = Math.max(0, expectedQty - nonInkhubQty);
 
-            if (inkTotalQty > 0 && inkTotalQty < expectedQty) {
+            if (inkTotalQty > 0 && inkTotalQty < expectedInkhubQty) {
               for (const item of ffmOrder.items) {
                 if (matchedIds.has(item.id)) continue;
+                if (item.factoryCode && NON_INKHUB_FACTORIES.has(item.factoryCode)) continue;
                 if (
                   item.status === FfmItemStatus.FF_DONE ||
                   item.status === FfmItemStatus.TRACKING_UPDATED ||
@@ -411,7 +464,7 @@ export async function syncInkhubLiveToFfm(params: {
                   continue;
                 }
                 if (item.issueTag !== FfmIssueTag.MISSING_ITEM_SYNC) {
-                  const notePrefix = `Thiếu item trên InkHub (${inkTotalQty}/${expectedQty}) — kiểm tra SKU/Printify`;
+                  const notePrefix = `Thiếu item trên InkHub (${inkTotalQty}/${expectedInkhubQty}) — kiểm tra SKU/Printify`;
                   await prisma.ffmOrderItem.update({
                     where: { id: item.id },
                     data: {
