@@ -42,6 +42,12 @@ function thumbUrl(raw: string | null | undefined): string | null {
   return raw;
 }
 
+function extractSplitOrderId(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const m = note.match(/(?:Order ID|Đơn tách InkHub):\s*([#A-Za-z0-9._-]+)/i);
+  return m ? m[1] : null;
+}
+
 export default function FulfillmentHubClient({
   canConfig,
   userEmail,
@@ -237,6 +243,9 @@ export default function FulfillmentHubClient({
       }
       if (r.merchize) {
         parts.push(`Merchize: ${r.merchize.itemsUpdated} dòng (+${r.merchize.costsUpdated} cost)`);
+      }
+      if (r.merged?.mergedOrders > 0) {
+        parts.push(`Gộp ${r.merged.mergedOrders} đơn tách`);
       }
       toast.success(
         `Đã tự động đối soát (${r.totalItemsUpdated} dòng cập nhật): ${parts.join(" · ") || "Không có thay đổi mới"}.`,
@@ -977,6 +986,18 @@ export default function FulfillmentHubClient({
                                     <span className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-[11px] font-bold">
                                       ×{item.quantity}
                                     </span>
+                                    {(() => {
+                                      const splitOrderId = extractSplitOrderId(item.factoryNote);
+                                      if (!splitOrderId) return null;
+                                      return (
+                                        <span
+                                          className="rounded-md border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-200"
+                                          title="Mã đơn tách đã được gộp vào dòng sản phẩm này"
+                                        >
+                                          Order ID: {splitOrderId}
+                                        </span>
+                                      );
+                                    })()}
                                     {item.splitFromItemId && (
                                       <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-600 dark:text-indigo-300">
                                         Đã tách dòng
