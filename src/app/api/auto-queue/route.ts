@@ -405,9 +405,11 @@ export async function GET(request: Request) {
         (matchedLibrary?.darkId && matchedLibrary.darkId !== resolvedDesignId
           ? matchedLibrary.darkId
           : null);
-      const designPairStatus: "both" | "light_only" | "dark_only" | "none" = resolvedDarkId
-        ? "both"
-        : "light_only";
+      const designPairStatus = (resolvedDarkId ? "both" : "light_only") as
+        | "both"
+        | "light_only"
+        | "dark_only"
+        | "none";
       return {
         listingId: l.id,
         title: l.title,
