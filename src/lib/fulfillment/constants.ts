@@ -480,6 +480,8 @@ export const FFM_ISSUE_TAG_LABELS: Record<FfmIssueTag, string> = {
   UNMATCHED_SKU: "Không khớp SKU/Item",
   CUSTOMER_HOLD: "Khách yêu cầu giữ/đổi",
   RESHIP_CONFIRM: "Chờ xác nhận Reship",
+  MISSING_ITEM_SYNC: "Thiếu item so với Shopify / Printify",
+  MISSING_COST: "Thiếu tiền Cost",
   OTHER: "Khác",
 };
 

@@ -1883,6 +1883,8 @@ enum FfmIssueTag {
   UNMATCHED_SKU
   CUSTOMER_HOLD
   RESHIP_CONFIRM
+  MISSING_ITEM_SYNC
+  MISSING_COST
   OTHER
 }
 
@@ -1969,6 +1971,8 @@ model FfmGoogleCredential {
   serviceAccountEmail     String?  @map("service_account_email")
   serviceAccountJsonEnc   Bytes?   @map("service_account_json_enc")
   t17ApiKeyEnc            Bytes?   @map("t17_api_key_enc")
+  merchizeApiTokenEnc     Bytes?   @map("merchize_api_token_enc")
+  merchizeApiUrl          String?  @map("merchize_api_url")
   encryptionKeyId         String?  @map("encryption_key_id")
   ckfSheetId              String   @default("1CgAnBklxtmv8hjnvNOOabnsesl0RYabImTIRMBlsnpk") @map("ckf_sheet_id")
   customSheetId           String   @default("16SHSFu7XJHtT2L01h_TWFIjwhbhq5QyTEUTlOgyhiP0") @map("custom_sheet_id")
@@ -1999,6 +2003,7 @@ model FfmOrder {
   originalOrderCode String?      @map("original_order_code") // e.g. #32734r
   orderKind         FfmOrderKind @default(NORMAL) @map("order_kind")
   shopifyOrderId    String?      @map("shopify_order_id")
+  shopifyTotalQty   Int?         @map("shopify_total_qty")
   orderMonth        String       @map("order_month") // YYYY-MM (LA timezone)
   orderDate         DateTime     @map("order_date")
   customerName      String       @map("customer_name")
@@ -2042,6 +2047,7 @@ model FfmOrderItem {
   size              String?
   sku               String?
   quantity          Int           @default(1)
+  imageUrl          String?       @map("image_url")
   personalizeText   String?       @map("personalize_text")
   productType       String?       @map("product_type") // CKF product type e.g. A04-530, 561ZOT
   frontDesignUrl    String?       @map("front_design_url")
@@ -2050,6 +2056,12 @@ model FfmOrderItem {
   mockupBackUrl     String?       @map("mockup_back_url")
   factoryNote       String?       @map("factory_note")
   trackingNumber    String?       @map("tracking_number")
+  baseCost          Decimal?      @db.Decimal(12, 2) @map("base_cost")
+  shippingCost      Decimal?      @db.Decimal(12, 2) @map("shipping_cost")
+  totalCost         Decimal?      @db.Decimal(12, 2) @map("total_cost")
+  costSource        String?       @map("cost_source") // INKHUB | CKF_SHEET | MERCHIZE_API | MANUAL
+  costUpdatedAt     DateTime?     @map("cost_updated_at")
+  splitFromItemId   String?       @map("split_from_item_id")
   pushedFactoryAt   DateTime?     @map("pushed_factory_at")
   pushedBy          String?       @map("pushed_by")
   version           Int           @default(1) // Optimistic locking for concurrent edits

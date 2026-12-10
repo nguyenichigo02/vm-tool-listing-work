@@ -60,12 +60,18 @@ export interface FfmOrderItemDto {
   size: string | null;
   sku: string | null;
   quantity: number;
+  imageUrl: string | null;
   personalizeText: string | null;
   productType: string | null;
   frontDesignUrl: string | null;
   mockupFrontUrl: string | null;
   factoryNote: string | null;
   trackingNumber: string | null;
+  baseCost: number | null;
+  shippingCost: number | null;
+  totalCost: number | null;
+  costSource: string | null;
+  splitFromItemId: string | null;
   version: number;
   factory: { id: string; code: string; label: string; colorHex: string } | null;
   order: {
@@ -83,5 +89,10 @@ export interface FfmOrderItemDto {
     city: string;
     zip: string;
     csNote: string | null;
+    shopifyTotalQty: number | null;
+    expectedQty: number;
+    doneQty: number;
+    orderTotalCost: number;
+    siblingCount: number;
   };
 }

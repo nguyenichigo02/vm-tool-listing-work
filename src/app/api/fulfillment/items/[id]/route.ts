@@ -16,6 +16,9 @@ const patchItemSchema = z.object({
   mockupFrontUrl: z.string().max(500).nullable().optional(),
   productType: z.string().max(80).nullable().optional(),
   personalizeText: z.string().max(500).nullable().optional(),
+  baseCost: z.number().min(0).max(99999).nullable().optional(),
+  shippingCost: z.number().min(0).max(99999).nullable().optional(),
+  totalCost: z.number().min(0).max(99999).nullable().optional(),
 });
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -101,6 +104,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       ...(parsed.data.productType !== undefined ? { productType: parsed.data.productType } : {}),
       ...(parsed.data.personalizeText !== undefined
         ? { personalizeText: parsed.data.personalizeText }
+        : {}),
+      ...(parsed.data.baseCost !== undefined ? { baseCost: parsed.data.baseCost } : {}),
+      ...(parsed.data.shippingCost !== undefined ? { shippingCost: parsed.data.shippingCost } : {}),
+      ...(parsed.data.totalCost !== undefined
+        ? {
+            totalCost: parsed.data.totalCost,
+            costSource: parsed.data.totalCost !== null ? "MANUAL" : null,
+            costUpdatedAt: parsed.data.totalCost !== null ? new Date() : null,
+          }
         : {}),
       updatedBy: auth.session.userId,
       version: { increment: 1 },
