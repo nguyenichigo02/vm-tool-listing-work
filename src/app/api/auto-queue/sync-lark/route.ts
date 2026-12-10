@@ -830,8 +830,8 @@ export async function POST(request: Request) {
     importedCount++;
   };
 
-  // Run rows with bounded concurrency (4 workers) so sync finishes 3-4x faster without overloading VPS/APIs
-  const SYNC_CONCURRENCY = 4;
+  // Cap row concurrency to 2 so simultaneous raw PNG downloads + sharp pipelines stay well under PM2's 1G RAM limit
+  const SYNC_CONCURRENCY = 2;
   let nextRowIdx = 0;
   await Promise.all(
     Array.from({ length: Math.min(SYNC_CONCURRENCY, pendingRows.length) }, async () => {
