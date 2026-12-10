@@ -295,14 +295,22 @@ export function MerchizeTab({ stores }: { stores: FfmStoreConfigDto[] }) {
           <button
             type="button"
             onClick={() => setScanDays(7)}
-            className={`px-2.5 py-1 rounded-md ${scanDays === 7 ? "bg-[var(--accent)] text-white" : ""}`}
+            className={`px-2.5 py-1 rounded-md font-medium transition ${
+              scanDays === 7
+                ? "bg-emerald-600 text-white shadow-sm"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
           >
             7 ngày
           </button>
           <button
             type="button"
             onClick={() => setScanDays(14)}
-            className={`px-2.5 py-1 rounded-md ${scanDays === 14 ? "bg-[var(--accent)] text-white" : ""}`}
+            className={`px-2.5 py-1 rounded-md font-medium transition ${
+              scanDays === 14
+                ? "bg-emerald-600 text-white shadow-sm"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
           >
             Rà soát 14 ngày
           </button>

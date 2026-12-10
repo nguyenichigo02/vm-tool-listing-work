@@ -1,3 +1,9 @@
+export interface AppStoreSummaryDto {
+  id: string;
+  name: string;
+  shopifyDomain: string;
+}
+
 export interface FfmFactoryDto {
   id: string;
   code: string;
