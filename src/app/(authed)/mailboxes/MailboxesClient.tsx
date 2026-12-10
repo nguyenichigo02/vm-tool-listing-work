@@ -4201,6 +4201,7 @@ function ConversationDetail({
                 <ThreadCard
                   thread={thread}
                   expanded={expandedThreadIds.includes(String(thread.id))}
+                  collapseQuotes={index > 0}
                   customerName={customerFallbackName}
                   customerEmail={customerFallbackEmail}
                   onOpenSent={onOpenSent}
@@ -4470,6 +4471,7 @@ function CollapsedThreadGroup({ count, onExpand }: { count: number; onExpand: ()
 function ThreadCard({
   thread,
   expanded,
+  collapseQuotes = true,
   customerName,
   customerEmail,
   onOpenSent,
@@ -4477,6 +4479,7 @@ function ThreadCard({
 }: {
   thread: Thread;
   expanded: boolean;
+  collapseQuotes?: boolean;
   customerName: string;
   customerEmail: string;
   onOpenSent: () => void;
@@ -4638,7 +4641,12 @@ function ThreadCard({
             {detailsOpen ? (
               <MessageDetails id={`message-details-${thread.id}`} thread={thread} />
             ) : null}
-            <EmailBodyRenderer body={thread.body} contentType={thread.contentType} compact />
+            <EmailBodyRenderer
+              body={thread.body}
+              contentType={thread.contentType}
+              compact
+              collapseQuotes={collapseQuotes}
+            />
           </>
         ) : null}
         {expanded && inlineImageAttachments.length > 0 ? (

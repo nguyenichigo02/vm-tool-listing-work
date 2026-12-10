@@ -118,6 +118,10 @@ export async function persistFetchedGmailThreadBodies(input: {
           prisma.gmailMessageLink.update({
             where: { id },
             data: {
+              fromName: message.fromName ?? null,
+              fromEmail: message.fromEmail ?? null,
+              toName: message.toName ?? null,
+              toEmail: message.toEmail ?? null,
               body: message.body ?? null,
               contentType: message.contentType ?? null,
             },

@@ -17,6 +17,7 @@ interface Props {
   showImages?: boolean;
   mode?: EmailBodyViewMode;
   compact?: boolean;
+  collapseQuotes?: boolean;
 }
 
 export function EmailBodyRenderer({
@@ -25,6 +26,7 @@ export function EmailBodyRenderer({
   showImages = true,
   mode = "rendered",
   compact = false,
+  collapseQuotes,
 }: Props) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const minimumFrameHeight = compact ? 64 : 220;
@@ -32,9 +34,10 @@ export function EmailBodyRenderer({
   const html = isHtmlEmail(contentType, body);
   const sanitizedHtml = useMemo(() => sanitizeEmailHtml(body, showImages), [body, showImages]);
   const readableText = useMemo(() => (html ? htmlToReadableText(body) : body), [body, html]);
+  const shouldCollapseQuotes = collapseQuotes ?? compact;
   const frameDocument = useMemo(
-    () => buildEmailFrameDocument(sanitizedHtml, { collapseQuotes: compact }),
-    [compact, sanitizedHtml],
+    () => buildEmailFrameDocument(sanitizedHtml, { collapseQuotes: shouldCollapseQuotes }),
+    [sanitizedHtml, shouldCollapseQuotes],
   );
 
   useEffect(() => {

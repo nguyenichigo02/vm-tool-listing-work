@@ -211,8 +211,22 @@ export async function processGmailLabelOperation(operationId: string) {
     await imapLease.assertOwned();
     const rtUpdate = await confirmOperationInDb(operation.id);
     if (rtUpdate && operation.type !== "ARCHIVE") {
-      const result = await setTicketGmailLabels(rtUpdate.ticketId, rtUpdate.names);
-      if (!result.ok) throw new Error(result.error ?? "rt_label_sync_failed");
+      try {
+        const result = await setTicketGmailLabels(rtUpdate.ticketId, rtUpdate.names);
+        if (!result.ok) {
+          console.warn("[MailboxLabels] rt_label_sync_skipped", {
+            operationId: operation.id,
+            ticketId: rtUpdate.ticketId,
+            error: result.error ?? "rt_label_sync_failed",
+          });
+        }
+      } catch (rtError) {
+        console.warn("[MailboxLabels] rt_label_sync_skipped", {
+          operationId: operation.id,
+          ticketId: rtUpdate.ticketId,
+          error: rtError instanceof Error ? rtError.message : String(rtError),
+        });
+      }
     }
     await imapLease.assertOwned();
     await prisma.gmailLabelOperation.update({
@@ -332,7 +346,10 @@ export async function processGmailLabelOperation(operationId: string) {
 async function applyOperationToGmail(
   operation: NonNullable<Awaited<ReturnType<typeof prisma.gmailLabelOperation.findUnique>>> & {
     label: { name: string } | null;
-    conversation: { messages: Array<{ imapUid: bigint; direction: "INBOUND" | "OUTBOUND" }> } | null;
+    conversation: {
+      gmailThreadId?: string | null;
+      messages: Array<{ imapUid: bigint; direction: "INBOUND" | "OUTBOUND" }>;
+    } | null;
   },
   gmail: ReturnType<typeof createGmailAdapter>,
 ) {
@@ -363,9 +380,16 @@ async function applyOperationToGmail(
     return;
   }
 
+  const gmailThreadId = operation.conversation?.gmailThreadId ?? String(payload.gmailThreadId ?? "");
+  if (gmailThreadId && typeof gmail.assignLabelToThread === "function" && typeof gmail.unassignLabelFromThread === "function") {
+    if (operation.type === "ASSIGN") await gmail.assignLabelToThread(gmailThreadId, labelName);
+    if (operation.type === "UNASSIGN") await gmail.unassignLabelFromThread(gmailThreadId, labelName);
+    return;
+  }
   const uids = operation.conversation?.messages
     .filter((message) => message.direction === "INBOUND")
-    .map((message) => Number(message.imapUid)) ?? [];
+    .map((message) => Number(message.imapUid))
+    .filter((uid) => Number.isInteger(uid) && uid > 0) ?? [];
   if (uids.length === 0) return;
   if (operation.type === "ASSIGN") await gmail.assignLabel(uids, labelName);
   if (operation.type === "UNASSIGN") await gmail.unassignLabel(uids, labelName);
