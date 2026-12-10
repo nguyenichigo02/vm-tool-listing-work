@@ -54,7 +54,8 @@ export async function GET(request: Request) {
   const storeCode = url.searchParams.get("storeCode")?.trim().toUpperCase() || undefined;
   const orderMonth = url.searchParams.get("orderMonth")?.trim() || undefined;
   const factoryCode = url.searchParams.get("factoryCode")?.trim().toUpperCase() || undefined;
-  const statusParam = url.searchParams.get("status")?.trim() as FfmItemStatus | undefined;
+  const statusParam = url.searchParams.get("status")?.trim() || undefined;
+  const sortParam = url.searchParams.get("sort")?.trim() || "priority";
   const orderKindParam = url.searchParams.get("orderKind")?.trim() as FfmOrderKind | undefined;
   const issueTagParam = url.searchParams.get("issueTag")?.trim() as FfmIssueTag | undefined;
   const search = url.searchParams.get("search")?.trim() || undefined;
@@ -64,12 +65,46 @@ export async function GET(request: Request) {
     Math.max(10, Number(url.searchParams.get("pageSize") ?? 40) || 40),
   );
 
+  const statusFilterWhere: Prisma.FfmOrderItemWhereInput =
+    statusParam === "NEEDS_FF"
+      ? {
+          status: {
+            in: [
+              FfmItemStatus.NEW,
+              FfmItemStatus.ROUTED,
+              FfmItemStatus.PENDING,
+              FfmItemStatus.HAS_ISSUE,
+            ],
+          },
+        }
+      : statusParam && Object.values(FfmItemStatus).includes(statusParam as FfmItemStatus)
+        ? { status: statusParam as FfmItemStatus }
+        : {};
+
+  const orderBy: Prisma.FfmOrderItemOrderByWithRelationInput[] =
+    sortParam === "newest"
+      ? [
+          { order: { orderDate: "desc" } },
+          { order: { orderNumberInt: "desc" } },
+          { lineIndex: "asc" },
+        ]
+      : sortParam === "order_desc"
+        ? [
+            { order: { orderNumberInt: "desc" } },
+            { order: { orderDate: "desc" } },
+            { lineIndex: "asc" },
+          ]
+        : [
+            { status: "asc" },
+            { order: { orderDate: "desc" } },
+            { order: { orderNumberInt: "desc" } },
+            { lineIndex: "asc" },
+          ];
+
   const itemWhere: Prisma.FfmOrderItemWhereInput = {
     tenantId: auth.session.tenantId,
     ...(factoryCode === "UNASSIGNED" ? { factoryCode: null } : factoryCode ? { factoryCode } : {}),
-    ...(statusParam && Object.values(FfmItemStatus).includes(statusParam)
-      ? { status: statusParam }
-      : {}),
+    ...statusFilterWhere,
     ...(issueTagParam && Object.values(FfmIssueTag).includes(issueTagParam)
       ? { issueTag: issueTagParam }
       : {}),
@@ -112,11 +147,7 @@ export async function GET(request: Request) {
         order: true,
         factory: { select: { id: true, code: true, label: true, colorHex: true } },
       },
-      orderBy: [
-        { order: { orderDate: "desc" } },
-        { order: { orderNumberInt: "desc" } },
-        { lineIndex: "asc" },
-      ],
+      orderBy,
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),
