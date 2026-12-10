@@ -107,6 +107,13 @@ const OPERATIONS_ITEMS: NavItemConfig[] = [
     hint: "Xử lý đơn hàng tự động",
   },
   {
+    label: "Fulfillment Hub",
+    href: "/fulfillment",
+    icon: <Truck size={17} />,
+    feature: "fulfillment_hub",
+    hint: "Quản lý đơn FFM, đẩy xưởng CKF/Merchize, InkHub & Tracking",
+  },
+  {
     label: "Hộp thư (Mailboxes)",
     href: "/mailboxes",
     icon: <Mail size={17} />,
@@ -191,15 +198,51 @@ const ADMIN_ITEMS: NavItemConfig[] = [
 ];
 
 const PAGE_META: Array<{ prefix: string; title: string; subtitle: string }> = [
-  { prefix: "/dashboard", title: "Tổng quan", subtitle: "Theo dõi doanh số, đơn hàng & mục tiêu bán hàng" },
-  { prefix: "/designs", title: "Thiết kế (Designs)", subtitle: "Quản lý thư viện file thiết kế theo từng cửa hàng" },
-  { prefix: "/mockups", title: "Thư viện Mockup", subtitle: "Quản lý phôi sản phẩm, màu sắc & vùng đặt design" },
-  { prefix: "/wizard", title: "Tạo Listing (Wizard)", subtitle: "Quy trình chọn design, ghép mockup, viết SEO & đăng bán" },
-  { prefix: "/auto-queue", title: "Auto Queue", subtitle: "Hàng đợi duyệt lô tự động, preflight & đồng bộ Lark/Trello" },
-  { prefix: "/listings", title: "Sản phẩm (Listings)", subtitle: "Theo dõi trạng thái đăng bán, đồng bộ design & đơn hàng" },
-  { prefix: "/stores", title: "Cửa hàng (Stores)", subtitle: "Kết nối Shopify, Printify và thiết lập mặc định cho từng store" },
-  { prefix: "/integrations", title: "Kết nối nền tảng", subtitle: "Quản lý tài khoản Printify, Triple Whale & InkHub" },
-  { prefix: "/admin", title: "Quản trị hệ thống", subtitle: "Phân quyền, tài khoản nhân sự và cấu hình nâng cao" },
+  {
+    prefix: "/dashboard",
+    title: "Tổng quan",
+    subtitle: "Theo dõi doanh số, đơn hàng & mục tiêu bán hàng",
+  },
+  {
+    prefix: "/designs",
+    title: "Thiết kế (Designs)",
+    subtitle: "Quản lý thư viện file thiết kế theo từng cửa hàng",
+  },
+  {
+    prefix: "/mockups",
+    title: "Thư viện Mockup",
+    subtitle: "Quản lý phôi sản phẩm, màu sắc & vùng đặt design",
+  },
+  {
+    prefix: "/wizard",
+    title: "Tạo Listing (Wizard)",
+    subtitle: "Quy trình chọn design, ghép mockup, viết SEO & đăng bán",
+  },
+  {
+    prefix: "/auto-queue",
+    title: "Auto Queue",
+    subtitle: "Hàng đợi duyệt lô tự động, preflight & đồng bộ Lark/Trello",
+  },
+  {
+    prefix: "/listings",
+    title: "Sản phẩm (Listings)",
+    subtitle: "Theo dõi trạng thái đăng bán, đồng bộ design & đơn hàng",
+  },
+  {
+    prefix: "/stores",
+    title: "Cửa hàng (Stores)",
+    subtitle: "Kết nối Shopify, Printify và thiết lập mặc định cho từng store",
+  },
+  {
+    prefix: "/integrations",
+    title: "Kết nối nền tảng",
+    subtitle: "Quản lý tài khoản Printify, Triple Whale & InkHub",
+  },
+  {
+    prefix: "/admin",
+    title: "Quản trị hệ thống",
+    subtitle: "Phân quyền, tài khoản nhân sự và cấu hình nâng cao",
+  },
 ];
 
 function resolvePageMeta(pathname: string) {
@@ -407,7 +450,14 @@ export default function AuthedShell({
             <Sparkles size={16} style={{ color: "var(--color-wise-dark-green)" }} />
           </div>
           <div className="min-w-0">
-            <div style={{ fontWeight: 800, fontSize: "0.95rem", letterSpacing: "-0.02em", lineHeight: 1.2 }}>
+            <div
+              style={{
+                fontWeight: 800,
+                fontSize: "0.95rem",
+                letterSpacing: "-0.02em",
+                lineHeight: 1.2,
+              }}
+            >
               VMG Listing
             </div>
             <div style={{ fontSize: "0.6875rem", color: "rgba(255,255,255,0.45)" }}>
@@ -561,7 +611,12 @@ export default function AuthedShell({
             <div className="min-w-0">
               <div
                 className="truncate"
-                style={{ fontWeight: 700, fontSize: "0.95rem", color: "var(--text-primary)", lineHeight: 1.25 }}
+                style={{
+                  fontWeight: 700,
+                  fontSize: "0.95rem",
+                  color: "var(--text-primary)",
+                  lineHeight: 1.25,
+                }}
               >
                 {pageMeta.title}
               </div>
@@ -576,7 +631,11 @@ export default function AuthedShell({
 
           <div className="flex items-center gap-2 shrink-0">
             {canCreateListing && !pathname.startsWith("/wizard") && (
-              <Link href="/wizard" className="btn-primary btn-sm" style={{ textDecoration: "none" }}>
+              <Link
+                href="/wizard"
+                className="btn-primary btn-sm"
+                style={{ textDecoration: "none" }}
+              >
                 <Plus size={14} />
                 <span className="hidden sm:inline">Tạo Listing</span>
               </Link>

@@ -32,6 +32,7 @@ model Tenant {
   colorGroupOverrides  ColorGroupOverride[]
   salesTargets         SalesTarget[]
   autoQueueCredentials AutoQueueCredentials?
+  ffmGoogleCredential  FfmGoogleCredential?
 
   @@map("tenants")
 }
@@ -1851,4 +1852,305 @@ model AutoQueueCredentials {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@map("auto_queue_credentials")
+}
+
+// ============================================================
+// Fulfillment Hub (Web migration of Tool FF + VMG SHOPIFY FFM)
+// Strictly additive tables (ffm_*) — zero overlap with orders/order_line_items
+// ============================================================
+
+enum FfmOrderKind {
+  NORMAL
+  RESHIP
+  MANUAL
+  SAMPLE
+}
+
+enum FfmItemStatus {
+  NEW
+  ROUTED
+  PENDING
+  FF_DONE
+  TRACKING_UPDATED
+  HAS_ISSUE
+  CANCELLED
+}
+
+enum FfmIssueTag {
+  OUT_OF_STOCK
+  MISSING_DESIGN
+  WRONG_ADDRESS
+  UNMATCHED_SKU
+  CUSTOMER_HOLD
+  RESHIP_CONFIRM
+  OTHER
+}
+
+enum FfmBatchType {
+  FFM_SYNC
+  CKF_PUSH
+  CUSTOM_PUSH
+  MERCHIZE_PUSH
+  INKHUB_SYNC
+  TRACKING_PUSH
+}
+
+enum FfmBatchStatus {
+  PREVIEW
+  RUNNING
+  COMMITTED
+  FAILED
+  EXPIRED
+}
+
+enum FfmTrackingState {
+  WAITING
+  READY
+  REVIEW
+  DONE
+  SKIPPED
+}
+
+model FfmFactory {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  code       String   // Standardized code: BEEFUL, MERCHIZE, PRINTIFY, CKF, DREAMSHIP, CJDROPSHIPPING
+  label      String   // Display name: Beeful, Merchize, Printify, CKF, Dreamship, CJDropshipping
+  sheetLabel String   @map("sheet_label") // Standardized sheet label: FF Beeful, FF Merchize...
+  aliases    String[] @default([]) // Lowercase matching aliases (e.g. "beeful us", "mechanize", "ff beeful")
+  colorHex   String   @default("#6366f1") @map("color_hex")
+  isActive   Boolean  @default(true) @map("is_active")
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  items FfmOrderItem[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, isActive, sortOrder])
+  @@map("ffm_factories")
+}
+
+model FfmStoreConfig {
+  id                      String   @id @default(cuid())
+  tenantId                String   @map("tenant_id")
+  code                    String   // TM, YM, TLL, MC, NLL, GT, BT
+  label                   String   // ThreadsMuse, Yarnmerch, TheLuckyLounge, MindCloth...
+  storeId                 String?  @map("store_id") // Optional link to existing stores.id
+  shopifyDomain           String?  @map("shopify_domain")
+  shopifyClientId         String?  @map("shopify_client_id")
+  shopifyClientSecretEnc  Bytes?   @map("shopify_client_secret_enc")
+  shopifyStaticTokenEnc   Bytes?   @map("shopify_static_token_enc")
+  encryptionKeyId         String?  @map("encryption_key_id")
+  ffmTabPrefix            String   @map("ffm_tab_prefix")
+  ckfTabName              String?  @map("ckf_tab_name")
+  customTabName           String?  @map("custom_tab_name")
+  merchizeBatchTab        String?  @map("merchize_batch_tab")
+  merchizeWholeTab        String?  @map("merchize_whole_tab")
+  orderHash               Boolean  @default(false) @map("order_hash")
+  oneSizeConfigJson       Json?    @map("one_size_config_json")
+  trackingStartDate       String?  @map("tracking_start_date")
+  trackingStartAfterOrder String?  @map("tracking_start_after_order")
+  inkhubAliases           String[] @default([]) @map("inkhub_aliases")
+  isActive                Boolean  @default(true) @map("is_active")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  orders FfmOrder[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, isActive])
+  @@index([storeId])
+  @@map("ffm_store_configs")
+}
+
+model FfmGoogleCredential {
+  tenantId                String   @id @map("tenant_id")
+  serviceAccountEmail     String?  @map("service_account_email")
+  serviceAccountJsonEnc   Bytes?   @map("service_account_json_enc")
+  t17ApiKeyEnc            Bytes?   @map("t17_api_key_enc")
+  encryptionKeyId         String?  @map("encryption_key_id")
+  ckfSheetId              String   @default("1CgAnBklxtmv8hjnvNOOabnsesl0RYabImTIRMBlsnpk") @map("ckf_sheet_id")
+  customSheetId           String   @default("16SHSFu7XJHtT2L01h_TWFIjwhbhq5QyTEUTlOgyhiP0") @map("custom_sheet_id")
+  merchizeSheetId         String   @default("13_mLWtiaUOvIXM30vx7qeUAjv226qzYKrvHf-mh1NMk") @map("merchize_sheet_id")
+  legacyFfmSheetId        String   @default("1gT-ANPNZvNiFMWTAUHwfj8vVjS93VPt0Yxzo4K6NxXc") @map("legacy_ffm_sheet_id")
+  lookupMode              String   @default("PASTE") @map("lookup_mode") // PASTE | 17TRACK
+  notifyCustomer          Boolean  @default(true) @map("notify_customer")
+  notifyIfDelivered       Boolean  @default(false) @map("notify_if_delivered")
+  stuckDays               Int      @default(14) @map("stuck_days")
+  updatedBy               String?  @map("updated_by")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("ffm_google_credentials")
+}
+
+model FfmOrder {
+  id                String       @id @default(cuid())
+  tenantId          String       @map("tenant_id")
+  storeConfigId     String       @map("store_config_id")
+  storeCode         String       @map("store_code")
+  orderCode         String       @map("order_code") // e.g. #TM38389
+  orderCodeNorm     String       @map("order_code_norm") // e.g. TM38389
+  orderNumberInt    Int          @default(0) @map("order_number_int")
+  manualOrderCode   String?      @map("manual_order_code") // e.g. 19831287.39
+  originalOrderCode String?      @map("original_order_code") // e.g. #32734r
+  orderKind         FfmOrderKind @default(NORMAL) @map("order_kind")
+  shopifyOrderId    String?      @map("shopify_order_id")
+  orderMonth        String       @map("order_month") // YYYY-MM (LA timezone)
+  orderDate         DateTime     @map("order_date")
+  customerName      String       @map("customer_name")
+  customerEmail     String?      @map("customer_email")
+  phone             String?
+  countryCode       String       @default("US") @map("country_code")
+  stateCode         String?      @map("state_code")
+  address1          String       @default("")
+  address2          String?
+  city              String       @default("")
+  zip               String       @default("")
+  csNote            String?      @map("cs_note")
+  createdBy         String?      @map("created_by")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+
+  storeConfig FfmStoreConfig @relation(fields: [storeConfigId], references: [id], onDelete: Cascade)
+  items       FfmOrderItem[]
+
+  @@unique([tenantId, storeCode, orderCodeNorm, orderKind], name: "ffm_orders_tenant_store_code_kind_key")
+  @@index([tenantId, storeCode, orderMonth])
+  @@index([tenantId, orderDate])
+  @@index([tenantId, orderNumberInt])
+  @@index([tenantId, manualOrderCode])
+  @@map("ffm_orders")
+}
+
+model FfmOrderItem {
+  id                String        @id @default(cuid())
+  tenantId          String        @map("tenant_id")
+  orderId           String        @map("order_id")
+  lineIndex         Int           @default(0) @map("line_index")
+  shopifyLineItemId String?       @map("shopify_line_item_id")
+  factoryId         String?       @map("factory_id")
+  factoryCode       String?       @map("factory_code") // Denormalized for fast filtering
+  status            FfmItemStatus @default(NEW)
+  issueTag          FfmIssueTag?  @map("issue_tag")
+  itemTitle         String        @map("item_title") // Raw Shopify "Title - Color / Size"
+  parsedTitle       String        @map("parsed_title")
+  color             String?
+  size              String?
+  sku               String?
+  quantity          Int           @default(1)
+  personalizeText   String?       @map("personalize_text")
+  productType       String?       @map("product_type") // CKF product type e.g. A04-530, 561ZOT
+  frontDesignUrl    String?       @map("front_design_url")
+  backDesignUrl     String?       @map("back_design_url")
+  mockupFrontUrl    String?       @map("mockup_front_url")
+  mockupBackUrl     String?       @map("mockup_back_url")
+  factoryNote       String?       @map("factory_note")
+  trackingNumber    String?       @map("tracking_number")
+  pushedFactoryAt   DateTime?     @map("pushed_factory_at")
+  pushedBy          String?       @map("pushed_by")
+  version           Int           @default(1) // Optimistic locking for concurrent edits
+  updatedBy         String?       @map("updated_by")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  order   FfmOrder    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  factory FfmFactory? @relation(fields: [factoryId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status])
+  @@index([tenantId, factoryCode, status])
+  @@index([orderId, lineIndex])
+  @@map("ffm_order_items")
+}
+
+model FfmPreviewBatch {
+  id           String         @id @default(cuid())
+  tenantId     String         @map("tenant_id")
+  userId       String         @map("user_id")
+  type         FfmBatchType
+  storeCode    String?        @map("store_code")
+  status       FfmBatchStatus @default(PREVIEW)
+  summaryJson  Json           @map("summary_json")
+  rowsJson     Json           @map("rows_json")
+  errorMessage String?        @map("error_message")
+  committedAt  DateTime?      @map("committed_at")
+  expiresAt    DateTime       @map("expires_at")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+
+  @@index([tenantId, userId, type, createdAt])
+  @@index([tenantId, status, expiresAt])
+  @@map("ffm_preview_batches")
+}
+
+model FfmTrackingQueue {
+  id              String           @id @default(cuid())
+  tenantId        String           @map("tenant_id")
+  key             String           // Store|Order|YanwenNo
+  storeCode       String           @map("store_code")
+  orderCode       String           @map("order_code")
+  orderNumberInt  Int              @default(0) @map("order_number_int")
+  processingDate  DateTime?        @map("processing_date")
+  yanwenNo        String           @map("yanwen_no")
+  itemsSummary    String           @default("") @map("items_summary")
+  trackingStatus  String?          @map("tracking_status")
+  lastMileCarrier String?          @map("last_mile_carrier")
+  lastMileNo      String?          @map("last_mile_no")
+  trackingUrl     String?          @map("tracking_url")
+  state           FfmTrackingState @default(WAITING)
+  note            String?
+  approved        Boolean          @default(false)
+  approvedById    String?          @map("approved_by_id")
+  approvedAt      DateTime?        @map("approved_at")
+  pushedAt        DateTime?        @map("pushed_at")
+  pushedById      String?          @map("pushed_by_id")
+  lastCheckAt     DateTime?        @map("last_check_at")
+  registered17t   Boolean          @default(false) @map("registered_17t")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  @@unique([tenantId, key])
+  @@index([tenantId, storeCode, state])
+  @@index([tenantId, state, approved])
+  @@index([tenantId, yanwenNo])
+  @@map("ffm_tracking_queue")
+}
+
+model FfmMerchizeSkuRule {
+  id               String   @id @default(cuid())
+  tenantId         String   @map("tenant_id")
+  storeCode        String   @map("store_code") // TM, MC, BT, TLL
+  productKind      String   @map("product_kind") // Ornament | Suncatcher
+  personalizedMode String   @map("personalized_mode") // YES | NO | BOTH
+  sizeKey          String   @map("size_key") // e.g. 4x4, 4.5x4.5, 10x10
+  merchizeSku      String   @map("merchize_sku")
+  merchizeType     String   @map("merchize_type")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@unique([tenantId, storeCode, productKind, personalizedMode, sizeKey], name: "ffm_merchize_sku_unique_rule")
+  @@index([tenantId, storeCode, productKind])
+  @@map("ffm_merchize_sku_rules")
+}
+
+model FfmSyncLog {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  batchId    String?  @map("batch_id")
+  userId     String?  @map("user_id")
+  module     String   // FFM_SYNC | CKF_PUSH | CUSTOM_PUSH | MERCHIZE_PUSH | INKHUB_SYNC | TRACKING_SYNC
+  storeCode  String?  @map("store_code")
+  level      String   @default("INFO") // INFO | WARN | ERROR
+  orderCode  String?  @map("order_code")
+  resultCode String   @map("result_code") // e.g. MATCHED, UNMATCHED_ITEM, PUSHED, SKIPPED
+  message    String
+  metaJson   Json?    @map("meta_json")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, module, createdAt])
+  @@index([tenantId, batchId])
+  @@map("ffm_sync_logs")
 }

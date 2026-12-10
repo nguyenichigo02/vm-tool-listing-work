@@ -1,0 +1,304 @@
+import { FfmBatchStatus, FfmBatchType, FfmItemStatus } from "@prisma/client";
+import { prisma } from "@/lib/db";
+import { ensureFulfillmentDefaults, getTenantSheetsContext } from "./bootstrap";
+import { withFulfillmentLock } from "./lock";
+import { inchToCkfSize, normalizeOrderCode, normText } from "./normalize";
+
+export interface CkfPreviewRow {
+  itemId: string;
+  orderId: string;
+  orderDateLabel: string;
+  orderCode: string;
+  customerName: string;
+  address1: string;
+  address2: string;
+  city: string;
+  stateCode: string;
+  countryCode: string;
+  zip: string;
+  itemTitle: string;
+  parsedTitle: string;
+  size: string;
+  color: string;
+  quantity: number;
+  productType: string;
+  designLink: string;
+  mockupLink: string;
+  customerNote: string;
+  missingDesign: boolean;
+  action: "PUSH" | "SKIP_EXISTS";
+}
+
+function formatUsDate(d: Date): string {
+  return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+}
+
+function guessCkfProductType(title: string): string {
+  const t = normText(title);
+  if (t.includes("tote bag")) return "QUILTED-TOTE";
+  if (t.includes("bedding")) return "BEDDING";
+  if (t.includes("quilt")) return "QUILT";
+  if (t.includes("dress")) return "DRESS";
+  return "";
+}
+
+export async function previewCkfPush(params: {
+  tenantId: string;
+  userId: string;
+  storeCode: string;
+  scanDays?: number;
+}): Promise<{
+  batchId: string;
+  storeCode: string;
+  pushCount: number;
+  missingDesignCount: number;
+  skippedCount: number;
+  rows: CkfPreviewRow[];
+}> {
+  await ensureFulfillmentDefaults(params.tenantId);
+  const storeCode = params.storeCode.toUpperCase();
+  const cfg = await prisma.ffmStoreConfig.findUnique({
+    where: { tenantId_code: { tenantId: params.tenantId, code: storeCode } },
+  });
+  if (!cfg?.ckfTabName) {
+    throw new Error(`Store ${storeCode} chưa cấu hình tab CKF.`);
+  }
+
+  const { client, cred } = await getTenantSheetsContext(params.tenantId);
+
+  // Read CKF history tab to deduplicate & auto-learn Product type / Design / Mockup
+  const ckfValues = await client.readRange(cred.ckfSheetId, `'${cfg.ckfTabName}'!A2:AB5000`);
+  const existingKeys = new Set<string>();
+  const historyExact = new Map<string, { type: string; design: string; mockup: string }>();
+  const historyByTitle = new Map<string, { type: string; design: string; mockup: string }>();
+
+  for (const row of ckfValues) {
+    const ord = normalizeOrderCode(row[3]); // D = Order Number
+    const type = (row[15] ?? "").trim(); // P = Product type
+    const size = normText(row[16]); // Q = Size
+    const title = normText(row[19]); // T = Item Name
+    const design = (row[26] ?? "").trim(); // AA = Design link
+    const mockup = (row[27] ?? "").trim(); // AB = Mockup link
+
+    if (ord && title) {
+      existingKeys.add(`${ord}|${title}|${size}`);
+    }
+    if (title && (type || design || mockup)) {
+      const entry = { type, design, mockup };
+      historyExact.set(`${title}|${size}`, entry);
+      historyByTitle.set(title, entry);
+    }
+  }
+
+  const scanDays = params.scanDays ?? 7;
+  const since = scanDays > 0 ? new Date(Date.now() - scanDays * 24 * 60 * 60 * 1000) : undefined;
+
+  const candidateItems = await prisma.ffmOrderItem.findMany({
+    where: {
+      tenantId: params.tenantId,
+      factoryCode: "CKF",
+      status: { in: [FfmItemStatus.NEW, FfmItemStatus.ROUTED] },
+      order: {
+        tenantId: params.tenantId,
+        storeCode,
+        ...(since ? { orderDate: { gte: since } } : {}),
+      },
+    },
+    include: { order: true },
+    orderBy: [{ order: { orderDate: "asc" } }, { lineIndex: "asc" }],
+  });
+
+  const rows: CkfPreviewRow[] = [];
+  for (const item of candidateItems) {
+    const ordNorm = normalizeOrderCode(item.order.orderCode);
+    const titleNorm = normText(item.parsedTitle || item.itemTitle);
+    const ckfSize = inchToCkfSize(item.size);
+    const sizeNorm = normText(ckfSize);
+    const dupKey = `${ordNorm}|${titleNorm}|${sizeNorm}`;
+    const alreadyExists = existingKeys.has(dupKey);
+
+    const learned = historyExact.get(`${titleNorm}|${sizeNorm}`) ?? historyByTitle.get(titleNorm);
+    const productType = item.productType || learned?.type || guessCkfProductType(item.parsedTitle);
+    const designLink = item.frontDesignUrl || learned?.design || "";
+    const mockupLink = item.mockupFrontUrl || learned?.mockup || "";
+
+    rows.push({
+      itemId: item.id,
+      orderId: item.orderId,
+      orderDateLabel: formatUsDate(item.order.orderDate),
+      orderCode: item.order.orderCode,
+      customerName: item.order.customerName,
+      address1: item.order.address1,
+      address2: item.order.address2 ?? "",
+      city: item.order.city,
+      stateCode: item.order.stateCode ?? "",
+      countryCode: item.order.countryCode,
+      zip: item.order.zip,
+      itemTitle: item.itemTitle,
+      parsedTitle: item.parsedTitle,
+      size: ckfSize,
+      color: item.color ?? "",
+      quantity: item.quantity,
+      productType,
+      designLink,
+      mockupLink,
+      customerNote: item.factoryNote || item.personalizeText || "",
+      missingDesign: !designLink || !mockupLink,
+      action: alreadyExists ? "SKIP_EXISTS" : "PUSH",
+    });
+  }
+
+  const pushRows = rows.filter((r) => r.action === "PUSH");
+  const missingDesignCount = pushRows.filter((r) => r.missingDesign).length;
+  const skippedCount = rows.length - pushRows.length;
+
+  const batch = await prisma.ffmPreviewBatch.create({
+    data: {
+      tenantId: params.tenantId,
+      userId: params.userId,
+      type: FfmBatchType.CKF_PUSH,
+      storeCode,
+      status: FfmBatchStatus.PREVIEW,
+      summaryJson: {
+        storeCode,
+        pushCount: pushRows.length,
+        missingDesignCount,
+        skippedCount,
+      },
+      rowsJson: rows as unknown as object,
+      expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
+    },
+  });
+
+  return {
+    batchId: batch.id,
+    storeCode,
+    pushCount: pushRows.length,
+    missingDesignCount,
+    skippedCount,
+    rows,
+  };
+}
+
+export async function commitCkfPush(params: {
+  tenantId: string;
+  userId: string;
+  batchId: string;
+  overrides?: Record<
+    string,
+    { productType?: string; designLink?: string; mockupLink?: string; customerNote?: string }
+  >;
+}): Promise<{ pushedCount: number; skippedCount: number }> {
+  const batch = await prisma.ffmPreviewBatch.findFirst({
+    where: { id: params.batchId, tenantId: params.tenantId, type: FfmBatchType.CKF_PUSH },
+  });
+  if (!batch) throw new Error("Không tìm thấy phiên preview CKF Push.");
+  if (batch.status !== FfmBatchStatus.PREVIEW) {
+    throw new Error(`Phiên preview này đã ở trạng thái ${batch.status}.`);
+  }
+  const storeCode = batch.storeCode ?? "";
+
+  return withFulfillmentLock(`${params.tenantId}:ckf_push:${storeCode}`, 45_000, async () => {
+    const cfg = await prisma.ffmStoreConfig.findUnique({
+      where: { tenantId_code: { tenantId: params.tenantId, code: storeCode } },
+    });
+    if (!cfg?.ckfTabName) throw new Error(`Store ${storeCode} chưa cấu hình tab CKF.`);
+
+    const { client, cred } = await getTenantSheetsContext(params.tenantId);
+    const allRows = (batch.rowsJson as unknown as CkfPreviewRow[]) ?? [];
+    const toPush = allRows.filter((r) => r.action === "PUSH");
+
+    // Re-check DB status to guarantee no concurrent user already pushed these items
+    const itemIds = toPush.map((r) => r.itemId);
+    const freshItems = await prisma.ffmOrderItem.findMany({
+      where: { id: { in: itemIds }, tenantId: params.tenantId },
+      select: { id: true, status: true },
+    });
+    const eligibleIds = new Set(
+      freshItems
+        .filter((i) => i.status === FfmItemStatus.NEW || i.status === FfmItemStatus.ROUTED)
+        .map((i) => i.id),
+    );
+
+    const finalRows = toPush.filter((r) => eligibleIds.has(r.itemId));
+    if (finalRows.length === 0) {
+      await prisma.ffmPreviewBatch.update({
+        where: { id: batch.id },
+        data: { status: FfmBatchStatus.COMMITTED, committedAt: new Date() },
+      });
+      return { pushedCount: 0, skippedCount: toPush.length };
+    }
+
+    // Build 28-column CKF rows (A..AB) matching CKF_Push.gs CKF.COL
+    const sheetRows = finalRows.map((r) => {
+      const ov = params.overrides?.[r.itemId];
+      const productType = ov?.productType ?? r.productType;
+      const designLink = ov?.designLink ?? r.designLink;
+      const mockupLink = ov?.mockupLink ?? r.mockupLink;
+      const note = ov?.customerNote ?? r.customerNote;
+
+      const row = new Array<string | number>(28).fill("");
+      row[2] = r.orderDateLabel; // C: Order date
+      row[3] = r.orderCode; // D: Order Number
+      row[8] = r.customerName; // I: Full Name
+      row[9] = r.address1; // J: Shipping Address 1
+      row[10] = r.address2; // K: Shipping Address 2
+      row[11] = r.city; // L: City
+      row[12] = r.stateCode; // M: State Code
+      row[13] = r.countryCode; // N: Country Code
+      row[14] = r.zip; // O: Postcode
+      row[15] = productType; // P: Product type
+      row[16] = r.size; // Q: Size
+      row[17] = r.color; // R: Color
+      row[18] = note; // S: Customer NOTE
+      row[19] = r.parsedTitle; // T: Item Name
+      row[20] = r.quantity; // U: Quantity
+      row[25] = "Yanwen Express"; // Z: Shipping Method
+      row[26] = designLink; // AA: Design link
+      row[27] = mockupLink; // AB: Mockup link
+      return row;
+    });
+
+    await client.appendRows(cred.ckfSheetId, `'${cfg.ckfTabName}'!A:AB`, sheetRows);
+
+    const now = new Date();
+    for (const r of finalRows) {
+      const ov = params.overrides?.[r.itemId];
+      await prisma.ffmOrderItem.update({
+        where: { id: r.itemId },
+        data: {
+          status: FfmItemStatus.FF_DONE,
+          productType: ov?.productType ?? (r.productType || null),
+          frontDesignUrl: ov?.designLink ?? (r.designLink || null),
+          mockupFrontUrl: ov?.mockupLink ?? (r.mockupLink || null),
+          factoryNote: ov?.customerNote ?? (r.customerNote || null),
+          pushedFactoryAt: now,
+          pushedBy: params.userId,
+          updatedBy: params.userId,
+          version: { increment: 1 },
+        },
+      });
+    }
+
+    await prisma.ffmPreviewBatch.update({
+      where: { id: batch.id },
+      data: { status: FfmBatchStatus.COMMITTED, committedAt: now },
+    });
+
+    await prisma.ffmSyncLog.create({
+      data: {
+        tenantId: params.tenantId,
+        batchId: batch.id,
+        userId: params.userId,
+        module: "CKF_PUSH",
+        storeCode,
+        level: "INFO",
+        resultCode: "PUSHED",
+        message: `Đã đẩy ${finalRows.length} dòng sang sheet CKF (${cfg.ckfTabName}) và đánh dấu FF_DONE.`,
+        metaJson: { pushedCount: finalRows.length, skippedCount: toPush.length - finalRows.length },
+      },
+    });
+
+    return { pushedCount: finalRows.length, skippedCount: toPush.length - finalRows.length };
+  });
+}

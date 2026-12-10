@@ -16,6 +16,8 @@ export const FEATURES = [
   "ai_settings",
   "inkhub_config",
   "mailboxes",
+  "fulfillment_hub",
+  "fulfillment_config",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

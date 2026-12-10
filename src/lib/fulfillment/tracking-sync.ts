@@ -1,0 +1,574 @@
+import { FfmItemStatus, FfmTrackingState } from "@prisma/client";
+import { prisma } from "@/lib/db";
+import { ensureFulfillmentDefaults, getTenantSheetsContext } from "./bootstrap";
+import { withFulfillmentLock } from "./lock";
+import {
+  extractOrderNumberInt,
+  isReshipOrderCode,
+  normalizeOrderCode,
+  normText,
+  parseYanwenPasteText,
+  YANWEN_UL_RE,
+} from "./normalize";
+import { getFfmShopifyClient } from "./shopify";
+
+const SKIP_TRACKING_STATUSES = ["refund", "return", "cancel", "cancelled"];
+const YANWEN_BATCH_SIZE = 100;
+
+function parseUsDateSafe(raw: string): Date | null {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const us = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (us) {
+    const m = Number(us[1]);
+    const d = Number(us[2]);
+    let y = Number(us[3]);
+    if (y < 100) y += 2000;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+  const iso = new Date(s);
+  return Number.isNaN(iso.getTime()) ? null : iso;
+}
+
+export async function syncTrackingFromSupplier(params: {
+  tenantId: string;
+  userId: string;
+}): Promise<{ added: number; skipped: number; storesProcessed: number }> {
+  await ensureFulfillmentDefaults(params.tenantId);
+
+  return withFulfillmentLock(`${params.tenantId}:tracking_sync_supplier`, 45_000, async () => {
+    const { client, cred } = await getTenantSheetsContext(params.tenantId);
+    const stores = await prisma.ffmStoreConfig.findMany({
+      where: {
+        tenantId: params.tenantId,
+        isActive: true,
+        ckfTabName: { not: null },
+      },
+      orderBy: { code: "asc" },
+    });
+
+    let added = 0;
+    let skipped = 0;
+
+    for (const store of stores) {
+      if (!store.ckfTabName) continue;
+      const values = await client.readRange(cred.ckfSheetId, `'${store.ckfTabName}'!A2:U15000`);
+      const startDate = store.trackingStartDate ? new Date(store.trackingStartDate) : null;
+      const startAfterNum = store.trackingStartAfterOrder
+        ? extractOrderNumberInt(store.trackingStartAfterOrder)
+        : 0;
+
+      // Group items by key = Store|Order|YanwenNo
+      const grouped = new Map<
+        string,
+        {
+          orderCode: string;
+          orderNumberInt: number;
+          processingDate: Date | null;
+          yanwenNo: string;
+          items: string[];
+          isCancelled: boolean;
+        }
+      >();
+
+      for (const row of values) {
+        const procDate = parseUsDateSafe(row[0] ?? "");
+        const orderCode = (row[3] ?? "").trim();
+        const yanwenNo = (row[4] ?? "").trim().toUpperCase();
+        const status = normText(row[5]);
+        const itemName = (row[19] ?? "").trim();
+
+        if (!orderCode || !YANWEN_UL_RE.test(yanwenNo)) continue;
+        if (startDate && procDate && procDate < startDate) continue;
+        const ordNum = extractOrderNumberInt(orderCode);
+        if (startAfterNum > 0 && ordNum > 0 && ordNum <= startAfterNum) continue;
+
+        const key = `${store.code}|${orderCode}|${yanwenNo}`;
+        const cur = grouped.get(key) ?? {
+          orderCode,
+          orderNumberInt: ordNum,
+          processingDate: procDate,
+          yanwenNo,
+          items: [],
+          isCancelled: false,
+        };
+        if (itemName && !cur.items.includes(itemName)) {
+          cur.items.push(itemName);
+        }
+        if (SKIP_TRACKING_STATUSES.some((s) => status.includes(s))) {
+          cur.isCancelled = true;
+        }
+        grouped.set(key, cur);
+      }
+
+      const existingKeys = new Set(
+        (
+          await prisma.ffmTrackingQueue.findMany({
+            where: { tenantId: params.tenantId, storeCode: store.code },
+            select: { key: true },
+          })
+        ).map((r) => r.key),
+      );
+
+      for (const [key, entry] of grouped.entries()) {
+        if (existingKeys.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        await prisma.ffmTrackingQueue.create({
+          data: {
+            tenantId: params.tenantId,
+            key,
+            storeCode: store.code,
+            orderCode: entry.orderCode,
+            orderNumberInt: entry.orderNumberInt,
+            processingDate: entry.processingDate,
+            yanwenNo: entry.yanwenNo,
+            itemsSummary: entry.items.join(" ; "),
+            state: entry.isCancelled ? FfmTrackingState.SKIPPED : FfmTrackingState.WAITING,
+            note: entry.isCancelled ? "Supplier sheet marked refund/return/cancel" : null,
+          },
+        });
+        added += 1;
+      }
+    }
+
+    await prisma.ffmSyncLog.create({
+      data: {
+        tenantId: params.tenantId,
+        userId: params.userId,
+        module: "TRACKING_SYNC",
+        level: "INFO",
+        resultCode: "SYNCED_SUPPLIER",
+        message: `Đồng bộ Tracking từ CKF: thêm ${added} mã Yanwen mới, bỏ qua ${skipped} mã đã có.`,
+      },
+    });
+
+    return { added, skipped, storesProcessed: stores.length };
+  });
+}
+
+export async function applyYanwenPaste(params: {
+  tenantId: string;
+  userId: string;
+  rawText: string;
+}): Promise<{
+  parsedCount: number;
+  updatedCount: number;
+  readyCount: number;
+  reviewCount: number;
+}> {
+  const parsed = parseYanwenPasteText(params.rawText);
+  if (parsed.length === 0) {
+    return { parsedCount: 0, updatedCount: 0, readyCount: 0, reviewCount: 0 };
+  }
+
+  const byYanwen = new Map(parsed.map((p) => [p.yanwenNo, p]));
+  const rows = await prisma.ffmTrackingQueue.findMany({
+    where: {
+      tenantId: params.tenantId,
+      yanwenNo: { in: Array.from(byYanwen.keys()) },
+      state: { in: [FfmTrackingState.WAITING, FfmTrackingState.REVIEW] },
+    },
+  });
+
+  const now = new Date();
+  let updatedCount = 0;
+  let readyCount = 0;
+  let reviewCount = 0;
+
+  for (const row of rows) {
+    const hit = byYanwen.get(row.yanwenNo);
+    if (!hit) continue;
+
+    const isReship = isReshipOrderCode(row.orderCode);
+    const nextState = isReship ? FfmTrackingState.REVIEW : FfmTrackingState.READY;
+    const nextNote = isReship
+      ? "Reship order number (suffix) — confirm which Shopify order to update"
+      : row.note;
+
+    await prisma.ffmTrackingQueue.update({
+      where: { id: row.id },
+      data: {
+        trackingStatus: hit.status,
+        lastMileCarrier: hit.carrier,
+        lastMileNo: hit.lastMileNo,
+        trackingUrl: hit.trackingUrl || null,
+        state: nextState,
+        note: nextNote,
+        lastCheckAt: now,
+      },
+    });
+
+    updatedCount += 1;
+    if (nextState === FfmTrackingState.READY) readyCount += 1;
+    if (nextState === FfmTrackingState.REVIEW) reviewCount += 1;
+  }
+
+  await prisma.ffmSyncLog.create({
+    data: {
+      tenantId: params.tenantId,
+      userId: params.userId,
+      module: "TRACKING_SYNC",
+      level: "INFO",
+      resultCode: "YANWEN_PASTE",
+      message: `Đọc kết quả Yanwen: nhận diện ${parsed.length} mã, cập nhật ${updatedCount} dòng (${readyCount} READY, ${reviewCount} REVIEW).`,
+    },
+  });
+
+  return { parsedCount: parsed.length, updatedCount, readyCount, reviewCount };
+}
+
+export async function getTrackingSummary(tenantId: string) {
+  const [cred, rows] = await Promise.all([
+    prisma.ffmGoogleCredential.findUnique({
+      where: { tenantId },
+      select: { stuckDays: true, lookupMode: true },
+    }),
+    prisma.ffmTrackingQueue.findMany({
+      where: { tenantId },
+      orderBy: [{ orderNumberInt: "asc" }, { processingDate: "asc" }],
+    }),
+  ]);
+
+  const stuckDays = cred?.stuckDays ?? 14;
+  const nowMs = Date.now();
+  const byStore = new Map<
+    string,
+    {
+      storeCode: string;
+      done: number;
+      ready: number;
+      waiting: number;
+      review: number;
+      skipped: number;
+      lateWaiting: number;
+      nextOrder: string | null;
+    }
+  >();
+
+  const needManual: typeof rows = [];
+  const waitingNoUs: Array<
+    (typeof rows)[number] & { daysSinceProcessing: number; isLate: boolean }
+  > = [];
+  const needLookupNums: string[] = [];
+
+  for (const r of rows) {
+    const s = byStore.get(r.storeCode) ?? {
+      storeCode: r.storeCode,
+      done: 0,
+      ready: 0,
+      waiting: 0,
+      review: 0,
+      skipped: 0,
+      lateWaiting: 0,
+      nextOrder: null,
+    };
+
+    if (r.state === FfmTrackingState.DONE) s.done += 1;
+    if (r.state === FfmTrackingState.READY) s.ready += 1;
+    if (r.state === FfmTrackingState.WAITING) s.waiting += 1;
+    if (r.state === FfmTrackingState.REVIEW) s.review += 1;
+    if (r.state === FfmTrackingState.SKIPPED) s.skipped += 1;
+
+    if (
+      !s.nextOrder &&
+      (r.state === FfmTrackingState.WAITING ||
+        r.state === FfmTrackingState.READY ||
+        r.state === FfmTrackingState.REVIEW)
+    ) {
+      s.nextOrder = r.orderCode;
+    }
+
+    if (r.state === FfmTrackingState.REVIEW) {
+      needManual.push(r);
+    }
+
+    if (r.state === FfmTrackingState.WAITING) {
+      const days = r.processingDate
+        ? Math.floor((nowMs - r.processingDate.getTime()) / (24 * 60 * 60 * 1000))
+        : 0;
+      const isLate = days >= stuckDays;
+      if (isLate) s.lateWaiting += 1;
+      waitingNoUs.push({ ...r, daysSinceProcessing: days, isLate });
+      if (!r.lastMileNo && !needLookupNums.includes(r.yanwenNo)) {
+        needLookupNums.push(r.yanwenNo);
+      }
+    }
+
+    byStore.set(r.storeCode, s);
+  }
+
+  const yanwenBatches: Array<{ index: number; count: number; rangeLabel: string; url: string }> =
+    [];
+  for (let i = 0; i < needLookupNums.length; i += YANWEN_BATCH_SIZE) {
+    const chunk = needLookupNums.slice(i, i + YANWEN_BATCH_SIZE);
+    yanwenBatches.push({
+      index: yanwenBatches.length + 1,
+      count: chunk.length,
+      rangeLabel: `${chunk[0]} … ${chunk[chunk.length - 1]}`,
+      url: `https://track.yw56.com.cn/en/querydel?nums=${encodeURIComponent(chunk.join(","))}`,
+    });
+  }
+
+  return {
+    stuckDays,
+    lookupMode: cred?.lookupMode ?? "PASTE",
+    stores: Array.from(byStore.values()),
+    needManual,
+    waitingNoUs: waitingNoUs.sort((a, b) => b.daysSinceProcessing - a.daysSinceProcessing),
+    yanwenBatches,
+  };
+}
+
+interface ShopifyOrderLookupResponse {
+  orders: {
+    nodes: Array<{
+      id: string;
+      name: string;
+      displayFulfillmentStatus: string;
+      fulfillmentOrders: {
+        nodes: Array<{
+          id: string;
+          status: string;
+          lineItems: {
+            nodes: Array<{
+              id: string;
+              remainingQuantity: number;
+            }>;
+          };
+        }>;
+      };
+    }>;
+  };
+}
+
+interface ShopifyFulfillmentCreateResponse {
+  fulfillmentCreate: {
+    fulfillment: { id: string; status: string } | null;
+    userErrors: Array<{ field: string[] | null; message: string }>;
+  };
+}
+
+const FIND_ORDER_FOR_FULFILL_QUERY = `
+query FindOrderForTracking($query: String!) {
+  orders(first: 3, query: $query) {
+    nodes {
+      id
+      name
+      displayFulfillmentStatus
+      fulfillmentOrders(first: 10) {
+        nodes {
+          id
+          status
+          lineItems(first: 50) {
+            nodes { id remainingQuantity }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const FULFILLMENT_CREATE_MUTATION = `
+mutation CreateTrackingFulfillment($fulfillment: FulfillmentInput!) {
+  fulfillmentCreate(fulfillment: $fulfillment) {
+    fulfillment { id status }
+    userErrors { field message }
+  }
+}
+`;
+
+export async function pushApprovedTrackingToShopify(params: {
+  tenantId: string;
+  userId: string;
+  storeCode?: string;
+}): Promise<{ pushed: number; skipped: number; review: number }> {
+  const storeFilter = params.storeCode?.toUpperCase();
+  const lockSuffix = storeFilter || "ALL";
+
+  return withFulfillmentLock(`${params.tenantId}:tracking_push:${lockSuffix}`, 60_000, async () => {
+    const cred = await prisma.ffmGoogleCredential.findUnique({
+      where: { tenantId: params.tenantId },
+      select: { notifyCustomer: true, notifyIfDelivered: true },
+    });
+    const notifyCustomer = cred?.notifyCustomer ?? true;
+    const notifyIfDelivered = cred?.notifyIfDelivered ?? false;
+
+    const approvedRows = await prisma.ffmTrackingQueue.findMany({
+      where: {
+        tenantId: params.tenantId,
+        approved: true,
+        state: FfmTrackingState.READY,
+        ...(storeFilter ? { storeCode: storeFilter } : {}),
+      },
+      orderBy: { orderNumberInt: "asc" },
+      take: 100,
+    });
+
+    let pushed = 0;
+    let skipped = 0;
+    let review = 0;
+
+    for (const row of approvedRows) {
+      if (!row.lastMileNo) {
+        await prisma.ffmTrackingQueue.update({
+          where: { id: row.id },
+          data: { state: FfmTrackingState.REVIEW, approved: false, note: "Thiếu mã last-mile." },
+        });
+        review += 1;
+        continue;
+      }
+
+      try {
+        const { client } = await getFfmShopifyClient(params.tenantId, row.storeCode);
+        const cleanName = normalizeOrderCode(row.orderCode);
+        const lookup = await client.graphql<ShopifyOrderLookupResponse>(
+          FIND_ORDER_FOR_FULFILL_QUERY,
+          { query: `name:#${cleanName} OR name:${cleanName}` },
+        );
+
+        const order = lookup.orders.nodes.find((o) => normalizeOrderCode(o.name) === cleanName);
+        if (!order) {
+          await prisma.ffmTrackingQueue.update({
+            where: { id: row.id },
+            data: {
+              state: FfmTrackingState.REVIEW,
+              approved: false,
+              note: `Không tìm thấy đơn ${row.orderCode} trên Shopify.`,
+            },
+          });
+          review += 1;
+          continue;
+        }
+
+        if (order.displayFulfillmentStatus === "FULFILLED") {
+          await prisma.ffmTrackingQueue.update({
+            where: { id: row.id },
+            data: {
+              state: FfmTrackingState.SKIPPED,
+              approved: false,
+              note: "Đã Fulfilled trên Shopify từ trước.",
+            },
+          });
+          skipped += 1;
+          continue;
+        }
+
+        const openFos = order.fulfillmentOrders.nodes.filter(
+          (fo) =>
+            (fo.status === "OPEN" || fo.status === "IN_PROGRESS") &&
+            fo.lineItems.nodes.some((li) => li.remainingQuantity > 0),
+        );
+
+        if (openFos.length === 0) {
+          await prisma.ffmTrackingQueue.update({
+            where: { id: row.id },
+            data: {
+              state: FfmTrackingState.SKIPPED,
+              approved: false,
+              note: "Không còn fulfillmentOrder nào đang mở.",
+            },
+          });
+          skipped += 1;
+          continue;
+        }
+
+        const isDelivered = normText(row.trackingStatus).includes("delivered");
+        const shouldNotify = isDelivered ? notifyIfDelivered : notifyCustomer;
+
+        const created = await client.graphql<ShopifyFulfillmentCreateResponse>(
+          FULFILLMENT_CREATE_MUTATION,
+          {
+            fulfillment: {
+              notifyCustomer: shouldNotify,
+              trackingInfo: {
+                company: row.lastMileCarrier || "Other",
+                number: row.lastMileNo,
+                ...(row.trackingUrl ? { url: row.trackingUrl } : {}),
+              },
+              lineItemsByFulfillmentOrder: openFos.map((fo) => ({
+                fulfillmentOrderId: fo.id,
+                fulfillmentOrderLineItems: fo.lineItems.nodes
+                  .filter((li) => li.remainingQuantity > 0)
+                  .map((li) => ({ id: li.id, quantity: li.remainingQuantity })),
+              })),
+            },
+          },
+        );
+
+        const errors = created.fulfillmentCreate.userErrors ?? [];
+        if (errors.length > 0) {
+          await prisma.ffmTrackingQueue.update({
+            where: { id: row.id },
+            data: {
+              state: FfmTrackingState.REVIEW,
+              approved: false,
+              note: `Shopify lỗi: ${errors.map((e) => e.message).join("; ")}`,
+            },
+          });
+          review += 1;
+          continue;
+        }
+
+        const now = new Date();
+        await prisma.ffmTrackingQueue.update({
+          where: { id: row.id },
+          data: {
+            state: FfmTrackingState.DONE,
+            approved: false,
+            pushedAt: now,
+            pushedById: params.userId,
+            note: "Fulfilled",
+          },
+        });
+
+        // Also update FFM Master items for this order to TRACKING_UPDATED
+        await prisma.ffmOrderItem.updateMany({
+          where: {
+            tenantId: params.tenantId,
+            order: {
+              tenantId: params.tenantId,
+              storeCode: row.storeCode,
+              orderCodeNorm: cleanName,
+            },
+          },
+          data: {
+            status: FfmItemStatus.TRACKING_UPDATED,
+            trackingNumber: row.lastMileNo,
+            updatedBy: params.userId,
+            version: { increment: 1 },
+          },
+        });
+
+        pushed += 1;
+      } catch (err) {
+        await prisma.ffmTrackingQueue.update({
+          where: { id: row.id },
+          data: {
+            state: FfmTrackingState.REVIEW,
+            approved: false,
+            note: err instanceof Error ? err.message : "Lỗi đẩy Shopify.",
+          },
+        });
+        review += 1;
+      }
+    }
+
+    await prisma.ffmSyncLog.create({
+      data: {
+        tenantId: params.tenantId,
+        userId: params.userId,
+        module: "TRACKING_SYNC",
+        storeCode: storeFilter ?? null,
+        level: review > 0 ? "WARN" : "INFO",
+        resultCode: "PUSHED_SHOPIFY",
+        message: `Đẩy Tracking lên Shopify: thành công ${pushed}, bỏ qua ${skipped}, cần review ${review}.`,
+      },
+    });
+
+    return { pushed, skipped, review };
+  });
+}

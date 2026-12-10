@@ -1,0 +1,141 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_FFM_FACTORIES } from "./constants";
+import { FulfillmentLockError, withFulfillmentLock } from "./lock";
+import {
+  classifyTrackingCarrier,
+  detectMerchizeKind,
+  extractOrderNumberInt,
+  isCkfAutoTitle,
+  isColorMatch,
+  isPersonalizedItem,
+  isReshipOrderCode,
+  isSkipShopifyItem,
+  normalizeOrderCode,
+  normalizeSizeKey,
+  parseInkhubSkus,
+  parseItemTitle,
+  parseYanwenPasteText,
+  resolveFactory,
+} from "./normalize";
+
+describe("Fulfillment Hub normalization & standardization rules", () => {
+  it("normalizes inconsistent factory names from InkHub and legacy sheets into canonical codes", () => {
+    expect(resolveFactory("FF beeful", DEFAULT_FFM_FACTORIES)?.code).toBe("BEEFUL");
+    expect(resolveFactory("Beeful US", DEFAULT_FFM_FACTORIES)?.code).toBe("BEEFUL");
+    expect(resolveFactory("Mechanize", DEFAULT_FFM_FACTORIES)?.code).toBe("MERCHIZE");
+    expect(resolveFactory("FF merchize", DEFAULT_FFM_FACTORIES)?.code).toBe("MERCHIZE");
+    expect(resolveFactory("dreamship", DEFAULT_FFM_FACTORIES)?.code).toBe("DREAMSHIP");
+    expect(resolveFactory("FF Dreamship", DEFAULT_FFM_FACTORIES)?.code).toBe("DREAMSHIP");
+    expect(resolveFactory("FF CJDropshipping", DEFAULT_FFM_FACTORIES)?.code).toBe("CJDROPSHIPPING");
+    expect(resolveFactory("FF CKF", DEFAULT_FFM_FACTORIES)?.code).toBe("CKF");
+    expect(resolveFactory("UnknownVendor", DEFAULT_FFM_FACTORIES)).toBeNull();
+  });
+
+  it("parses order codes, order numbers, and reship suffixes", () => {
+    expect(normalizeOrderCode("#TM38389")).toBe("TM38389");
+    expect(extractOrderNumberInt("#TLL3109r")).toBe(3109);
+    expect(isReshipOrderCode("#TLL3109r")).toBe(true);
+    expect(isReshipOrderCode("TM28643re")).toBe(true);
+    expect(isReshipOrderCode("#TEELOVE147-2")).toBe(true);
+    expect(isReshipOrderCode("#TM38389")).toBe(false);
+  });
+
+  it("filters non-fulfillable Shopify items and auto-detects CKF & Merchize items", () => {
+    expect(isSkipShopifyItem("Shipping Protection")).toBe(true);
+    expect(isSkipShopifyItem("Delivery Guarantee")).toBe(true);
+    expect(isSkipShopifyItem("Tip")).toBe(true);
+    expect(isSkipShopifyItem("Patchwork Celebration Blouse - Navy / 2XL")).toBe(false);
+
+    expect(isCkfAutoTitle("Patchwork Celebration Blouse - Navy / 2XL")).toBe(true);
+    expect(isCkfAutoTitle("Winter Village Stroll Quilted Tote Bag - 18x14")).toBe(true);
+    expect(isCkfAutoTitle("Books Pilates Coffee T-shirt - Black / M")).toBe(false);
+
+    expect(detectMerchizeKind("Personalized Floral Sewing Machine Suncatcher - 10 x 10 inch")).toBe(
+      "Suncatcher",
+    );
+    expect(detectMerchizeKind("Quilting Snowman Ornament (Ver 2) - 4 x 4 inch")).toBe("Ornament");
+    expect(detectMerchizeKind("Quilting Blouse - Navy / L")).toBeNull();
+
+    expect(isPersonalizedItem("Personalized Cat Ornament", null)).toBe(true);
+    expect(isPersonalizedItem("Cat Ornament", "Name: Jenny")).toBe(true);
+    expect(isPersonalizedItem("Cat Ornament", "")).toBe(false);
+  });
+
+  it("parses item title variants, dimension sizes, and InkHub SKUs", () => {
+    expect(parseItemTitle("Patchwork Celebration Blouse - Heather Navy / 2XL")).toEqual({
+      parsedTitle: "Patchwork Celebration Blouse",
+      color: "Heather Navy",
+      size: "2XL",
+    });
+
+    expect(normalizeSizeKey("4.5 x 4.5 inch")).toBe("4.5x4.5");
+    expect(normalizeSizeKey("10 X 10")).toBe("10x10");
+
+    expect(isColorMatch("Heather Navy", "NAVY")).toBe(true);
+    expect(isColorMatch("Solid Black", "BLACK")).toBe(true);
+    expect(isColorMatch("Forest Green", "Pink")).toBe(false);
+
+    expect(parseInkhubSkus("3001-HEATHER TEAM PURPLE-2XL x1; 2400-WHITE-L x2")).toEqual([
+      {
+        raw: "3001-HEATHER TEAM PURPLE-2XL x1",
+        style: "3001",
+        color: "HEATHER TEAM PURPLE",
+        size: "2XL",
+        qty: 1,
+      },
+      {
+        raw: "2400-WHITE-L x2",
+        style: "2400",
+        color: "WHITE",
+        size: "L",
+        qty: 2,
+      },
+    ]);
+  });
+
+  it("parses Yanwen copy-paste tracking text and classifies USPS / Yanwen Express carriers", () => {
+    const sample = `
+      UL572220075YP
+      Delivered
+      Last mile tracking: 92612903108002543477542949
+      UL572219942YP
+      In Transportation
+      YWE00001634318196
+    `;
+    const parsed = parseYanwenPasteText(sample);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      yanwenNo: "UL572220075YP",
+      carrier: "USPS",
+      lastMileNo: "92612903108002543477542949",
+      status: "Delivered",
+    });
+    expect(parsed[1]).toMatchObject({
+      yanwenNo: "UL572219942YP",
+      carrier: "Yanwen Express",
+      lastMileNo: "YWE00001634318196",
+      trackingUrl: "https://www.yanwenexpress.com/tracking.html?label=YWE00001634318196",
+    });
+
+    expect(classifyTrackingCarrier("9214490416422004800545").carrier).toBe("USPS");
+  });
+
+  it("prevents concurrent execution on the same lock key", async () => {
+    let releaseFirst!: () => void;
+    const firstDone = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const first = withFulfillmentLock("test:store:TM", 5000, async () => {
+      await firstDone;
+      return "ok";
+    });
+
+    await expect(
+      withFulfillmentLock("test:store:TM", 5000, async () => "second"),
+    ).rejects.toBeInstanceOf(FulfillmentLockError);
+
+    releaseFirst();
+    await expect(first).resolves.toBe("ok");
+  });
+});

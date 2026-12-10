@@ -1,0 +1,368 @@
+/**
+ * Pure normalization & parsing functions ported from Tool FF Apps Script
+ * (FF_Syncs.gs, CKF_Push.gs, MERCH_Push.gs, INK_Sync.gs, Mã.gs).
+ */
+
+export interface FactoryAliasTarget {
+  id?: string;
+  code: string;
+  label: string;
+  sheetLabel: string;
+  aliases: string[];
+}
+
+export const SKIP_SHOPIFY_ITEM_RE = /insurance|delivery guarantee|shipping protection|^tips?$/i;
+export const CKF_TITLE_END_RE = /(blouse|quilted tote bag|quilt|dress|bedding set)$/i;
+export const MERCHIZE_KIND_RE =
+  /(ornament|suncatcher)s?(\s*-?\s*(ver(sion)?\.?\s*\d+|option\s*[\w.]+|style\s*[\w.]+|\([^)]*\)))?$/i;
+export const PERSONALIZED_RE = /personali[sz]ed|custom name/i;
+export const YANWEN_UL_RE = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
+export const RESHIP_ORDER_RE = /(\d(r|re|rs)|-(\d+|rs|re))$/i;
+export const SIZE_TOKEN_RE =
+  /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|\d+(?:\.\d+)?\s*[xX]\s*\d+(?:\.\d+)?(?:\s*(?:in|inch|inches|"))?|one size)$/i;
+
+export function normText(input: string | null | undefined): string {
+  return String(input ?? "")
+    .toLowerCase()
+    .replace(/[’']/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normAlnum(input: string | null | undefined): string {
+  return String(input ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+export function normalizeOrderCode(raw: string | null | undefined): string {
+  return String(raw ?? "")
+    .trim()
+    .replace(/^#/, "")
+    .toUpperCase();
+}
+
+export function extractOrderNumberInt(raw: string | null | undefined): number {
+  const m = String(raw ?? "").match(/(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
+export function isReshipOrderCode(raw: string | null | undefined): boolean {
+  return RESHIP_ORDER_RE.test(normalizeOrderCode(raw));
+}
+
+export function isSkipShopifyItem(title: string | null | undefined): boolean {
+  return SKIP_SHOPIFY_ITEM_RE.test(String(title ?? "").trim());
+}
+
+export function isCkfAutoTitle(title: string | null | undefined): boolean {
+  const parsed = parseItemTitle(title ?? "");
+  return CKF_TITLE_END_RE.test(parsed.parsedTitle);
+}
+
+export function detectMerchizeKind(
+  title: string | null | undefined,
+): "Ornament" | "Suncatcher" | null {
+  const parsed = parseItemTitle(title ?? "");
+  const m = parsed.parsedTitle.match(MERCHIZE_KIND_RE);
+  if (!m) return null;
+  return m[1].toLowerCase() === "suncatcher" ? "Suncatcher" : "Ornament";
+}
+
+export function isPersonalizedItem(
+  title: string | null | undefined,
+  personalizeText?: string | null,
+): boolean {
+  if (personalizeText && personalizeText.trim().length > 0) return true;
+  return PERSONALIZED_RE.test(String(title ?? ""));
+}
+
+/**
+ * Resolve any raw factory string (from InkHub, Sheet B column, or user input)
+ * into a canonical factory from `factories`.
+ */
+export function resolveFactory<T extends FactoryAliasTarget>(
+  raw: string | null | undefined,
+  factories: T[],
+): T | null {
+  const needle = normText(raw);
+  if (!needle) return null;
+  const stripped = needle.replace(/^ff\s+/, "").trim();
+
+  for (const f of factories) {
+    if (normText(f.code) === needle || normText(f.code) === stripped) return f;
+    if (normText(f.label) === needle || normText(f.label) === stripped) return f;
+    if (normText(f.sheetLabel) === needle) return f;
+    for (const alias of f.aliases) {
+      const na = normText(alias);
+      if (na === needle || na === stripped) return f;
+    }
+  }
+  return null;
+}
+
+/**
+ * Parse Shopify/FFM item string like:
+ *   "Patchwork Celebration Blouse - Navy / 2XL"
+ *   "Personalized Floral Suncatcher - 10 x 10 inch"
+ *   "Quilted Tote Bag - 18x14"
+ */
+export function parseItemTitle(raw: string): {
+  parsedTitle: string;
+  color: string | null;
+  size: string | null;
+} {
+  const trimmed = String(raw ?? "").trim();
+  const dashIdx = trimmed.lastIndexOf(" - ");
+  if (dashIdx < 0) {
+    return { parsedTitle: trimmed, color: null, size: null };
+  }
+
+  const parsedTitle = trimmed.slice(0, dashIdx).trim();
+  const variantPart = trimmed.slice(dashIdx + 3).trim();
+  const parts = variantPart
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (parts.length === 0) {
+    return { parsedTitle, color: null, size: null };
+  }
+
+  if (parts.length === 1) {
+    if (SIZE_TOKEN_RE.test(parts[0])) {
+      return { parsedTitle, color: null, size: parts[0] };
+    }
+    return { parsedTitle, color: parts[0], size: null };
+  }
+
+  // Usually "Color / Size", occasionally "Size / Color"
+  const last = parts[parts.length - 1];
+  const first = parts[0];
+  if (SIZE_TOKEN_RE.test(last)) {
+    return {
+      parsedTitle,
+      color: parts.slice(0, -1).join(" / "),
+      size: last,
+    };
+  }
+  if (SIZE_TOKEN_RE.test(first)) {
+    return {
+      parsedTitle,
+      color: parts.slice(1).join(" / "),
+      size: first,
+    };
+  }
+  return {
+    parsedTitle,
+    color: first,
+    size: parts.slice(1).join(" / "),
+  };
+}
+
+/**
+ * Normalize dimension sizes like "4 x 4 inch", "4.5 x 4.5 in", "10 X 10" -> "4x4", "4.5x4.5", "10x10".
+ */
+export function normalizeSizeKey(size: string | null | undefined): string {
+  const raw = String(size ?? "").trim();
+  const dim = raw.match(/(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)/);
+  if (dim) {
+    return `${Number(dim[1])}x${Number(dim[2])}`;
+  }
+  return normText(raw).toUpperCase();
+}
+
+/**
+ * Map inch size for CKF quilts/bags (ported from ckfInchToCkfSize_).
+ */
+export function inchToCkfSize(size: string | null | undefined): string {
+  const s = String(size ?? "").trim();
+  if (!s) return "";
+  const m = s.match(/(\d+)\s*[xX×]\s*(\d+)/);
+  if (!m) return s;
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  return `${w}x${h}`;
+}
+
+export function isColorMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const na = normAlnum(a);
+  const nb = normAlnum(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.includes(nb) || nb.includes(na)) return true;
+  const stripHeather = (x: string) =>
+    x
+      .replace(/\b(heather|solid|dark|light|vintage)\b/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const sa = stripHeather(na);
+  const sb = stripHeather(nb);
+  return Boolean(sa && sb && (sa === sb || sa.includes(sb) || sb.includes(sa)));
+}
+
+export interface ParsedInkhubSku {
+  raw: string;
+  style: string;
+  color: string;
+  size: string;
+  qty: number;
+}
+
+/**
+ * Parse InkHub SKUs cell such as:
+ *   "3001-HEATHER TEAM PURPLE-2XL x1"
+ *   "2400-WHITE-L x1; 1717-BERRY-M x2"
+ */
+export function parseInkhubSkus(skuCell: string | null | undefined): ParsedInkhubSku[] {
+  const chunks = String(skuCell ?? "")
+    .split(/[;\n]+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const out: ParsedInkhubSku[] = [];
+  for (const raw of chunks) {
+    const qtyMatch = raw.match(/\s+x\s*(\d+)\s*$/i);
+    const qty = qtyMatch ? Math.max(1, Number(qtyMatch[1])) : 1;
+    const core = qtyMatch ? raw.slice(0, qtyMatch.index).trim() : raw;
+    const segments = core
+      .split("-")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segments.length >= 3) {
+      const style = segments[0];
+      const size = segments[segments.length - 1];
+      const color = segments.slice(1, -1).join("-");
+      out.push({ raw, style, color, size, qty });
+    } else if (segments.length === 2) {
+      out.push({ raw, style: segments[0], color: "", size: segments[1], qty });
+    } else {
+      out.push({ raw, style: core, color: "", size: "", qty });
+    }
+  }
+  return out;
+}
+
+export interface ClassifiedTracking {
+  carrier: string;
+  lastMileNo: string;
+  trackingUrl: string;
+}
+
+export function classifyTrackingCarrier(
+  lastMileNo: string,
+  providerHint?: string | null,
+): ClassifiedTracking {
+  const clean = String(lastMileNo ?? "")
+    .trim()
+    .toUpperCase();
+  if (/^YWE\d+/i.test(clean)) {
+    return {
+      carrier: "Yanwen Express",
+      lastMileNo: clean,
+      trackingUrl: `https://www.yanwenexpress.com/tracking.html?label=${encodeURIComponent(clean)}`,
+    };
+  }
+  if (/^(92|93|94|95)\d{16,24}$/.test(clean)) {
+    return {
+      carrier: "USPS",
+      lastMileNo: clean,
+      trackingUrl: "",
+    };
+  }
+  const hint = normText(providerHint);
+  if (hint.includes("usps")) {
+    return { carrier: "USPS", lastMileNo: clean, trackingUrl: "" };
+  }
+  if (hint.includes("yanwen")) {
+    return {
+      carrier: "Yanwen Express",
+      lastMileNo: clean,
+      trackingUrl: `https://www.yanwenexpress.com/tracking.html?label=${encodeURIComponent(clean)}`,
+    };
+  }
+  if (hint.includes("uniuni") || /^UUS/i.test(clean)) {
+    return { carrier: "UniUni", lastMileNo: clean, trackingUrl: "" };
+  }
+  if (hint.includes("fedex")) {
+    return { carrier: "FedEx", lastMileNo: clean, trackingUrl: "" };
+  }
+  if (hint.includes("ups") || /^1Z[A-Z0-9]{16}$/.test(clean)) {
+    return { carrier: "UPS", lastMileNo: clean, trackingUrl: "" };
+  }
+  return {
+    carrier: providerHint?.trim() || "Other",
+    lastMileNo: clean,
+    trackingUrl: "",
+  };
+}
+
+export interface ParsedYanwenResult {
+  yanwenNo: string;
+  lastMileNo: string;
+  carrier: string;
+  trackingUrl: string;
+  status: string;
+}
+
+/**
+ * Parse raw Ctrl+A / Ctrl+C text pasted from Yanwen tracking website.
+ * Ported from Mã.gs `parseYanwenText_` + `normalizeLastMile_`.
+ */
+export function parseYanwenPasteText(rawText: string): ParsedYanwenResult[] {
+  const lines = String(rawText ?? "")
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const results = new Map<string, ParsedYanwenResult>();
+  let currentUl: string | null = null;
+  let currentStatus = "";
+
+  const statusRe =
+    /\b(Delivered|In Transit|In Transportation|Info Received|Out for Delivery|Exception|Undelivered|Pick Up)\b/i;
+  const lastMileRe =
+    /\b(YWE\d{12,22}|(?:92|93|94|95)\d{18,24}|UUS[A-Z0-9]{10,20}|1Z[A-Z0-9]{16})\b/i;
+
+  for (const line of lines) {
+    const ulMatch = line.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/);
+    if (ulMatch) {
+      currentUl = ulMatch[1].toUpperCase();
+      currentStatus = "";
+    }
+    if (!currentUl) continue;
+
+    const stMatch = line.match(statusRe);
+    if (stMatch && !currentStatus) {
+      currentStatus = stMatch[1];
+    }
+
+    const lmMatch = line.match(lastMileRe);
+    if (lmMatch && lmMatch[1].toUpperCase() !== currentUl) {
+      const classified = classifyTrackingCarrier(lmMatch[1], line);
+      results.set(currentUl, {
+        yanwenNo: currentUl,
+        lastMileNo: classified.lastMileNo,
+        carrier: classified.carrier,
+        trackingUrl: classified.trackingUrl,
+        status: currentStatus || "In Transit",
+      });
+    }
+  }
+
+  return Array.from(results.values());
+}
+
+/**
+ * Format a Date into YYYY-MM in America/Los_Angeles timezone (matches FFM_Syncs.gs MONTH_TZ).
+ */
+export function toLosAngelesMonth(date: Date): string {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+  });
+  return fmt.format(date); // YYYY-MM
+}
