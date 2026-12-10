@@ -17,7 +17,7 @@ export const MERCHIZE_KIND_RE =
   /(ornament|suncatcher)s?(\s*-?\s*(ver(sion)?\.?\s*\d+|option\s*[\w.]+|style\s*[\w.]+|\([^)]*\)))?$/i;
 export const PERSONALIZED_RE = /personali[sz]ed|custom name/i;
 export const YANWEN_UL_RE = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
-export const RESHIP_ORDER_RE = /(\d(r|re|rs)|-(\d+|rs|re))$/i;
+export const RESHIP_ORDER_RE = /(\d(r|re|rs)|-(\d{1,2}|rs|re))$/i;
 export const SIZE_TOKEN_RE =
   /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|\d+(?:\.\d+)?\s*[xX]\s*\d+(?:\.\d+)?(?:\s*(?:in|inch|inches|"))?|one size)$/i;
 
