@@ -1,13 +1,16 @@
 "use client";
 
 import {
+  AlertTriangle,
   CheckSquare,
+  DollarSign,
   Download,
   Layers,
   Loader2,
   Package,
   Plus,
   RefreshCw,
+  Scissors,
   Search,
   Settings,
   Truck,
@@ -19,6 +22,7 @@ import {
   FFM_ITEM_STATUS_LABELS,
   FFM_ORDER_KIND_LABELS,
 } from "@/lib/fulfillment/constants";
+import { CostReportTab } from "./CostReportTab";
 import { SettingsTab } from "./SettingsTab";
 import type {
   AppStoreSummaryDto,
@@ -28,7 +32,15 @@ import type {
 } from "./types";
 import { CkfTab, InkhubTab, MerchizeTab, TrackingTab } from "./WorkflowTabs";
 
-type ActiveTab = "orders" | "ckf" | "merchize" | "inkhub" | "tracking" | "settings";
+type ActiveTab = "orders" | "costs" | "ckf" | "merchize" | "inkhub" | "tracking" | "settings";
+
+function thumbUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  if (raw.includes("cdn.shopify.com") && !raw.includes("width=")) {
+    return `${raw}${raw.includes("?") ? "&" : "?"}width=120`;
+  }
+  return raw;
+}
 
 export default function FulfillmentHubClient({
   canConfig,
@@ -47,8 +59,11 @@ export default function FulfillmentHubClient({
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [countsByStatus, setCountsByStatus] = useState<Record<string, number>>({});
+  const [missingCostCount, setMissingCostCount] = useState(0);
+  const [missingItemCount, setMissingItemCount] = useState(0);
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
+  const [liveSyncingInkhub, setLiveSyncingInkhub] = useState(false);
 
   // Filters (default to NEEDS_FF so unfinished/new orders appear first)
   const [storeFilter, setStoreFilter] = useState("");
@@ -125,6 +140,8 @@ export default function FulfillmentHubClient({
         setItems(d.items ?? []);
         setTotal(d.total ?? 0);
         setCountsByStatus(d.countsByStatus ?? {});
+        setMissingCostCount(d.missingCostCount ?? 0);
+        setMissingItemCount(d.missingItemCount ?? 0);
         setAvailableMonths(d.availableMonths ?? []);
       }
     } finally {
@@ -142,7 +159,10 @@ export default function FulfillmentHubClient({
     }
   }, [activeTab, loadOrders]);
 
-  const handleInlinePatch = async (item: FfmOrderItemDto, patch: Record<string, string | null>) => {
+  const handleInlinePatch = async (
+    item: FfmOrderItemDto,
+    patch: Record<string, string | number | null>,
+  ) => {
     const res = await fetch(`/api/fulfillment/items/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -158,8 +178,61 @@ export default function FulfillmentHubClient({
       toast.error(data.error || "Cập nhật thất bại");
       return;
     }
-    setItems((prev) => prev.map((it) => (it.id === item.id ? data.item : it)));
+    await loadOrders();
     toast.success(`Đã cập nhật ${item.order.orderCode}`);
+  };
+
+  const handleSplitItem = async (item: FfmOrderItemDto) => {
+    const input = window.prompt(
+      `Tách dòng "${item.parsedTitle}" (hiện có SL ${item.quantity}).\nNhập số lượng muốn tách sang dòng mới (1 đến ${item.quantity - 1}):`,
+      "1",
+    );
+    if (!input) return;
+    const splitQuantity = Number.parseInt(input, 10);
+    if (!Number.isFinite(splitQuantity) || splitQuantity < 1 || splitQuantity >= item.quantity) {
+      toast.error(`Số lượng tách phải từ 1 đến ${item.quantity - 1}.`);
+      return;
+    }
+    const res = await fetch(`/api/fulfillment/items/${item.id}/split`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ splitQuantity }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast.error(data.error || "Không thể tách dòng");
+      return;
+    }
+    toast.success(
+      `Đã tách ${item.order.orderCode} thành 2 dòng (${item.quantity - splitQuantity} + ${splitQuantity}) để chọn xưởng riêng.`,
+    );
+    await loadOrders();
+  };
+
+  const handleLiveInkhubSync = async () => {
+    setLiveSyncingInkhub(true);
+    try {
+      const res = await fetch("/api/fulfillment/costs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "inkhub_live",
+          daysBack: 21,
+          ...(storeFilter ? { storeCode: storeFilter } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Đồng bộ InkHub Live thất bại");
+      const r = data.result;
+      toast.success(
+        `InkHub Live: khớp ${r.matchedOrders} đơn, cập nhật ${r.itemsUpdated} dòng (+${r.costsUpdated} cost, ${r.missingItemFlagged} cảnh báo thiếu item).`,
+      );
+      await loadOrders();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi đồng bộ InkHub Live");
+    } finally {
+      setLiveSyncingInkhub(false);
+    }
   };
 
   const handleBulkApply = async () => {
@@ -280,6 +353,7 @@ export default function FulfillmentHubClient({
 
   const tabs: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
     { id: "orders", label: "Đơn hàng (FFM Master)", icon: <Package size={15} /> },
+    { id: "costs", label: "Báo cáo Cost (Tháng)", icon: <DollarSign size={15} /> },
     { id: "ckf", label: "CKF Push", icon: <Layers size={15} /> },
     { id: "merchize", label: "Merchize & Custom", icon: <CheckSquare size={15} /> },
     { id: "inkhub", label: "InkHub Sync", icon: <RefreshCw size={15} /> },
@@ -373,6 +447,38 @@ export default function FulfillmentHubClient({
                   <button
                     type="button"
                     onClick={() => {
+                      setStatusFilter("MISSING_ITEM");
+                      setPage(1);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition border inline-flex items-center gap-1 ${
+                      statusFilter === "MISSING_ITEM"
+                        ? "bg-rose-600 text-white border-rose-600 shadow-sm"
+                        : missingItemCount > 0
+                          ? "border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                          : "border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    <AlertTriangle size={12} /> Thiếu Item (Printify/InkHub): {missingItemCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter("MISSING_COST");
+                      setPage(1);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition border inline-flex items-center gap-1 ${
+                      statusFilter === "MISSING_COST"
+                        ? "bg-amber-600 text-white border-amber-600 shadow-sm"
+                        : missingCostCount > 0
+                          ? "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          : "border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    <DollarSign size={12} /> Thiếu Cost: {missingCostCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setStatusFilter("");
                       setPage(1);
                     }}
@@ -455,6 +561,21 @@ export default function FulfillmentHubClient({
             )}
 
             <div className="flex-1" />
+
+            <button
+              type="button"
+              disabled={liveSyncingInkhub}
+              onClick={() => void handleLiveInkhubSync()}
+              className="btn btn-secondary text-xs flex items-center gap-1.5"
+              title="Tự động kéo trạng thái FF Done, Xưởng, Tracking, Cost và kiểm tra thiếu item trực tiếp từ InkHub API"
+            >
+              {liveSyncingInkhub ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <RefreshCw size={13} />
+              )}
+              Sync InkHub Live (Trạng thái + Cost)
+            </button>
 
             <button
               type="button"
@@ -587,12 +708,56 @@ export default function FulfillmentHubClient({
             </div>
           )}
 
-          {/* Master Table */}
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border)] text-left text-[var(--text-secondary)]">
-                  <th className="p-2.5 w-8">
+          {/* Grouped Order Cards List */}
+          {(() => {
+            const groupedOrders: Array<{
+              order: FfmOrderItemDto["order"];
+              items: FfmOrderItemDto[];
+            }> = [];
+            const groupIdx = new Map<string, number>();
+            for (const it of items) {
+              const idx = groupIdx.get(it.order.id);
+              if (idx === undefined) {
+                groupIdx.set(it.order.id, groupedOrders.length);
+                groupedOrders.push({ order: it.order, items: [it] });
+              } else {
+                groupedOrders[idx].items.push(it);
+              }
+            }
+
+            const badgeMap: Record<string, { text: string; cls: string }> = {
+              NEW: { text: "MỚI", cls: "bg-amber-500 text-white" },
+              ROUTED: { text: "CHỜ ĐẨY", cls: "bg-sky-500 text-white" },
+              PENDING: { text: "TẠM GIỮ", cls: "bg-yellow-500 text-white" },
+              HAS_ISSUE: { text: "CÓ LỖI", cls: "bg-rose-500 text-white" },
+              FF_DONE: {
+                text: "FF DONE",
+                cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+              },
+              TRACKING_UPDATED: {
+                text: "TRACKED",
+                cls: "bg-teal-500/15 text-teal-700 dark:text-teal-300",
+              },
+              CANCELLED: {
+                text: "HỦY",
+                cls: "bg-slate-500/15 text-[var(--text-secondary)]",
+              },
+            };
+
+            if (groupedOrders.length === 0) {
+              return (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-10 text-center text-xs text-[var(--text-secondary)]">
+                  {loadingOrders
+                    ? "Đang tải đơn hàng..."
+                    : "Không có đơn hàng nào khớp bộ lọc hiện tại."}
+                </div>
+              );
+            }
+
+            return (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between px-1 text-xs text-[var(--text-secondary)]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={items.length > 0 && selectedIds.length === items.length}
@@ -600,193 +765,322 @@ export default function FulfillmentHubClient({
                         setSelectedIds(e.target.checked ? items.map((i) => i.id) : [])
                       }
                     />
-                  </th>
-                  <th className="p-2.5">Store / Mã đơn</th>
-                  <th className="p-2.5">Xưởng FF (Chuẩn)</th>
-                  <th className="p-2.5">Trạng thái</th>
-                  <th className="p-2.5">Khách hàng &amp; Địa chỉ</th>
-                  <th className="p-2.5">Sản phẩm / Variant / Personalize</th>
-                  <th className="p-2.5">SL</th>
-                  <th className="p-2.5">Note Xưởng / Issue</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item) => {
-                  const rowHighlight =
-                    item.status === "NEW"
-                      ? "bg-amber-500/[0.06] border-l-4 border-l-amber-500"
-                      : item.status === "ROUTED"
-                        ? "bg-sky-500/[0.05] border-l-4 border-l-sky-500"
-                        : item.status === "PENDING"
-                          ? "bg-yellow-500/[0.06] border-l-4 border-l-yellow-500"
-                          : item.status === "HAS_ISSUE"
-                            ? "bg-rose-500/[0.07] border-l-4 border-l-rose-500"
-                            : "border-l-4 border-l-transparent";
+                    <span>
+                      Chọn tất cả {items.length} dòng trên trang này ({groupedOrders.length} đơn)
+                    </span>
+                  </label>
+                </div>
 
-                  const badgeMap: Record<string, { text: string; cls: string }> = {
-                    NEW: {
-                      text: "MỚI",
-                      cls: "bg-amber-500 text-white",
-                    },
-                    ROUTED: {
-                      text: "CHỜ ĐẨY",
-                      cls: "bg-sky-500 text-white",
-                    },
-                    PENDING: {
-                      text: "TẠM GIỮ",
-                      cls: "bg-yellow-500 text-white",
-                    },
-                    HAS_ISSUE: {
-                      text: "CÓ LỖI",
-                      cls: "bg-rose-500 text-white",
-                    },
-                    FF_DONE: {
-                      text: "DONE",
-                      cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-                    },
-                    TRACKING_UPDATED: {
-                      text: "TRACKED",
-                      cls: "bg-teal-500/15 text-teal-700 dark:text-teal-300",
-                    },
-                  };
-                  const badge = badgeMap[item.status];
+                {groupedOrders.map(({ order, items: orderItems }) => {
+                  const orderItemIds = orderItems.map((i) => i.id);
+                  const allSelected = orderItemIds.every((id) => selectedIds.includes(id));
+                  const uniqueFactories = new Set(
+                    orderItems.map((i) => i.factoryCode).filter(Boolean),
+                  );
+                  const isMultiFactory = uniqueFactories.size > 1;
+                  const isIncomplete = order.expectedQty > 0 && order.doneQty < order.expectedQty;
+                  const hasMissingSync = orderItems.some((i) => i.issueTag === "MISSING_ITEM_SYNC");
+                  const hasAnyNeedsFf = orderItems.some((i) =>
+                    ["NEW", "ROUTED", "PENDING", "HAS_ISSUE"].includes(i.status),
+                  );
 
                   return (
-                    <tr
-                      key={item.id}
-                      className={`border-b border-[var(--border)]/40 align-top ${rowHighlight}`}
+                    <div
+                      key={order.id}
+                      className={`rounded-xl border bg-[var(--bg-card)] overflow-hidden shadow-xs transition ${
+                        hasMissingSync
+                          ? "border-rose-500/60"
+                          : hasAnyNeedsFf
+                            ? "border-amber-500/40"
+                            : "border-[var(--border)]"
+                      }`}
                     >
-                      <td className="p-2.5">
+                      {/* Parent Order Header */}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[var(--border)]/70 bg-[var(--bg-secondary)]/50 px-3.5 py-2 text-xs">
                         <input
                           type="checkbox"
-                          checked={selectedIds.includes(item.id)}
+                          checked={allSelected}
                           onChange={(e) =>
                             setSelectedIds((prev) =>
                               e.target.checked
-                                ? [...prev, item.id]
-                                : prev.filter((id) => id !== item.id),
+                                ? Array.from(new Set([...prev, ...orderItemIds]))
+                                : prev.filter((id) => !orderItemIds.includes(id)),
                             )
                           }
                         />
-                      </td>
-                      <td className="p-2.5 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono font-semibold">
-                            [{item.order.storeCode}] {item.order.orderCode}
-                          </span>
-                          {badge && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wide ${badge.cls}`}
-                            >
-                              {badge.text}
+                        <span className="rounded bg-[var(--bg-card)] border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px] font-bold">
+                          {order.storeCode}
+                        </span>
+                        <span className="font-mono text-sm font-bold">{order.orderCode}</span>
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          {order.orderDate.slice(0, 10)} ·{" "}
+                          {FFM_ORDER_KIND_LABELS[
+                            order.orderKind as keyof typeof FFM_ORDER_KIND_LABELS
+                          ] ?? order.orderKind}
+                        </span>
+
+                        <span className="text-[var(--border)]">|</span>
+                        <span className="font-medium">{order.customerName}</span>
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          {order.city}
+                          {order.stateCode ? `, ${order.stateCode}` : ""} {order.zip} (
+                          {order.countryCode})
+                        </span>
+
+                        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                          {isMultiFactory && (
+                            <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                              Chia {uniqueFactories.size} xưởng
                             </span>
                           )}
+                          {hasMissingSync && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                              <AlertTriangle size={10} /> Thiếu item Printify/InkHub
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              isIncomplete
+                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
+                            {order.doneQty}/{order.expectedQty} item đã FF
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                              order.orderTotalCost > 0
+                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                : "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                            }`}
+                          >
+                            {order.orderTotalCost > 0
+                              ? `Cost: $${order.orderTotalCost.toFixed(2)}`
+                              : "Chưa có Cost"}
+                          </span>
                         </div>
-                        <div className="text-[10px] text-[var(--text-secondary)]">
-                          {item.order.orderDate.slice(0, 10)} ·{" "}
-                          {FFM_ORDER_KIND_LABELS[
-                            item.order.orderKind as keyof typeof FFM_ORDER_KIND_LABELS
-                          ] ?? item.order.orderKind}
-                        </div>
-                        {item.trackingNumber && (
-                          <div className="text-[10px] font-mono text-emerald-500 mt-0.5">
-                            {item.trackingNumber}
-                          </div>
-                        )}
-                      </td>
-                      <td className="p-2.5">
-                        <select
-                          value={item.factoryCode ?? ""}
-                          onChange={(e) =>
-                            void handleInlinePatch(item, {
-                              factoryCode: e.target.value || null,
-                            })
-                          }
-                          className="rounded border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs font-medium"
-                        >
-                          <option value="">-- Chọn xưởng --</option>
-                          {factories.map((f) => (
-                            <option key={f.code} value={f.code}>
-                              {f.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="p-2.5">
-                        <select
-                          value={item.status}
-                          onChange={(e) => void handleInlinePatch(item, { status: e.target.value })}
-                          className="rounded border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs"
-                        >
-                          {Object.entries(FFM_ITEM_STATUS_LABELS).map(([k, v]) => (
-                            <option key={k} value={k}>
-                              {v}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="p-2.5 max-w-[200px]">
-                        <div className="font-medium truncate">{item.order.customerName}</div>
-                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                          {item.order.city}, {item.order.stateCode} {item.order.zip} (
-                          {item.order.countryCode})
-                        </div>
-                      </td>
-                      <td className="p-2.5 max-w-[280px]">
-                        <div className="font-medium">{item.parsedTitle}</div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">
-                          {item.color || "—"} / {item.size || "—"}
-                        </div>
-                        {item.personalizeText && (
-                          <div className="mt-1 rounded bg-purple-500/10 px-1.5 py-0.5 text-[11px] text-purple-400">
-                            Custom: {item.personalizeText}
-                          </div>
-                        )}
-                      </td>
-                      <td className="p-2.5 font-semibold">{item.quantity}</td>
-                      <td className="p-2.5 space-y-1 min-w-[180px]">
-                        <select
-                          value={item.issueTag ?? ""}
-                          onChange={(e) =>
-                            void handleInlinePatch(item, { issueTag: e.target.value || null })
-                          }
-                          className="w-full rounded border border-[var(--border)] bg-[var(--bg-primary)] px-1.5 py-0.5 text-[11px]"
-                        >
-                          <option value="">Không có Issue Tag</option>
-                          {Object.entries(FFM_ISSUE_TAG_LABELS).map(([k, v]) => (
-                            <option key={k} value={k}>
-                              {v}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          defaultValue={item.factoryNote ?? ""}
-                          placeholder="Ghi chú xưởng (Enter để lưu)..."
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              void handleInlinePatch(item, {
-                                factoryNote: e.currentTarget.value || null,
-                              });
-                            }
-                          }}
-                          className="w-full rounded border border-[var(--border)] bg-[var(--bg-primary)] px-1.5 py-0.5 text-[11px]"
-                        />
-                      </td>
-                    </tr>
+                      </div>
+
+                      {/* Child Items */}
+                      <div className="divide-y divide-[var(--border)]/50">
+                        {orderItems.map((item) => {
+                          const badge = badgeMap[item.status];
+                          const img = thumbUrl(item.imageUrl);
+                          const isMissingCost =
+                            (item.totalCost === null || item.totalCost <= 0) &&
+                            ["FF_DONE", "TRACKING_UPDATED", "ROUTED"].includes(item.status);
+                          const accentBar =
+                            item.status === "NEW"
+                              ? "border-l-amber-500 bg-amber-500/[0.03]"
+                              : item.status === "ROUTED"
+                                ? "border-l-sky-500 bg-sky-500/[0.03]"
+                                : item.status === "PENDING"
+                                  ? "border-l-yellow-500 bg-yellow-500/[0.03]"
+                                  : item.status === "HAS_ISSUE" ||
+                                      item.issueTag === "MISSING_ITEM_SYNC"
+                                    ? "border-l-rose-500 bg-rose-500/[0.04]"
+                                    : "border-l-emerald-500/40";
+
+                          return (
+                            <div
+                              key={item.id}
+                              className={`border-l-4 ${accentBar} px-3.5 py-2.5 flex flex-col xl:flex-row xl:items-center gap-3`}
+                            >
+                              {/* Left: Checkbox + Thumbnail + Product Details */}
+                              <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  className="mt-1"
+                                  checked={selectedIds.includes(item.id)}
+                                  onChange={(e) =>
+                                    setSelectedIds((prev) =>
+                                      e.target.checked
+                                        ? [...prev, item.id]
+                                        : prev.filter((id) => id !== item.id),
+                                    )
+                                  }
+                                />
+                                {img ? (
+                                  <img
+                                    src={img}
+                                    alt={item.parsedTitle}
+                                    loading="lazy"
+                                    className="h-12 w-12 shrink-0 rounded-lg border border-[var(--border)] object-cover bg-[var(--bg-primary)]"
+                                  />
+                                ) : (
+                                  <div className="h-12 w-12 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] flex items-center justify-center text-[var(--text-secondary)]">
+                                    <Package size={18} />
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {badge && (
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wide ${badge.cls}`}
+                                      >
+                                        {badge.text}
+                                      </span>
+                                    )}
+                                    <span className="font-semibold text-xs truncate">
+                                      {item.parsedTitle}
+                                    </span>
+                                    <span className="rounded bg-[var(--bg-secondary)] px-1.5 py-0.5 font-mono text-[11px] font-bold">
+                                      ×{item.quantity}
+                                    </span>
+                                    {item.splitFromItemId && (
+                                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-600 dark:text-indigo-300">
+                                        Đã tách dòng
+                                      </span>
+                                    )}
+                                    {item.quantity >= 2 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleSplitItem(item)}
+                                        className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-primary)] px-1.5 py-0.5 text-[10px] font-medium hover:border-emerald-500 hover:text-emerald-600 transition"
+                                        title="Tách dòng để đẩy mỗi cái sang 1 xưởng khác nhau"
+                                      >
+                                        <Scissors size={10} /> Tách dòng
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--text-secondary)] flex flex-wrap items-center gap-2">
+                                    <span>
+                                      {item.color || "—"} / {item.size || "—"}
+                                    </span>
+                                    {item.sku && (
+                                      <span className="font-mono text-[10px]">SKU: {item.sku}</span>
+                                    )}
+                                    {item.trackingNumber && (
+                                      <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                                        Track: {item.trackingNumber}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {item.personalizeText && (
+                                    <div className="mt-1 inline-block rounded bg-purple-500/10 px-2 py-0.5 text-[11px] text-purple-600 dark:text-purple-300">
+                                      Custom: {item.personalizeText}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Right: Factory + Status + Cost + Issue/Note Controls */}
+                              <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
+                                <select
+                                  value={item.factoryCode ?? ""}
+                                  onChange={(e) =>
+                                    void handleInlinePatch(item, {
+                                      factoryCode: e.target.value || null,
+                                    })
+                                  }
+                                  className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1.5 text-xs font-medium min-w-[125px]"
+                                >
+                                  <option value="">-- Chọn xưởng --</option>
+                                  {factories.map((f) => (
+                                    <option key={f.code} value={f.code}>
+                                      {f.label}
+                                    </option>
+                                  ))}
+                                </select>
+
+                                <select
+                                  value={item.status}
+                                  onChange={(e) =>
+                                    void handleInlinePatch(item, { status: e.target.value })
+                                  }
+                                  className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1.5 text-xs min-w-[140px]"
+                                >
+                                  {Object.entries(FFM_ITEM_STATUS_LABELS).map(([k, v]) => (
+                                    <option key={k} value={k}>
+                                      {v}
+                                    </option>
+                                  ))}
+                                </select>
+
+                                {/* Inline Cost input */}
+                                <div className="relative flex items-center">
+                                  <span className="absolute left-2 text-[11px] text-[var(--text-secondary)]">
+                                    $
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    defaultValue={
+                                      item.totalCost !== null ? String(item.totalCost) : ""
+                                    }
+                                    key={`${item.id}-cost-${item.totalCost ?? "none"}`}
+                                    placeholder={isMissingCost ? "Thiếu!" : "Cost"}
+                                    title={
+                                      item.costSource
+                                        ? `Nguồn Cost: ${item.costSource} (Enter để sửa tay)`
+                                        : "Nhập Cost ($) rồi bấm Enter để lưu"
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        const raw = e.currentTarget.value.trim();
+                                        const val = raw ? Number(raw) : null;
+                                        if (val !== null && (!Number.isFinite(val) || val < 0)) {
+                                          toast.error("Cost không hợp lệ");
+                                          return;
+                                        }
+                                        void handleInlinePatch(item, { totalCost: val });
+                                      }
+                                    }}
+                                    className={`w-24 rounded-lg border pl-5 pr-2 py-1.5 font-mono text-xs ${
+                                      isMissingCost
+                                        ? "border-amber-500 bg-amber-500/10 placeholder:text-amber-600"
+                                        : "border-[var(--border)] bg-[var(--bg-primary)]"
+                                    }`}
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-1 w-48">
+                                  <select
+                                    value={item.issueTag ?? ""}
+                                    onChange={(e) =>
+                                      void handleInlinePatch(item, {
+                                        issueTag: e.target.value || null,
+                                      })
+                                    }
+                                    className={`w-full rounded-lg border px-2 py-1 text-[11px] ${
+                                      item.issueTag
+                                        ? "border-rose-500/60 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                        : "border-[var(--border)] bg-[var(--bg-primary)]"
+                                    }`}
+                                  >
+                                    <option value="">Không có Issue</option>
+                                    {Object.entries(FFM_ISSUE_TAG_LABELS).map(([k, v]) => (
+                                      <option key={k} value={k}>
+                                        {v}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    defaultValue={item.factoryNote ?? ""}
+                                    key={`${item.id}-note-${item.version}`}
+                                    placeholder="Ghi chú xưởng (Enter)..."
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        void handleInlinePatch(item, {
+                                          factoryNote: e.currentTarget.value || null,
+                                        });
+                                      }
+                                    }}
+                                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-[11px]"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   );
                 })}
-                {items.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="p-8 text-center text-[var(--text-secondary)]">
-                      {loadingOrders
-                        ? "Đang tải đơn hàng..."
-                        : "Chưa có đơn hàng nào khớp bộ lọc. Hãy bấm 'Preview đơn mới' để kéo đơn từ Shopify hoặc tạo đơn thủ công."}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+              </div>
+            );
+          })()}
 
           {/* Pagination */}
           {total > 40 && (
@@ -817,6 +1111,7 @@ export default function FulfillmentHubClient({
         </div>
       )}
 
+      {activeTab === "costs" && <CostReportTab stores={stores} availableMonths={availableMonths} />}
       {activeTab === "ckf" && <CkfTab stores={stores} />}
       {activeTab === "merchize" && <MerchizeTab stores={stores} />}
       {activeTab === "inkhub" && <InkhubTab />}

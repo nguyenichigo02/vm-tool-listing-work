@@ -36,6 +36,7 @@ export interface ShopifySyncPreviewRow {
   size: string | null;
   sku: string | null;
   quantity: number;
+  imageUrl: string | null;
   personalizeText: string;
   autoFactoryCode: string | null;
 }
@@ -67,6 +68,7 @@ interface ShopifyOrdersGraphql {
           name: string;
           sku: string | null;
           currentQuantity: number;
+          image: { url: string } | null;
           customAttributes: Array<{ key: string; value: string | null }>;
         }>;
       };
@@ -102,6 +104,7 @@ query FfmPullOrders($query: String!, $cursor: String) {
           name
           sku
           currentQuantity
+          image { url }
           customAttributes { key value }
         }
       }
@@ -215,6 +218,7 @@ export async function previewShopifyFfmSync(params: {
           size: parsed.size,
           sku: li.sku?.trim() || null,
           quantity: li.currentQuantity,
+          imageUrl: li.image?.url?.trim() || null,
           personalizeText,
           autoFactoryCode,
         });
@@ -318,6 +322,8 @@ export async function commitShopifyFfmSync(params: {
         continue;
       }
 
+      const shopifyTotalQty = orderRows.reduce((sum, r) => sum + (r.quantity || 1), 0);
+
       await prisma.ffmOrder.create({
         data: {
           tenantId: params.tenantId,
@@ -328,6 +334,7 @@ export async function commitShopifyFfmSync(params: {
           orderNumberInt: first.orderNumberInt,
           orderKind,
           shopifyOrderId: first.shopifyOrderId,
+          shopifyTotalQty,
           orderMonth: first.orderMonth,
           orderDate: new Date(first.orderDateIso),
           customerName: first.customerName,
@@ -358,6 +365,7 @@ export async function commitShopifyFfmSync(params: {
                 size: item.size,
                 sku: item.sku,
                 quantity: item.quantity,
+                imageUrl: item.imageUrl ?? null,
                 personalizeText: item.personalizeText || null,
                 updatedBy: params.userId,
               };

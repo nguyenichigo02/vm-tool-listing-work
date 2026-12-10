@@ -27,6 +27,8 @@ interface GoogleConfigState {
   configured: boolean;
   serviceAccountEmail: string | null;
   hasT17ApiKey: boolean;
+  hasMerchizeApiToken: boolean;
+  merchizeApiUrl: string;
   ckfSheetId: string;
   customSheetId: string;
   merchizeSheetId: string;
@@ -75,6 +77,7 @@ export function SettingsTab({
   const [gcfg, setGcfg] = useState<GoogleConfigState | null>(null);
   const [saJsonInput, setSaJsonInput] = useState("");
   const [t17Input, setT17Input] = useState("");
+  const [merchizeTokenInput, setMerchizeTokenInput] = useState("");
   const [savingGoogle, setSavingGoogle] = useState(false);
   const [testingGoogle, setTestingGoogle] = useState(false);
   const [sheetTests, setSheetTests] = useState<SheetTestResult[]>([]);
@@ -145,6 +148,8 @@ export function SettingsTab({
         body: JSON.stringify({
           ...(saJsonInput.trim() ? { serviceAccountJson: saJsonInput.trim() } : {}),
           ...(t17Input.trim() ? { t17ApiKey: t17Input.trim() } : {}),
+          ...(merchizeTokenInput.trim() ? { merchizeApiToken: merchizeTokenInput.trim() } : {}),
+          merchizeApiUrl: gcfg.merchizeApiUrl,
           ckfSheetId: gcfg.ckfSheetId,
           customSheetId: gcfg.customSheetId,
           merchizeSheetId: gcfg.merchizeSheetId,
@@ -160,6 +165,7 @@ export function SettingsTab({
       toast.success("Đã lưu cấu hình Google Sheets & Tracking.");
       setSaJsonInput("");
       setT17Input("");
+      setMerchizeTokenInput("");
       await loadSettings();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi lưu cấu hình");
@@ -479,6 +485,33 @@ export function SettingsTab({
                 disabled={!canConfig}
                 value={gcfg.legacyFfmSheetId}
                 onChange={(e) => setGcfg({ ...gcfg, legacyFfmSheetId: e.target.value })}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-[var(--text-secondary)]">
+                Merchize Access Token{" "}
+                {gcfg.hasMerchizeApiToken
+                  ? "(đã lưu — nhập mới nếu muốn thay)"
+                  : "(để tự kéo Cost đơn FF trực tiếp trên Merchize)"}
+              </span>
+              <input
+                type="password"
+                disabled={!canConfig}
+                value={merchizeTokenInput}
+                onChange={(e) => setMerchizeTokenInput(e.target.value)}
+                placeholder="Dán Merchize access token..."
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-[var(--text-secondary)]">
+                Merchize API Endpoint (mặc định dùng External Orders List)
+              </span>
+              <input
+                disabled={!canConfig}
+                value={gcfg.merchizeApiUrl}
+                onChange={(e) => setGcfg({ ...gcfg, merchizeApiUrl: e.target.value })}
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-1.5 font-mono text-xs"
               />
             </label>

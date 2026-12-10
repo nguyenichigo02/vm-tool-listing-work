@@ -9,6 +9,8 @@ import { parseServiceAccountJson } from "@/lib/fulfillment/google-sheets";
 const saveConfigSchema = z.object({
   serviceAccountJson: z.string().optional(),
   t17ApiKey: z.string().optional(),
+  merchizeApiToken: z.string().optional(),
+  merchizeApiUrl: z.string().max(300).trim().optional(),
   ckfSheetId: z.string().min(10).max(128).trim().optional(),
   customSheetId: z.string().min(10).max(128).trim().optional(),
   merchizeSheetId: z.string().min(10).max(128).trim().optional(),
@@ -31,6 +33,9 @@ export async function GET() {
     configured: Boolean(row?.serviceAccountJsonEnc),
     serviceAccountEmail: row?.serviceAccountEmail ?? null,
     hasT17ApiKey: Boolean(row?.t17ApiKeyEnc),
+    hasMerchizeApiToken: Boolean(row?.merchizeApiTokenEnc),
+    merchizeApiUrl:
+      row?.merchizeApiUrl ?? "https://bo-group-1-2.merchize.com/bo-api/order/external/orders/list",
     ckfSheetId: row?.ckfSheetId ?? "1CgAnBklxtmv8hjnvNOOabnsesl0RYabImTIRMBlsnpk",
     customSheetId: row?.customSheetId ?? "16SHSFu7XJHtT2L01h_TWFIjwhbhq5QyTEUTlOgyhiP0",
     merchizeSheetId: row?.merchizeSheetId ?? "13_mLWtiaUOvIXM30vx7qeUAjv226qzYKrvHf-mh1NMk",
@@ -58,6 +63,7 @@ export async function PUT(request: Request) {
   let saEmail: string | undefined;
   let saEnc: Uint8Array<ArrayBuffer> | undefined;
   let t17Enc: Uint8Array<ArrayBuffer> | undefined;
+  let merchizeEnc: Uint8Array<ArrayBuffer> | undefined;
   let keyId: string | undefined;
 
   if (parsed.data.serviceAccountJson && parsed.data.serviceAccountJson.trim().length > 0) {
@@ -81,12 +87,22 @@ export async function PUT(request: Request) {
     keyId = enc.keyId;
   }
 
+  if (parsed.data.merchizeApiToken && parsed.data.merchizeApiToken.trim().length > 0) {
+    const enc = encrypt(parsed.data.merchizeApiToken.trim());
+    merchizeEnc = enc.encrypted;
+    keyId = enc.keyId;
+  }
+
   const saved = await prisma.ffmGoogleCredential.upsert({
     where: { tenantId: auth.session.tenantId },
     update: {
       ...(saEmail ? { serviceAccountEmail: saEmail } : {}),
       ...(saEnc ? { serviceAccountJsonEnc: saEnc } : {}),
       ...(t17Enc ? { t17ApiKeyEnc: t17Enc } : {}),
+      ...(merchizeEnc ? { merchizeApiTokenEnc: merchizeEnc } : {}),
+      ...(parsed.data.merchizeApiUrl !== undefined
+        ? { merchizeApiUrl: parsed.data.merchizeApiUrl || null }
+        : {}),
       ...(keyId ? { encryptionKeyId: keyId } : {}),
       ...(parsed.data.ckfSheetId ? { ckfSheetId: parsed.data.ckfSheetId } : {}),
       ...(parsed.data.customSheetId ? { customSheetId: parsed.data.customSheetId } : {}),
@@ -107,6 +123,8 @@ export async function PUT(request: Request) {
       serviceAccountEmail: saEmail ?? null,
       serviceAccountJsonEnc: saEnc ?? null,
       t17ApiKeyEnc: t17Enc ?? null,
+      merchizeApiTokenEnc: merchizeEnc ?? null,
+      merchizeApiUrl: parsed.data.merchizeApiUrl || null,
       encryptionKeyId: keyId ?? null,
       ckfSheetId: parsed.data.ckfSheetId ?? "1CgAnBklxtmv8hjnvNOOabnsesl0RYabImTIRMBlsnpk",
       customSheetId: parsed.data.customSheetId ?? "16SHSFu7XJHtT2L01h_TWFIjwhbhq5QyTEUTlOgyhiP0",
