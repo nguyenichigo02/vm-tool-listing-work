@@ -401,6 +401,10 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
   }, []);
 
   useEffect(() => {
+    selectedConversationIdRef.current = selectedConv?.id ?? null;
+  }, [selectedConv?.id]);
+
+  useEffect(() => {
     const handle = setTimeout(() => setDebouncedQuery(searchQuery), 350);
     return () => clearTimeout(handle);
   }, [searchQuery]);
@@ -793,7 +797,8 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         if (isInboxView) {
           setConversations((items) => items.filter((item) => item.id !== conv.id));
           setSelectedConv((current) => (current?.id === conv.id ? null : current));
-          if (selectedConv?.id === conv.id) {
+          if (selectedConv?.id === conv.id || selectedConversationIdRef.current === conv.id) {
+            selectedConversationIdRef.current = null;
             setThreads([]);
             setReplyContent(EMPTY_REPLY_CONTENT);
             setComposerAttachments([]);
@@ -872,7 +877,8 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         clearConversationPageCache();
         setConversations((items) => items.filter((item) => item.id !== conv.id));
         setSelectedConv((current) => (current?.id === conv.id ? null : current));
-        if (selectedConv?.id === conv.id) {
+        if (selectedConv?.id === conv.id || selectedConversationIdRef.current === conv.id) {
+          selectedConversationIdRef.current = null;
           setThreads([]);
           setReplyContent(EMPTY_REPLY_CONTENT);
           setComposerAttachments([]);
@@ -936,7 +942,8 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         clearConversationPageCache();
         setConversations((items) => items.filter((item) => item.id !== conv.id));
         setSelectedConv((current) => (current?.id === conv.id ? null : current));
-        if (selectedConv?.id === conv.id) {
+        if (selectedConv?.id === conv.id || selectedConversationIdRef.current === conv.id) {
+          selectedConversationIdRef.current = null;
           setThreads([]);
           setReplyContent(EMPTY_REPLY_CONTENT);
           setComposerAttachments([]);
@@ -1001,7 +1008,8 @@ export default function MailboxesClient({ stores, initialSelectedStoreId = null 
         clearConversationPageCache();
         setConversations((items) => items.filter((item) => item.id !== conv.id));
         setSelectedConv((current) => (current?.id === conv.id ? null : current));
-        if (selectedConv?.id === conv.id) {
+        if (selectedConv?.id === conv.id || selectedConversationIdRef.current === conv.id) {
+          selectedConversationIdRef.current = null;
           setThreads([]);
           setReplyContent(EMPTY_REPLY_CONTENT);
           setComposerAttachments([]);
