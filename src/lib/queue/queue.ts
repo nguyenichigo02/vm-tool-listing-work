@@ -38,6 +38,7 @@ const globalForQueues = globalThis as unknown as {
   mockupQueue?: Queue;
   tripleWhaleSyncQueue?: Queue;
   inkhubOrderSyncQueue?: Queue;
+  fulfillmentAutoSyncQueue?: Queue;
   mailboxSyncQueue?: Queue;
   mailboxGmailThreadRepairQueue?: Queue;
   mailboxBackfillQueue?: Queue;
@@ -134,6 +135,26 @@ export function getInkhubOrderSyncQueue(): Queue {
     });
   }
   return globalForQueues.inkhubOrderSyncQueue;
+}
+
+export const FULFILLMENT_AUTO_SYNC_QUEUE_NAME = "fulfillment-auto-sync";
+
+export function getFulfillmentAutoSyncQueue(): Queue {
+  if (!globalForQueues.fulfillmentAutoSyncQueue) {
+    globalForQueues.fulfillmentAutoSyncQueue = new Queue(FULFILLMENT_AUTO_SYNC_QUEUE_NAME, {
+      connection: redisConnection,
+      defaultJobOptions: {
+        removeOnComplete: 50,
+        removeOnFail: 50,
+        attempts: 3,
+        backoff: { type: "exponential" as const, delay: 15_000 },
+      },
+    });
+    globalForQueues.fulfillmentAutoSyncQueue.on("error", (err) => {
+      console.error("[Queue/fulfillment-auto-sync] Redis error:", err.message);
+    });
+  }
+  return globalForQueues.fulfillmentAutoSyncQueue;
 }
 
 export const MAILBOX_SYNC_QUEUE_NAME = "mailbox-sync";

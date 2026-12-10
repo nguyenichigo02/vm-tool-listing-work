@@ -1,6 +1,7 @@
 import type { Worker } from "bullmq";
 import Redis from "ioredis";
 import "./src/lib/env/standalone-worker-env";
+import { startFulfillmentAutoSyncWorker } from "./src/lib/jobs/workers/fulfillment-sync-worker";
 import { startInkhubOrderSyncWorker } from "./src/lib/jobs/workers/inkhub-order-sync-worker";
 import {
   startGmailLabelOperationsWorker,
@@ -31,6 +32,7 @@ let printifyCatalogRefreshWorker: ClosableWorker | null = null;
 let printifyCommercialRefreshWorker: ClosableWorker | null = null;
 let tripleWhaleSyncWorker: ClosableWorker | null = null;
 let inkhubOrderSyncWorker: ClosableWorker | null = null;
+let fulfillmentAutoSyncWorker: ClosableWorker | null = null;
 let mailboxSyncWorker: ClosableWorker | null = null;
 let gmailThreadRepairWorker: ClosableWorker | null = null;
 let mailboxBackfillWorker: ClosableWorker | null = null;
@@ -62,6 +64,7 @@ async function startWorkers() {
   printifyCommercialRefreshWorker = startPrintifyCommercialRefreshWorker();
   tripleWhaleSyncWorker = startTripleWhaleSyncWorker();
   inkhubOrderSyncWorker = startInkhubOrderSyncWorker();
+  fulfillmentAutoSyncWorker = startFulfillmentAutoSyncWorker();
   mailboxSyncWorker = await startMailboxSyncWorker();
   gmailThreadRepairWorker = startGmailThreadRepairWorker();
   mailboxBackfillWorker = startMailboxBackfillWorker();
@@ -96,6 +99,10 @@ async function startWorkers() {
 
   inkhubOrderSyncWorker.on("ready", () => {
     console.log("Inkhub order sync worker is ready and listening to queue.");
+  });
+
+  fulfillmentAutoSyncWorker.on("ready", () => {
+    console.log("Fulfillment auto-sync worker (30m) is ready and listening to queue.");
   });
 
   mailboxSyncWorker.on("ready", () => {
@@ -186,6 +193,7 @@ async function shutdown() {
     printifyCommercialRefreshWorker?.close(),
     tripleWhaleSyncWorker?.close(),
     inkhubOrderSyncWorker?.close(),
+    fulfillmentAutoSyncWorker?.close(),
     mailboxSyncWorker?.close(),
     gmailThreadRepairWorker?.close(),
     mailboxBackfillWorker?.close(),
