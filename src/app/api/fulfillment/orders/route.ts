@@ -65,17 +65,17 @@ export async function GET(request: Request) {
     Math.max(10, Number(url.searchParams.get("pageSize") ?? 40) || 40),
   );
 
+  const needsFfStatuses: FfmItemStatus[] = [
+    FfmItemStatus.NEW,
+    FfmItemStatus.ROUTED,
+    FfmItemStatus.PENDING,
+    FfmItemStatus.HAS_ISSUE,
+  ];
+
   const statusFilterWhere: Prisma.FfmOrderItemWhereInput =
     statusParam === "NEEDS_FF"
       ? {
-          status: {
-            in: [
-              FfmItemStatus.NEW,
-              FfmItemStatus.ROUTED,
-              FfmItemStatus.PENDING,
-              FfmItemStatus.HAS_ISSUE,
-            ],
-          },
+          status: { in: needsFfStatuses },
         }
       : statusParam === "MISSING_COST"
         ? {
@@ -92,57 +92,48 @@ export async function GET(request: Request) {
             ? { status: statusParam as FfmItemStatus }
             : {};
 
-  const orderBy: Prisma.FfmOrderItemOrderByWithRelationInput[] =
-    sortParam === "newest"
-      ? [
-          { order: { orderDate: "desc" } },
-          { order: { orderNumberInt: "desc" } },
-          { lineIndex: "asc" },
-        ]
-      : sortParam === "order_desc"
-        ? [
-            { order: { orderNumberInt: "desc" } },
-            { order: { orderDate: "desc" } },
-            { lineIndex: "asc" },
-          ]
-        : [
-            { status: "asc" },
-            { order: { orderDate: "desc" } },
-            { order: { orderNumberInt: "desc" } },
-            { lineIndex: "asc" },
-          ];
+  const orderByOrder: Prisma.FfmOrderOrderByWithRelationInput[] =
+    sortParam === "order_desc"
+      ? [{ orderNumberInt: "desc" }, { orderDate: "desc" }, { createdAt: "desc" }]
+      : sortParam === "oldest"
+        ? [{ orderDate: "asc" }, { orderNumberInt: "asc" }, { createdAt: "asc" }]
+        : [{ orderDate: "desc" }, { orderNumberInt: "desc" }, { createdAt: "desc" }];
 
-  const itemWhere: Prisma.FfmOrderItemWhereInput = {
+  const itemMatchWhere: Prisma.FfmOrderItemWhereInput = {
     tenantId: auth.session.tenantId,
     ...(factoryCode === "UNASSIGNED" ? { factoryCode: null } : factoryCode ? { factoryCode } : {}),
     ...statusFilterWhere,
     ...(issueTagParam && Object.values(FfmIssueTag).includes(issueTagParam)
       ? { issueTag: issueTagParam }
       : {}),
-    order: {
-      tenantId: auth.session.tenantId,
-      ...(storeCode ? { storeCode } : {}),
-      ...(orderMonth ? { orderMonth } : {}),
-      ...(orderKindParam && Object.values(FfmOrderKind).includes(orderKindParam)
-        ? { orderKind: orderKindParam }
-        : {}),
-    },
+  };
+
+  const orderWhere: Prisma.FfmOrderWhereInput = {
+    tenantId: auth.session.tenantId,
+    ...(storeCode ? { storeCode } : {}),
+    ...(orderMonth ? { orderMonth } : {}),
+    ...(orderKindParam && Object.values(FfmOrderKind).includes(orderKindParam)
+      ? { orderKind: orderKindParam }
+      : {}),
+    items: { some: itemMatchWhere },
     ...(search
       ? {
           OR: [
-            { itemTitle: { contains: search, mode: "insensitive" } },
-            { trackingNumber: { contains: search, mode: "insensitive" } },
-            { factoryNote: { contains: search, mode: "insensitive" } },
-            { personalizeText: { contains: search, mode: "insensitive" } },
+            { orderCode: { contains: search, mode: "insensitive" } },
+            { manualOrderCode: { contains: search, mode: "insensitive" } },
+            { originalOrderCode: { contains: search, mode: "insensitive" } },
+            { customerName: { contains: search, mode: "insensitive" } },
+            { csNote: { contains: search, mode: "insensitive" } },
             {
-              order: {
-                OR: [
-                  { orderCode: { contains: search, mode: "insensitive" } },
-                  { manualOrderCode: { contains: search, mode: "insensitive" } },
-                  { originalOrderCode: { contains: search, mode: "insensitive" } },
-                  { customerName: { contains: search, mode: "insensitive" } },
-                  { csNote: { contains: search, mode: "insensitive" } },
-                ],
+              items: {
+                some: {
+                  OR: [
+                    { itemTitle: { contains: search, mode: "insensitive" } },
+                    { trackingNumber: { contains: search, mode: "insensitive" } },
+                    { factoryNote: { contains: search, mode: "insensitive" } },
+                    { personalizeText: { contains: search, mode: "insensitive" } },
+                  ],
+                },
               },
             },
           ],
@@ -150,25 +141,86 @@ export async function GET(request: Request) {
       : {}),
   };
 
-  const [total, items, statusCounts, months, missingCostCount, missingItemCount] =
-    await Promise.all([
-      prisma.ffmOrderItem.count({ where: itemWhere }),
-      prisma.ffmOrderItem.findMany({
-        where: itemWhere,
-        include: {
-          order: {
-            include: {
-              items: {
-                select: { id: true, quantity: true, status: true, totalCost: true },
-              },
-            },
-          },
-          factory: { select: { id: true, code: true, label: true, colorHex: true } },
-        },
-        orderBy,
-        skip: (page - 1) * pageSize,
+  const orderInclude = {
+    items: {
+      orderBy: { lineIndex: "asc" as const },
+      include: {
+        factory: { select: { id: true, code: true, label: true, colorHex: true } },
+      },
+    },
+  };
+
+  // When viewing "All orders" (or MISSING_COST) with sort=priority, put orders that still
+  // have unfinished items ahead of completed/cancelled orders, preserving newest-first order
+  // inside each bucket without splitting multi-item orders or shuffling NEW vs ROUTED.
+  const useTwoBucketPriority =
+    sortParam === "priority" && (!statusParam || statusParam === "MISSING_COST");
+
+  const skip = (page - 1) * pageSize;
+
+  const fetchPagedOrders = async () => {
+    if (!useTwoBucketPriority) {
+      return prisma.ffmOrder.findMany({
+        where: orderWhere,
+        include: orderInclude,
+        orderBy: orderByOrder,
+        skip,
         take: pageSize,
+      });
+    }
+
+    const activeBucketWhere: Prisma.FfmOrderWhereInput = {
+      AND: [orderWhere, { items: { some: { status: { in: needsFfStatuses } } } }],
+    };
+    const doneBucketWhere: Prisma.FfmOrderWhereInput = {
+      AND: [orderWhere, { items: { none: { status: { in: needsFfStatuses } } } }],
+    };
+
+    const activeCount = await prisma.ffmOrder.count({ where: activeBucketWhere });
+    if (skip + pageSize <= activeCount) {
+      return prisma.ffmOrder.findMany({
+        where: activeBucketWhere,
+        include: orderInclude,
+        orderBy: orderByOrder,
+        skip,
+        take: pageSize,
+      });
+    }
+    if (skip >= activeCount) {
+      return prisma.ffmOrder.findMany({
+        where: doneBucketWhere,
+        include: orderInclude,
+        orderBy: orderByOrder,
+        skip: skip - activeCount,
+        take: pageSize,
+      });
+    }
+
+    const activeTake = activeCount - skip;
+    const doneTake = pageSize - activeTake;
+    const [activeOrders, doneOrders] = await Promise.all([
+      prisma.ffmOrder.findMany({
+        where: activeBucketWhere,
+        include: orderInclude,
+        orderBy: orderByOrder,
+        skip,
+        take: activeTake,
       }),
+      prisma.ffmOrder.findMany({
+        where: doneBucketWhere,
+        include: orderInclude,
+        orderBy: orderByOrder,
+        skip: 0,
+        take: doneTake,
+      }),
+    ]);
+    return [...activeOrders, ...doneOrders];
+  };
+
+  const [total, orders, statusCounts, months, missingCostCount, missingItemCount] =
+    await Promise.all([
+      prisma.ffmOrder.count({ where: orderWhere }),
+      fetchPagedOrders(),
       prisma.ffmOrderItem.groupBy({
         by: ["status"],
         where: {
@@ -220,10 +272,34 @@ export async function GET(request: Request) {
     countsByStatus[sc.status] = sc._count._all;
   }
 
-  const enrichedItems = items.map((it) => {
-    const siblings = it.order.items.filter((s) => s.status !== FfmItemStatus.CANCELLED);
+  const matchesItemFilter = (it: (typeof orders)[number]["items"][number]): boolean => {
+    if (factoryCode === "UNASSIGNED" && it.factoryCode !== null) return false;
+    if (factoryCode && factoryCode !== "UNASSIGNED" && it.factoryCode !== factoryCode) {
+      return false;
+    }
+    if (issueTagParam && Object.values(FfmIssueTag).includes(issueTagParam)) {
+      if (it.issueTag !== issueTagParam) return false;
+    }
+    if (statusParam === "NEEDS_FF") {
+      if (!needsFfStatuses.includes(it.status)) return false;
+    } else if (statusParam === "MISSING_COST") {
+      const eligible =
+        it.status === FfmItemStatus.FF_DONE ||
+        it.status === FfmItemStatus.TRACKING_UPDATED ||
+        it.status === FfmItemStatus.ROUTED;
+      if (!eligible || (it.totalCost !== null && Number(it.totalCost) > 0)) return false;
+    } else if (statusParam === "MISSING_ITEM") {
+      if (it.issueTag !== FfmIssueTag.MISSING_ITEM_SYNC) return false;
+    } else if (statusParam && Object.values(FfmItemStatus).includes(statusParam as FfmItemStatus)) {
+      if (it.status !== statusParam) return false;
+    }
+    return true;
+  };
+
+  const enrichedItems = orders.flatMap((ord) => {
+    const siblings = ord.items.filter((s) => s.status !== FfmItemStatus.CANCELLED);
     const activeQty = siblings.reduce((sum, s) => sum + (s.quantity || 1), 0);
-    const expectedQty = it.order.shopifyTotalQty ?? activeQty;
+    const expectedQty = ord.shopifyTotalQty ?? activeQty;
     const doneQty = siblings
       .filter(
         (s) => s.status === FfmItemStatus.FF_DONE || s.status === FfmItemStatus.TRACKING_UPDATED,
@@ -232,33 +308,36 @@ export async function GET(request: Request) {
     const orderTotalCost =
       Math.round(siblings.reduce((sum, s) => sum + Number(s.totalCost ?? 0), 0) * 100) / 100;
 
-    return {
+    const orderSummary = {
+      id: ord.id,
+      storeCode: ord.storeCode,
+      orderCode: ord.orderCode,
+      manualOrderCode: ord.manualOrderCode,
+      originalOrderCode: ord.originalOrderCode,
+      orderKind: ord.orderKind,
+      orderMonth: ord.orderMonth,
+      orderDate: ord.orderDate,
+      customerName: ord.customerName,
+      countryCode: ord.countryCode,
+      stateCode: ord.stateCode,
+      city: ord.city,
+      zip: ord.zip,
+      csNote: ord.csNote,
+      shopifyTotalQty: ord.shopifyTotalQty,
+      expectedQty,
+      doneQty,
+      orderTotalCost,
+      siblingCount: siblings.length,
+    };
+
+    const visibleItems = ord.items.filter(matchesItemFilter);
+    return visibleItems.map((it) => ({
       ...it,
       baseCost: it.baseCost !== null ? Number(it.baseCost) : null,
       shippingCost: it.shippingCost !== null ? Number(it.shippingCost) : null,
       totalCost: it.totalCost !== null ? Number(it.totalCost) : null,
-      order: {
-        id: it.order.id,
-        storeCode: it.order.storeCode,
-        orderCode: it.order.orderCode,
-        manualOrderCode: it.order.manualOrderCode,
-        originalOrderCode: it.order.originalOrderCode,
-        orderKind: it.order.orderKind,
-        orderMonth: it.order.orderMonth,
-        orderDate: it.order.orderDate,
-        customerName: it.order.customerName,
-        countryCode: it.order.countryCode,
-        stateCode: it.order.stateCode,
-        city: it.order.city,
-        zip: it.order.zip,
-        csNote: it.order.csNote,
-        shopifyTotalQty: it.order.shopifyTotalQty,
-        expectedQty,
-        doneQty,
-        orderTotalCost,
-        siblingCount: siblings.length,
-      },
-    };
+      order: orderSummary,
+    }));
   });
 
   return NextResponse.json({
