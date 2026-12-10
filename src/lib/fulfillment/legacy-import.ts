@@ -132,7 +132,10 @@ export function parseLegacyFfmSheetRows(params: {
 }): ParsedLegacyOrder[] {
   const { rows, year, month, factories } = params;
   const orderMonth = `${year}-${String(month).padStart(2, "0")}`;
-  const fallbackDate = new Date(Date.UTC(year, month - 1, 15, 12, 0, 0));
+  const midMonth = new Date(Date.UTC(year, month - 1, 15, 12, 0, 0));
+  const now = new Date();
+  const fallbackDate =
+    midMonth.getTime() > now.getTime() ? new Date(Date.UTC(year, month - 1, 1, 0, 0, 0)) : midMonth;
 
   const orders: ParsedLegacyOrder[] = [];
   let current: ParsedLegacyOrder | null = null;

@@ -126,4 +126,35 @@ describe("legacy-import parser", () => {
     expect(parsed[2].items[0].factoryCode).toBe("DREAMSHIP");
     expect(parsed[2].items[0].status).toBe(FfmItemStatus.ROUTED);
   });
+
+  it("never assigns a future fallback orderDate when Col D is empty", () => {
+    const now = new Date();
+    const rows: string[][] = [
+      [
+        "",
+        "",
+        "",
+        "",
+        "#TM39246",
+        "Bob Frame",
+        "Suncatcher - 6x6",
+        "",
+        "US",
+        "NY",
+        "1 St",
+        "",
+        "NYC",
+        "10001",
+        "1",
+      ],
+    ];
+    const parsed = parseLegacyFfmSheetRows({
+      rows,
+      year: now.getUTCFullYear(),
+      month: now.getUTCMonth() + 1,
+      factories: FACTORIES,
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].orderDate.getTime()).toBeLessThanOrEqual(Date.now());
+  });
 });

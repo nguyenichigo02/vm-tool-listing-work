@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* ============================================================
    VMG Tool Listing Design System — Wise (Light) + OLED Dark Mode Merge
@@ -77,6 +78,7 @@
   --bg-primary: #f5f7f6;
   --bg-secondary: #eef2f0;
   --bg-surface: #ffffff;
+  --bg-card: #ffffff;
   --bg-sidebar: #0d1412;
   --text-primary: #0f172a;
   --text-secondary: #475569;
@@ -91,8 +93,9 @@
   --wizard-warning-border: rgba(245, 158, 11, 0.32);
   --wizard-danger-surface: rgba(225, 29, 72, 0.07);
   --wizard-danger-border: rgba(225, 29, 72, 0.2);
-  --border-default: rgba(15, 23, 42, 0.08);
-  --border-hover: rgba(15, 23, 42, 0.16);
+  --border-default: rgba(15, 23, 42, 0.1);
+  --border: rgba(15, 23, 42, 0.12);
+  --border-hover: rgba(15, 23, 42, 0.2);
   --nav-hover: rgba(16, 185, 129, 0.08);
 }
 
@@ -101,6 +104,7 @@
   --bg-primary: #070b14;
   --bg-secondary: #0f172a;
   --bg-surface: #131c2e;
+  --bg-card: #131c2e;
   --bg-sidebar: #090e1a;
   --text-primary: #f8fafc;
   --text-secondary: #cbd5e1;
@@ -116,6 +120,7 @@
   --wizard-danger-surface: rgba(244, 63, 94, 0.14);
   --wizard-danger-border: rgba(251, 113, 133, 0.28);
   --border-default: rgba(148, 163, 184, 0.14);
+  --border: rgba(148, 163, 184, 0.18);
   --border-hover: rgba(148, 163, 184, 0.28);
   --nav-hover: rgba(52, 211, 153, 0.1);
 }

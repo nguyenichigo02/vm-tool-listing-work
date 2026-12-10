@@ -8,6 +8,7 @@ import {
   isReshipOrderCode,
   isSkipShopifyItem,
   normalizeOrderCode,
+  normText,
   parseItemTitle,
   toLosAngelesMonth,
 } from "./normalize";
@@ -78,7 +79,7 @@ interface ShopifyOrdersGraphql {
 
 const ORDERS_QUERY = `
 query FfmPullOrders($query: String!, $cursor: String) {
-  orders(first: 50, after: $cursor, sortKey: CREATED_AT, query: $query) {
+  orders(first: 50, after: $cursor, sortKey: CREATED_AT, reverse: true, query: $query) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id
@@ -113,6 +114,28 @@ query FfmPullOrders($query: String!, $cursor: String) {
 }
 `;
 
+/**
+ * Compute a safe lower-bound `created_at` timestamp for pulling new Shopify orders.
+ * Never returns a future date (guards against legacy Sheet imports that carried a
+ * mid-month fallback date ahead of today).
+ */
+export function computeSafeShopifySinceDate(params: {
+  latestShopifyOrderDate?: Date | null;
+  fallbackDays?: number;
+  now?: Date;
+}): Date {
+  const nowMs = (params.now ?? new Date()).getTime();
+  const fallbackDays = Math.min(30, Math.max(1, params.fallbackDays ?? 14));
+  const fallbackSinceMs = nowMs - fallbackDays * 24 * 60 * 60 * 1000;
+  const latestMs = params.latestShopifyOrderDate?.getTime();
+
+  if (latestMs && Number.isFinite(latestMs) && latestMs <= nowMs) {
+    const candidateMs = Math.min(latestMs - 48 * 60 * 60 * 1000, nowMs - 24 * 60 * 60 * 1000);
+    return new Date(Math.max(candidateMs, nowMs - 30 * 24 * 60 * 60 * 1000));
+  }
+  return new Date(fallbackSinceMs);
+}
+
 export async function previewShopifyFfmSync(params: {
   tenantId: string;
   userId: string;
@@ -135,24 +158,39 @@ export async function previewShopifyFfmSync(params: {
 
   const { client } = await getFfmShopifyClient(params.tenantId, storeCode);
 
-  const latest = await prisma.ffmOrder.findFirst({
-    where: { tenantId: params.tenantId, storeCode, orderKind: FfmOrderKind.NORMAL },
-    orderBy: [{ orderNumberInt: "desc" }, { orderDate: "desc" }],
-    select: { orderNumberInt: true, orderDate: true },
-  });
+  const [latest, latestShopify] = await Promise.all([
+    prisma.ffmOrder.findFirst({
+      where: { tenantId: params.tenantId, storeCode, orderKind: FfmOrderKind.NORMAL },
+      orderBy: [{ orderNumberInt: "desc" }, { orderDate: "desc" }],
+      select: { orderNumberInt: true, orderDate: true },
+    }),
+    prisma.ffmOrder.findFirst({
+      where: {
+        tenantId: params.tenantId,
+        storeCode,
+        orderKind: FfmOrderKind.NORMAL,
+        shopifyOrderId: { not: null },
+      },
+      orderBy: [{ orderDate: "desc" }, { orderNumberInt: "desc" }],
+      select: { orderDate: true },
+    }),
+  ]);
 
   const lastOrderNumber = latest?.orderNumberInt ?? 0;
-  const fallbackDays = Math.min(30, Math.max(1, params.fallbackDays ?? 10));
-  const sinceDate = latest?.orderDate
-    ? new Date(latest.orderDate.getTime() - 24 * 60 * 60 * 1000)
-    : new Date(Date.now() - fallbackDays * 24 * 60 * 60 * 1000);
+  const sinceDate = computeSafeShopifySinceDate({
+    latestShopifyOrderDate: latestShopify?.orderDate ?? null,
+    fallbackDays: params.fallbackDays,
+  });
   const sinceIso = sinceDate.toISOString();
 
   const existingOrders = await prisma.ffmOrder.findMany({
     where: {
       tenantId: params.tenantId,
       storeCode,
-      orderDate: { gte: new Date(sinceDate.getTime() - 2 * 24 * 60 * 60 * 1000) },
+      OR: [
+        { orderDate: { gte: new Date(sinceDate.getTime() - 7 * 24 * 60 * 60 * 1000) } },
+        { orderNumberInt: { gte: Math.max(0, lastOrderNumber - 500) } },
+      ],
     },
     select: { orderCodeNorm: true },
   });
@@ -162,8 +200,9 @@ export async function previewShopifyFfmSync(params: {
   const rows: ShopifySyncPreviewRow[] = [];
   let cursor: string | null = null;
   let pages = 0;
+  let consecutiveOld = 0;
 
-  while (pages < 10) {
+  while (pages < 20) {
     pages += 1;
     const data: ShopifyOrdersGraphql = await client.graphql<ShopifyOrdersGraphql>(ORDERS_QUERY, {
       query: queryStr,
@@ -174,10 +213,15 @@ export async function previewShopifyFfmSync(params: {
       if (order.cancelledAt || order.test) continue;
       const orderCodeNorm = normalizeOrderCode(order.name);
       const orderNumberInt = extractOrderNumberInt(order.name);
-      if (existingSet.has(orderCodeNorm)) continue;
-      if (lastOrderNumber > 0 && orderNumberInt > 0 && orderNumberInt <= lastOrderNumber) {
+      const isAlreadyImported = existingSet.has(orderCodeNorm);
+      const isBelowWatermark =
+        lastOrderNumber > 0 && orderNumberInt > 0 && orderNumberInt <= lastOrderNumber;
+
+      if (isAlreadyImported || isBelowWatermark) {
+        consecutiveOld += 1;
         continue;
       }
+      consecutiveOld = 0;
 
       const createdAt = new Date(order.createdAt);
       const orderMonth = toLosAngelesMonth(createdAt);
@@ -225,9 +269,16 @@ export async function previewShopifyFfmSync(params: {
       }
     }
 
+    if (consecutiveOld >= 25) break;
     if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) break;
     cursor = data.orders.pageInfo.endCursor;
   }
+
+  rows.sort((a, b) => {
+    const dt = b.orderDateIso.localeCompare(a.orderDateIso);
+    if (dt !== 0) return dt;
+    return b.orderNumberInt - a.orderNumberInt;
+  });
 
   const uniqueOrderCount = new Set(rows.map((r) => r.orderCodeNorm)).size;
 
@@ -401,5 +452,184 @@ export async function commitShopifyFfmSync(params: {
     });
 
     return { ordersCreated, itemsCreated, skippedDuplicates };
+  });
+}
+
+/**
+ * Backfill real Shopify `orderDate`, `orderMonth`, `shopifyOrderId`, `shopifyTotalQty`,
+ * and line-item thumbnail `imageUrl` for existing orders (e.g., orders imported from the
+ * legacy Sheet that carried a placeholder date and had no image URLs).
+ */
+export async function enrichExistingOrdersFromShopify(params: {
+  tenantId: string;
+  userId: string;
+  storeCode: string;
+  daysBack?: number;
+}): Promise<{
+  storeCode: string;
+  scannedOrders: number;
+  ordersUpdated: number;
+  itemsUpdated: number;
+}> {
+  await ensureFulfillmentDefaults(params.tenantId);
+  const storeCode = params.storeCode.toUpperCase();
+
+  return withFulfillmentLock(`${params.tenantId}:ffm_enrich:${storeCode}`, 60_000, async () => {
+    const { client } = await getFfmShopifyClient(params.tenantId, storeCode);
+    const daysBack = Math.min(60, Math.max(1, params.daysBack ?? 21));
+    const sinceIso = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
+    const queryStr = `created_at:>='${sinceIso}' -status:cancelled`;
+
+    const fetched = new Map<
+      string,
+      {
+        shopifyOrderId: string;
+        orderDate: Date;
+        orderMonth: string;
+        shopifyTotalQty: number;
+        lineItems: Array<{
+          id: string;
+          nameNorm: string;
+          parsedTitleNorm: string;
+          imageUrl: string | null;
+        }>;
+      }
+    >();
+
+    let cursor: string | null = null;
+    let pages = 0;
+    while (pages < 20) {
+      pages += 1;
+      const data: ShopifyOrdersGraphql = await client.graphql<ShopifyOrdersGraphql>(ORDERS_QUERY, {
+        query: queryStr,
+        cursor,
+      });
+
+      for (const order of data.orders.nodes) {
+        if (order.cancelledAt || order.test) continue;
+        const orderCodeNorm = normalizeOrderCode(order.name);
+        if (!orderCodeNorm) continue;
+        const createdAt = new Date(order.createdAt);
+        const validLines = order.lineItems.nodes.filter(
+          (li) => li.currentQuantity > 0 && !isSkipShopifyItem(li.name),
+        );
+        const shopifyTotalQty = validLines.reduce((sum, li) => sum + (li.currentQuantity || 1), 0);
+
+        fetched.set(orderCodeNorm, {
+          shopifyOrderId: order.id,
+          orderDate: createdAt,
+          orderMonth: toLosAngelesMonth(createdAt),
+          shopifyTotalQty,
+          lineItems: validLines.map((li) => ({
+            id: li.id,
+            nameNorm: normText(li.name),
+            parsedTitleNorm: normText(parseItemTitle(li.name).parsedTitle),
+            imageUrl: li.image?.url?.trim() || null,
+          })),
+        });
+      }
+
+      if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) break;
+      cursor = data.orders.pageInfo.endCursor;
+    }
+
+    if (fetched.size === 0) {
+      return { storeCode, scannedOrders: 0, ordersUpdated: 0, itemsUpdated: 0 };
+    }
+
+    const dbOrders = await prisma.ffmOrder.findMany({
+      where: {
+        tenantId: params.tenantId,
+        storeCode,
+        orderCodeNorm: { in: Array.from(fetched.keys()) },
+      },
+      include: {
+        items: {
+          orderBy: { lineIndex: "asc" },
+          select: {
+            id: true,
+            lineIndex: true,
+            itemTitle: true,
+            parsedTitle: true,
+            imageUrl: true,
+            shopifyLineItemId: true,
+          },
+        },
+      },
+    });
+
+    let ordersUpdated = 0;
+    let itemsUpdated = 0;
+
+    for (const dbOrder of dbOrders) {
+      const sh = fetched.get(dbOrder.orderCodeNorm);
+      if (!sh) continue;
+
+      const dateDiffMs = Math.abs(dbOrder.orderDate.getTime() - sh.orderDate.getTime());
+      const needsOrderUpdate =
+        !dbOrder.shopifyOrderId ||
+        dbOrder.shopifyTotalQty !== sh.shopifyTotalQty ||
+        dbOrder.orderMonth !== sh.orderMonth ||
+        dateDiffMs > 60_000;
+
+      if (needsOrderUpdate) {
+        await prisma.ffmOrder.update({
+          where: { id: dbOrder.id },
+          data: {
+            shopifyOrderId: sh.shopifyOrderId,
+            orderDate: sh.orderDate,
+            orderMonth: sh.orderMonth,
+            shopifyTotalQty: sh.shopifyTotalQty,
+          },
+        });
+        ordersUpdated += 1;
+      }
+
+      for (let i = 0; i < dbOrder.items.length; i += 1) {
+        const dbItem = dbOrder.items[i];
+        if (dbItem.imageUrl && dbItem.shopifyLineItemId) continue;
+
+        const dbTitleNorm = normText(dbItem.itemTitle);
+        const dbParsedNorm = normText(dbItem.parsedTitle);
+        const matchedLine =
+          sh.lineItems.find((li) => li.nameNorm === dbTitleNorm) ??
+          sh.lineItems.find((li) => li.parsedTitleNorm === dbParsedNorm) ??
+          (sh.lineItems.length === dbOrder.items.length ? sh.lineItems[i] : sh.lineItems[0]);
+
+        if (!matchedLine) continue;
+        const nextImage = dbItem.imageUrl ?? matchedLine.imageUrl;
+        const nextLineId = dbItem.shopifyLineItemId ?? matchedLine.id;
+        if (nextImage === dbItem.imageUrl && nextLineId === dbItem.shopifyLineItemId) continue;
+
+        await prisma.ffmOrderItem.update({
+          where: { id: dbItem.id },
+          data: {
+            imageUrl: nextImage,
+            shopifyLineItemId: nextLineId,
+          },
+        });
+        itemsUpdated += 1;
+      }
+    }
+
+    await prisma.ffmSyncLog.create({
+      data: {
+        tenantId: params.tenantId,
+        userId: params.userId,
+        module: "FFM_ENRICH",
+        storeCode,
+        level: "INFO",
+        resultCode: "SUCCESS",
+        message: `Làm giàu từ Shopify (${storeCode}, ${daysBack} ngày): quét ${fetched.size} đơn, cập nhật ngày/SL cho ${ordersUpdated} đơn và ảnh cho ${itemsUpdated} dòng.`,
+        metaJson: { scannedOrders: fetched.size, ordersUpdated, itemsUpdated, daysBack },
+      },
+    });
+
+    return {
+      storeCode,
+      scannedOrders: fetched.size,
+      ordersUpdated,
+      itemsUpdated,
+    };
   });
 }

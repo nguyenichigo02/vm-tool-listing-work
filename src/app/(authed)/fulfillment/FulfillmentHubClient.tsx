@@ -70,7 +70,7 @@ export default function FulfillmentHubClient({
   const [monthFilter, setMonthFilter] = useState("");
   const [factoryFilter, setFactoryFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("NEEDS_FF");
-  const [sortBy, setSortBy] = useState<"priority" | "newest" | "order_desc">("priority");
+  const [sortBy, setSortBy] = useState<"priority" | "newest" | "order_desc" | "oldest">("priority");
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkFactory, setBulkFactory] = useState("");
@@ -79,6 +79,7 @@ export default function FulfillmentHubClient({
   // Shopify sync modal state
   const [syncStore, setSyncStore] = useState("TM");
   const [syncLoading, setSyncLoading] = useState(false);
+  const [enrichLoading, setEnrichLoading] = useState(false);
   const [syncBatchId, setSyncBatchId] = useState<string | null>(null);
   const [syncPreviewCount, setSyncPreviewCount] = useState<{
     orders: number;
@@ -282,6 +283,27 @@ export default function FulfillmentHubClient({
     }
   };
 
+  const handleShopifyEnrich = async () => {
+    setEnrichLoading(true);
+    try {
+      const res = await fetch("/api/fulfillment/sync/shopify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "enrich", storeCode: syncStore, daysBack: 21 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Lỗi đồng bộ ngày & ảnh từ Shopify");
+      toast.success(
+        `Shopify (${syncStore}): đã quét ${data.scannedOrders} đơn, cập nhật ngày/SL cho ${data.ordersUpdated} đơn và ảnh cho ${data.itemsUpdated} dòng.`,
+      );
+      await loadOrders();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi đồng bộ ngày & ảnh từ Shopify");
+    } finally {
+      setEnrichLoading(false);
+    }
+  };
+
   const handleShopifySyncCommit = async () => {
     if (!syncBatchId) return;
     setSyncLoading(true);
@@ -405,12 +427,12 @@ export default function FulfillmentHubClient({
               (countsByStatus.HAS_ISSUE ?? 0);
             const allCount = Object.values(countsByStatus).reduce((sum, n) => sum + (n ?? 0), 0);
             const statusAccent: Record<string, string> = {
-              NEW: "text-amber-600 dark:text-amber-400",
-              ROUTED: "text-sky-600 dark:text-sky-400",
-              PENDING: "text-yellow-600 dark:text-yellow-400",
-              FF_DONE: "text-emerald-600 dark:text-emerald-400",
-              TRACKING_UPDATED: "text-teal-600 dark:text-teal-400",
-              HAS_ISSUE: "text-rose-600 dark:text-rose-400",
+              NEW: "text-amber-700 dark:text-amber-400",
+              ROUTED: "text-sky-700 dark:text-sky-400",
+              PENDING: "text-yellow-700 dark:text-yellow-400",
+              FF_DONE: "text-emerald-700 dark:text-emerald-400",
+              TRACKING_UPDATED: "text-teal-700 dark:text-teal-400",
+              HAS_ISSUE: "text-rose-700 dark:text-rose-400",
               CANCELLED: "text-[var(--text-secondary)]",
             };
             return (
@@ -470,7 +492,7 @@ export default function FulfillmentHubClient({
                       statusFilter === "MISSING_COST"
                         ? "bg-amber-600 text-white border-amber-600 shadow-sm"
                         : missingCostCount > 0
-                          ? "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          ? "border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200"
                           : "border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
                     }`}
                   >
@@ -548,6 +570,20 @@ export default function FulfillmentHubClient({
                 <Download size={13} />
               )}
               Preview đơn mới
+            </button>
+            <button
+              type="button"
+              disabled={enrichLoading}
+              onClick={() => void handleShopifyEnrich()}
+              className="btn btn-secondary text-xs flex items-center gap-1"
+              title="Cập nhật lại ngày đặt thật, tổng SL và ảnh thumbnail Shopify cho các đơn cũ đã import từ Sheet"
+            >
+              {enrichLoading ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <RefreshCw size={13} />
+              )}
+              Đồng bộ ngày &amp; ảnh
             </button>
             {syncBatchId && syncPreviewCount && (
               <button
@@ -649,13 +685,14 @@ export default function FulfillmentHubClient({
             <select
               value={sortBy}
               onChange={(e) => {
-                setSortBy(e.target.value as "priority" | "newest" | "order_desc");
+                setSortBy(e.target.value as "priority" | "newest" | "order_desc" | "oldest");
                 setPage(1);
               }}
               className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs"
             >
-              <option value="priority">Sắp xếp: Ưu tiên đơn cần FF</option>
-              <option value="newest">Sắp xếp: Ngày đơn mới nhất</option>
+              <option value="priority">Sắp xếp: Ưu tiên đơn cần FF (Mới → Cũ)</option>
+              <option value="newest">Sắp xếp: Ngày đơn mới → cũ</option>
+              <option value="oldest">Sắp xếp: Cũ nhất trước (FIFO)</option>
               <option value="order_desc">Sắp xếp: Mã đơn lớn → nhỏ</option>
             </select>
             <button
@@ -726,21 +763,21 @@ export default function FulfillmentHubClient({
             }
 
             const badgeMap: Record<string, { text: string; cls: string }> = {
-              NEW: { text: "MỚI", cls: "bg-amber-500 text-white" },
-              ROUTED: { text: "CHỜ ĐẨY", cls: "bg-sky-500 text-white" },
-              PENDING: { text: "TẠM GIỮ", cls: "bg-yellow-500 text-white" },
-              HAS_ISSUE: { text: "CÓ LỖI", cls: "bg-rose-500 text-white" },
+              NEW: { text: "MỚI", cls: "bg-amber-600 text-white" },
+              ROUTED: { text: "CHỜ ĐẨY", cls: "bg-sky-600 text-white" },
+              PENDING: { text: "TẠM GIỮ", cls: "bg-yellow-600 text-white" },
+              HAS_ISSUE: { text: "CÓ LỖI", cls: "bg-rose-600 text-white" },
               FF_DONE: {
                 text: "FF DONE",
-                cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                cls: "border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300",
               },
               TRACKING_UPDATED: {
                 text: "TRACKED",
-                cls: "bg-teal-500/15 text-teal-700 dark:text-teal-300",
+                cls: "border border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-300",
               },
               CANCELLED: {
                 text: "HỦY",
-                cls: "bg-slate-500/15 text-[var(--text-secondary)]",
+                cls: "border border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-700/40 dark:text-slate-300",
               },
             };
 
@@ -829,29 +866,29 @@ export default function FulfillmentHubClient({
 
                         <div className="flex flex-wrap items-center gap-1.5 ml-auto">
                           {isMultiFactory && (
-                            <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            <span className="rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300">
                               Chia {uniqueFactories.size} xưởng
                             </span>
                           )}
                           {hasMissingSync && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
                               <AlertTriangle size={10} /> Thiếu item Printify/InkHub
                             </span>
                           )}
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
                               isIncomplete
-                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
                             }`}
                           >
                             {order.doneQty}/{order.expectedQty} item đã FF
                           </span>
                           <span
-                            className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                            className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
                               order.orderTotalCost > 0
-                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                                : "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                : "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
                             }`}
                           >
                             {order.orderTotalCost > 0
@@ -957,7 +994,7 @@ export default function FulfillmentHubClient({
                                     )}
                                   </div>
                                   {item.personalizeText && (
-                                    <div className="mt-1 inline-block rounded bg-purple-500/10 px-2 py-0.5 text-[11px] text-purple-600 dark:text-purple-300">
+                                    <div className="mt-1 inline-block rounded-md border border-purple-300 bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-900 dark:border-purple-500/35 dark:bg-purple-500/15 dark:text-purple-200">
                                       Custom: {item.personalizeText}
                                     </div>
                                   )}
@@ -1086,7 +1123,7 @@ export default function FulfillmentHubClient({
           {total > 40 && (
             <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
               <span>
-                Hiển thị trang {page} / {Math.ceil(total / 40)} (tổng {total} dòng item)
+                Hiển thị trang {page} / {Math.ceil(total / 40)} (tổng {total} đơn)
               </span>
               <div className="flex gap-2">
                 <button
