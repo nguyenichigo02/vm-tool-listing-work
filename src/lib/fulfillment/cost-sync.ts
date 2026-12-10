@@ -748,7 +748,7 @@ export async function syncInkhubLiveToFfm(params: {
           }
         }
 
-        const splitNoteTag = `Đơn tách InkHub: ${cand.primaryCode}`;
+        const splitNoteTag = `Order ID: ${cand.primaryCode}`;
         for (const item of parentOrder.items) {
           if (!matchedParentItemIds.has(item.id)) continue;
 
@@ -1272,8 +1272,212 @@ export async function syncMerchizeCostsFromApi(params: {
 }
 
 /**
- * 3b. Unified one-click reconciliation across InkHub Live (Printify/Beeful/Dreamship),
- *     CKF Google Sheet, and Merchize (Sheet + Direct API).
+ * 3b. Merge standalone MANUAL dot-code orders (e.g. `19831287.38989`) into matching
+ *     open items of their parent Shopify NORMAL order (e.g. `#TM39231`), carrying over
+ *     factory, status, tracking, cost, and tagging `Order ID: 19831287.38989` on the item.
+ *     Removes the redundant MANUAL order once all of its items are merged to prevent double-costing.
+ */
+export async function mergeSplitManualOrdersIntoParents(params: {
+  tenantId: string;
+  userId: string;
+  storeCode?: string;
+}): Promise<{ mergedOrders: number; mergedItems: number }> {
+  const targetStore = params.storeCode?.trim().toUpperCase() || undefined;
+
+  const [manualOrders, normalOrders] = await Promise.all([
+    prisma.ffmOrder.findMany({
+      where: {
+        tenantId: params.tenantId,
+        orderKind: FfmOrderKind.MANUAL,
+        ...(targetStore ? { storeCode: targetStore } : {}),
+      },
+      include: { items: { orderBy: { lineIndex: "asc" } } },
+    }),
+    prisma.ffmOrder.findMany({
+      where: {
+        tenantId: params.tenantId,
+        orderKind: FfmOrderKind.NORMAL,
+        ...(targetStore ? { storeCode: targetStore } : {}),
+        items: {
+          some: {
+            status: {
+              in: [
+                FfmItemStatus.NEW,
+                FfmItemStatus.ROUTED,
+                FfmItemStatus.PENDING,
+                FfmItemStatus.HAS_ISSUE,
+              ],
+            },
+          },
+        },
+      },
+      include: { items: { orderBy: { lineIndex: "asc" } } },
+    }),
+  ]);
+
+  if (manualOrders.length === 0 || normalOrders.length === 0) {
+    return { mergedOrders: 0, mergedItems: 0 };
+  }
+
+  const normalByStoreAndCode = new Map<string, (typeof normalOrders)[number]>();
+  for (const ord of normalOrders) {
+    normalByStoreAndCode.set(`${ord.storeCode}::${ord.orderCodeNorm}`, ord);
+  }
+
+  let mergedOrders = 0;
+  let mergedItems = 0;
+
+  for (const manual of manualOrders) {
+    const activeManualItems = manual.items.filter((it) => it.status !== FfmItemStatus.CANCELLED);
+    if (activeManualItems.length === 0) continue;
+
+    // 1. Direct link via originalOrderCode (e.g. "#TM39231" from legacy Sheet Col D)
+    let parent: (typeof normalOrders)[number] | undefined;
+    if (manual.originalOrderCode) {
+      const origNorm = normalizeOrderCode(manual.originalOrderCode);
+      if (origNorm) {
+        parent = normalByStoreAndCode.get(`${manual.storeCode}::${origNorm}`);
+      }
+    }
+
+    // 2. Fallback: same store + same normalized customerName within 30 days + matching open item
+    if (!parent) {
+      const manualCust = normText(manual.customerName);
+      if (manualCust) {
+        parent = normalOrders.find((ord) => {
+          if (ord.storeCode !== manual.storeCode) return false;
+          if (normText(ord.customerName) !== manualCust) return false;
+          const diffDays =
+            Math.abs(ord.orderDate.getTime() - manual.orderDate.getTime()) / (24 * 60 * 60 * 1000);
+          if (diffDays > 30) return false;
+          return ord.items.some(
+            (it) =>
+              it.status === FfmItemStatus.NEW ||
+              it.status === FfmItemStatus.ROUTED ||
+              it.status === FfmItemStatus.PENDING ||
+              it.status === FfmItemStatus.HAS_ISSUE,
+          );
+        });
+      }
+    }
+
+    if (!parent) continue;
+
+    const matchedPairs: Array<{
+      manualItem: (typeof activeManualItems)[number];
+      parentItem: (typeof parent.items)[number];
+    }> = [];
+    const usedParentItemIds = new Set<string>();
+
+    for (const mItem of activeManualItems) {
+      const mTitle = normText(mItem.parsedTitle);
+      const mSize = normalizeSizeKey(mItem.size);
+
+      const candidate =
+        parent.items.find((pItem) => {
+          if (usedParentItemIds.has(pItem.id)) return false;
+          if (
+            pItem.status === FfmItemStatus.FF_DONE ||
+            pItem.status === FfmItemStatus.TRACKING_UPDATED ||
+            pItem.status === FfmItemStatus.CANCELLED
+          ) {
+            return false;
+          }
+          const titleSame = Boolean(mTitle && normText(pItem.parsedTitle) === mTitle);
+          const colorSame = !mItem.color || !pItem.color || isColorMatch(mItem.color, pItem.color);
+          const sizeSame = !mSize || !pItem.size || normalizeSizeKey(pItem.size) === mSize;
+          return titleSame && colorSame && sizeSame;
+        }) ??
+        parent.items.find((pItem) => {
+          if (usedParentItemIds.has(pItem.id)) return false;
+          if (
+            pItem.status === FfmItemStatus.FF_DONE ||
+            pItem.status === FfmItemStatus.TRACKING_UPDATED ||
+            pItem.status === FfmItemStatus.CANCELLED
+          ) {
+            return false;
+          }
+          const colorSame = Boolean(
+            mItem.color && pItem.color && isColorMatch(mItem.color, pItem.color),
+          );
+          const sizeSame = Boolean(mSize && pItem.size && normalizeSizeKey(pItem.size) === mSize);
+          return colorSame && sizeSame;
+        });
+
+      if (candidate) {
+        usedParentItemIds.add(candidate.id);
+        matchedPairs.push({ manualItem: mItem, parentItem: candidate });
+      }
+    }
+
+    if (matchedPairs.length === 0) continue;
+
+    const splitOrderTag = `Order ID: ${manual.orderCode}`;
+    const allManualItemsMerged = matchedPairs.length === activeManualItems.length;
+
+    await prisma.$transaction(async (tx) => {
+      for (const { manualItem, parentItem } of matchedPairs) {
+        const cleanedParentNote = (parentItem.factoryNote ?? "")
+          .replace(/Thiếu item trên InkHub \([^)]*\) — kiểm tra SKU\/Printify(\s*\|\s*)?/g, "")
+          .trim();
+        const nextNote = cleanedParentNote.includes(splitOrderTag)
+          ? cleanedParentNote
+          : cleanedParentNote
+            ? `${splitOrderTag} | ${cleanedParentNote}`
+            : splitOrderTag;
+
+        const hasManualCost = manualItem.totalCost !== null && Number(manualItem.totalCost) > 0;
+        const nextStatus =
+          manualItem.status !== FfmItemStatus.NEW ? manualItem.status : parentItem.status;
+
+        await tx.ffmOrderItem.update({
+          where: { id: parentItem.id },
+          data: {
+            ...(manualItem.factoryId && manualItem.factoryCode
+              ? { factoryId: manualItem.factoryId, factoryCode: manualItem.factoryCode }
+              : {}),
+            status: nextStatus,
+            ...(manualItem.trackingNumber && !parentItem.trackingNumber
+              ? { trackingNumber: manualItem.trackingNumber }
+              : {}),
+            ...(manualItem.imageUrl && !parentItem.imageUrl
+              ? { imageUrl: manualItem.imageUrl }
+              : {}),
+            ...(hasManualCost && parentItem.costSource !== "MANUAL"
+              ? {
+                  baseCost: manualItem.baseCost,
+                  shippingCost: manualItem.shippingCost,
+                  totalCost: manualItem.totalCost,
+                  costSource: manualItem.costSource ?? "INKHUB",
+                  costUpdatedAt: manualItem.costUpdatedAt ?? new Date(),
+                }
+              : {}),
+            issueTag: null,
+            factoryNote: nextNote,
+            updatedBy: params.userId,
+            version: { increment: 1 },
+          },
+        });
+
+        parentItem.status = nextStatus;
+        parentItem.issueTag = null;
+        parentItem.factoryNote = nextNote;
+        mergedItems += 1;
+      }
+
+      if (allManualItemsMerged) {
+        await tx.ffmOrder.delete({ where: { id: manual.id } });
+        mergedOrders += 1;
+      }
+    });
+  }
+
+  return { mergedOrders, mergedItems };
+}
+
+/**
+ * 3c. Unified one-click reconciliation across InkHub Live (Printify/Beeful/Dreamship),
+ *     CKF Google Sheet, Merchize (Sheet + Direct API), and split MANUAL order merging.
  */
 export async function reconcileAllFulfillmentSources(params: {
   tenantId: string;
@@ -1323,8 +1527,25 @@ export async function reconcileAllFulfillmentSources(params: {
     merchizeError = err instanceof Error ? err.message : "Lỗi đồng bộ Merchize";
   }
 
+  let merged: { mergedOrders: number; mergedItems: number } = {
+    mergedOrders: 0,
+    mergedItems: 0,
+  };
+  try {
+    merged = await mergeSplitManualOrdersIntoParents({
+      tenantId: params.tenantId,
+      userId: params.userId,
+      storeCode: params.storeCode,
+    });
+  } catch {
+    // Non-fatal
+  }
+
   const totalItemsUpdated =
-    (inkhub?.itemsUpdated ?? 0) + (ckf?.itemsUpdated ?? 0) + (merchize?.itemsUpdated ?? 0);
+    (inkhub?.itemsUpdated ?? 0) +
+    (ckf?.itemsUpdated ?? 0) +
+    (merchize?.itemsUpdated ?? 0) +
+    merged.mergedItems;
   const totalCostsUpdated =
     (inkhub?.costsUpdated ?? 0) + (ckf?.costsUpdated ?? 0) + (merchize?.costsUpdated ?? 0);
 
@@ -1337,6 +1558,7 @@ export async function reconcileAllFulfillmentSources(params: {
     ckfError,
     merchize,
     merchizeError,
+    merged,
   };
 }
 
