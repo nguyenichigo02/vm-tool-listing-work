@@ -5,6 +5,7 @@
  */
 
 import sharp from "sharp";
+import { liftLowDesignToTop } from "../auto-queue/upscale";
 import { SHARP_OPTIONS } from "../images/probe";
 import type { Placement } from "../placement/types";
 
@@ -113,7 +114,18 @@ export async function compositeImageOnCustomMockup(
   const designWidth  = Math.max(1, Math.min(Math.round(region.width),  mockupW - left));
   const designHeight = Math.max(1, Math.min(Math.round(region.height), mockupH - top));
 
-  let design = sharp(designBuffer, STORED_DESIGN_SHARP_OPTIONS)
+  // Auto-lift designs that have excessive transparent top padding (>3%) so low-sitting originals align cleanly
+  let effectiveDesignBuffer = designBuffer;
+  try {
+    const lifted = await liftLowDesignToTop(designBuffer, { maxTopPaddingRatio: 0.03 });
+    if (lifted.lifted) {
+      effectiveDesignBuffer = lifted.buffer;
+    }
+  } catch {
+    // Keep original buffer on probe failure
+  }
+
+  let design = sharp(effectiveDesignBuffer, STORED_DESIGN_SHARP_OPTIONS)
     .resize(designWidth, designHeight, {
       fit: "contain",
       position: "north",

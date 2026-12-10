@@ -31,6 +31,7 @@ import {
   DEFAULT_PRINT_WIDTH,
   detectDesignFlow,
   getTopOffsetRatioForFlow,
+  liftLowDesignToTop,
   type ScaleMetadata,
   upscaleDesignToPrintSize,
 } from "@/lib/auto-queue/upscale";
@@ -271,6 +272,29 @@ export async function POST(request: Request) {
             } catch (normErr) {
               console.warn("[LarkSync] Existing design 4200x4800 normalize warning:", normErr);
             }
+          } else if (config.autoTrimWhitespace) {
+            try {
+              const rawBuf = await storage.getBuffer(exists.design.storagePath);
+              const lifted = await liftLowDesignToTop(rawBuf, {
+                maxTopPaddingRatio: 0.03,
+                targetDpi: exists.design.dpi ?? DEFAULT_PRINT_DPI,
+              });
+              if (lifted.lifted) {
+                const liftedKey = `designs/upscaled/${exists.design.id}_${lifted.width}x${lifted.height}_lifted.png`;
+                await storage.putBuffer(liftedKey, lifted.buffer, "image/png");
+                await prisma.design.update({
+                  where: { id: exists.design.id },
+                  data: {
+                    storagePath: liftedKey,
+                    previewPath: liftedKey,
+                    fileSizeBytes: lifted.buffer.length,
+                  },
+                });
+                exists.design.storagePath = liftedKey;
+              }
+            } catch (liftErr) {
+              console.warn("[LarkSync] Existing design vertical lift warning:", liftErr);
+            }
           }
           if (
             exists.darkDesign &&
@@ -303,6 +327,28 @@ export async function POST(request: Request) {
               });
             } catch (normErr) {
               console.warn("[LarkSync] Existing darkDesign 4200x4800 normalize warning:", normErr);
+            }
+          } else if (exists.darkDesign && config.autoTrimWhitespace) {
+            try {
+              const darkRawBuf = await storage.getBuffer(exists.darkDesign.storagePath);
+              const lifted = await liftLowDesignToTop(darkRawBuf, {
+                maxTopPaddingRatio: 0.03,
+                targetDpi: exists.darkDesign.dpi ?? DEFAULT_PRINT_DPI,
+              });
+              if (lifted.lifted) {
+                const liftedKey = `designs/upscaled/${exists.darkDesign.id}_${lifted.width}x${lifted.height}_lifted.png`;
+                await storage.putBuffer(liftedKey, lifted.buffer, "image/png");
+                await prisma.design.update({
+                  where: { id: exists.darkDesign.id },
+                  data: {
+                    storagePath: liftedKey,
+                    previewPath: liftedKey,
+                    fileSizeBytes: lifted.buffer.length,
+                  },
+                });
+              }
+            } catch (liftErr) {
+              console.warn("[LarkSync] Existing darkDesign vertical lift warning:", liftErr);
             }
           }
 
@@ -720,7 +766,38 @@ export async function POST(request: Request) {
               console.warn("[LarkSync] Upscale fallback warning:", err);
             }
           })()
-        : Promise.resolve(),
+        : config.autoTrimWhitespace
+          ? (async () => {
+              try {
+                const rawBuf =
+                  primaryRawBuffer ?? (await storage.getBuffer(primaryDesignRef.storagePath));
+                const lifted = await liftLowDesignToTop(rawBuf, {
+                  maxTopPaddingRatio: 0.03,
+                  targetDpi: primaryDesignRef.dpi ?? DEFAULT_PRINT_DPI,
+                });
+                if (lifted.lifted) {
+                  const liftedKey = `designs/upscaled/${primaryDesignRef.id}_${lifted.width}x${lifted.height}_lifted.png`;
+                  await storage.putBuffer(liftedKey, lifted.buffer, "image/png");
+                  await prisma.design.update({
+                    where: { id: primaryDesignRef.id },
+                    data: {
+                      storagePath: liftedKey,
+                      previewPath: liftedKey,
+                      fileSizeBytes: lifted.buffer.length,
+                    },
+                  });
+                  primaryDesignRef.storagePath = liftedKey;
+                  scaleMetadata = {
+                    ...scaleMetadata,
+                    scaledStoragePath: liftedKey,
+                    summary: `ORIGINAL ${lifted.width}x${lifted.height} (nâng lên ${lifted.shiftedPx}px)`,
+                  };
+                }
+              } catch (err) {
+                console.warn("[LarkSync] Primary vertical lift warning:", err);
+              }
+            })()
+          : Promise.resolve(),
       needsDarkNormalize && darkDesignRef
         ? (async () => {
             try {
@@ -750,7 +827,32 @@ export async function POST(request: Request) {
               console.warn("[LarkSync] Dark pair upscale warning:", err);
             }
           })()
-        : Promise.resolve(),
+        : darkDesignRef && config.autoTrimWhitespace
+          ? (async () => {
+              try {
+                const rawBuf =
+                  darkRawBuffer ?? (await storage.getBuffer(darkDesignRef.storagePath));
+                const lifted = await liftLowDesignToTop(rawBuf, {
+                  maxTopPaddingRatio: 0.03,
+                  targetDpi: darkDesignRef.dpi ?? DEFAULT_PRINT_DPI,
+                });
+                if (lifted.lifted) {
+                  const liftedKey = `designs/upscaled/${darkDesignRef.id}_${lifted.width}x${lifted.height}_lifted.png`;
+                  await storage.putBuffer(liftedKey, lifted.buffer, "image/png");
+                  await prisma.design.update({
+                    where: { id: darkDesignRef.id },
+                    data: {
+                      storagePath: liftedKey,
+                      previewPath: liftedKey,
+                      fileSizeBytes: lifted.buffer.length,
+                    },
+                  });
+                }
+              } catch (err) {
+                console.warn("[LarkSync] Dark pair vertical lift warning:", err);
+              }
+            })()
+          : Promise.resolve(),
       aiProviderInfo
         ? (async () => {
             try {

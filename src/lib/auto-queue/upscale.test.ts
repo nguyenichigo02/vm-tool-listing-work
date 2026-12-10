@@ -6,6 +6,7 @@ import {
   DEFAULT_TOP_OFFSET_RATIO,
   detectDesignFlow,
   getTopOffsetRatioForFlow,
+  liftLowDesignToTop,
   upscaleDesignToPrintSize,
 } from "./upscale";
 
@@ -93,4 +94,34 @@ test("upscaleDesignToPrintSize aligns AI_UPSCALE artwork flush to top edge (top 
   const { data } = await sharp(out.buffer).raw().toBuffer({ resolveWithObject: true });
   const topRowCenterAlpha = data[(0 * 420 + 210) * 4 + 3];
   assert.ok(topRowCenterAlpha > 200, "Expected artwork to start flush at y = 0");
+});
+
+test("liftLowDesignToTop shifts low-sitting artwork upward without resizing", async () => {
+  const blueBox = await sharp({
+    create: { width: 200, height: 100, channels: 4, background: { r: 30, g: 120, b: 220, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+
+  // Artwork placed 200px down inside a 420x480 canvas (~41.6% empty top whitespace)
+  const lowInput = await sharp({
+    create: { width: 420, height: 480, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  })
+    .composite([{ input: blueBox, left: 110, top: 200 }])
+    .png()
+    .toBuffer();
+
+  const lifted = await liftLowDesignToTop(lowInput, { maxTopPaddingRatio: 0.03 });
+  assert.equal(lifted.lifted, true);
+  assert.equal(lifted.width, 420);
+  assert.equal(lifted.height, 480);
+  assert.ok(lifted.shiftedPx > 150, "Expected artwork to be shifted up significantly");
+
+  const { data } = await sharp(lifted.buffer).raw().toBuffer({ resolveWithObject: true });
+  const nearTopAlpha = data[(15 * 420 + 210) * 4 + 3];
+  assert.ok(nearTopAlpha > 200, "Expected lifted artwork near top of canvas");
+
+  // Re-running on already lifted artwork should be a no-op
+  const secondPass = await liftLowDesignToTop(lifted.buffer, { maxTopPaddingRatio: 0.03 });
+  assert.equal(secondPass.lifted, false);
 });

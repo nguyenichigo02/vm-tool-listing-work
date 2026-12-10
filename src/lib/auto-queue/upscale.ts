@@ -209,3 +209,87 @@ export async function upscaleDesignToPrintSize(params: {
     };
   });
 }
+
+/**
+ * Inspect an already-sized design PNG (e.g. ORIGINAL 4200x4800) for excessive transparent
+ * whitespace at the top (artwork sitting too low on the chest). If top empty padding exceeds
+ * `maxTopPaddingRatio` (default 3%), shift pixels straight UP with zero resizing/quality loss.
+ */
+export async function liftLowDesignToTop(
+  inputBuffer: Buffer,
+  options?: { maxTopPaddingRatio?: number; targetDpi?: number },
+): Promise<{
+  buffer: Buffer;
+  lifted: boolean;
+  shiftedPx: number;
+  width: number;
+  height: number;
+}> {
+  const maxTopPaddingRatio = options?.maxTopPaddingRatio ?? 0.03;
+
+  return withUpscaleLock(async () => {
+    sharp.cache(false);
+
+    const meta = await sharp(inputBuffer, { limitInputPixels: false }).metadata();
+    const width = meta.width ?? 0;
+    const height = meta.height ?? 0;
+    if (width < 2 || height < 2) {
+      return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
+    }
+
+    const probeHeight = Math.min(240, height);
+    let topPadRatio = 0;
+    try {
+      const { info: probeInfo } = await sharp(inputBuffer, { limitInputPixels: false })
+        .resize({ height: probeHeight, withoutEnlargement: true })
+        .ensureAlpha()
+        .trim()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      const trimTop = Math.abs(probeInfo.trimOffsetTop ?? 0);
+      topPadRatio = trimTop / probeHeight;
+    } catch {
+      // Solid or fully transparent image — nothing to lift
+      return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
+    }
+
+    if (topPadRatio <= maxTopPaddingRatio) {
+      return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
+    }
+
+    // Subtract a 0.5% safety margin so probe rounding never clips artwork pixels
+    const safeShiftRatio = Math.max(0, topPadRatio - 0.005);
+    const shiftPx = Math.min(height - 1, Math.round(height * safeShiftRatio));
+    if (shiftPx <= 0) {
+      return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
+    }
+
+    const liftedBuffer = await sharp(inputBuffer, { limitInputPixels: false })
+      .ensureAlpha()
+      .extract({
+        left: 0,
+        top: shiftPx,
+        width,
+        height: height - shiftPx,
+      })
+      .extend({
+        top: 0,
+        bottom: shiftPx,
+        left: 0,
+        right: 0,
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .withMetadata({ density: options?.targetDpi ?? meta.density ?? DEFAULT_PRINT_DPI })
+      .png({ compressionLevel: 4 })
+      .toBuffer();
+
+    return {
+      buffer: liftedBuffer,
+      lifted: true,
+      shiftedPx: shiftPx,
+      width,
+      height,
+    };
+  });
+}
