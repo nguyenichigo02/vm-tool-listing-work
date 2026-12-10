@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { buildEmailFrameDocument } from "./email-body-renderer";
+import { buildEmailFrameDocument, decodeHtmlEntities } from "./email-body-renderer";
 
 describe("email body renderer document", () => {
+  it("strips invisible HTML entities and truncated trailing &zwnj; in previews", () => {
+    expect(
+      decodeHtmlEntities("very small &zwnj; &zwnj; &zwnj; &z...")
+        .replace(/\s+/g, " ")
+        .trim(),
+    ).toBe("very small");
+  });
   it("wraps rendered html in a constrained readable container", () => {
     const doc = buildEmailFrameDocument("<table><tr><td>Hello</td></tr></table>");
     expect(doc).toContain('class="mail-root"');

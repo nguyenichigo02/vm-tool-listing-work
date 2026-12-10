@@ -358,6 +358,7 @@ export function NewMessageComposer({ open, storeId, mailbox, onClose }: NewMessa
               disabled={sending}
               placeholder="Write a message..."
               ariaLabel="Message body"
+              onPasteFiles={(files) => addAttachments(files)}
             />
           </div>
 
