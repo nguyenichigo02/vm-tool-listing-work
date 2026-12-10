@@ -566,22 +566,23 @@ export async function syncInkhubLiveToFfm(params: {
             }
 
             // Missing-item audit: exclude items routed to non-InkHub factories (CKF / MERCHIZE / CJ)
-            // so split orders like Blouse (CKF) + T-Shirt (InkHub) never raise false missing-item alerts.
+            // OR items already reconciled via a separate split Order ID (e.g. `Order ID: 19831287.38991`),
+            // so split orders never raise false missing-item alerts on subsequent syncs.
+            const isItemOutsideMainInkhubOrder = (it: (typeof ffmOrder.items)[number]) =>
+              (it.factoryCode !== null && NON_INKHUB_FACTORIES.has(it.factoryCode)) ||
+              Boolean(it.factoryNote && /(?:Order ID|Đơn tách InkHub):/i.test(it.factoryNote));
+
             const nonInkhubQty = ffmOrder.items
               .filter(
-                (it) =>
-                  it.status !== FfmItemStatus.CANCELLED &&
-                  it.factoryCode !== null &&
-                  NON_INKHUB_FACTORIES.has(it.factoryCode),
+                (it) => it.status !== FfmItemStatus.CANCELLED && isItemOutsideMainInkhubOrder(it),
               )
               .reduce((s, it) => s + (it.quantity || 1), 0);
 
-            // Clear any previously mis-flagged MISSING_ITEM_SYNC on non-InkHub factory lines
+            // Clear any previously mis-flagged MISSING_ITEM_SYNC on non-InkHub / split-merged lines
             for (const item of ffmOrder.items) {
               if (
                 item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC &&
-                item.factoryCode !== null &&
-                NON_INKHUB_FACTORIES.has(item.factoryCode)
+                isItemOutsideMainInkhubOrder(item)
               ) {
                 const cleanedNote = item.factoryNote
                   ? item.factoryNote
@@ -611,7 +612,7 @@ export async function syncInkhubLiveToFfm(params: {
             if (inkTotalQty > 0 && inkTotalQty < expectedInkhubQty) {
               for (const item of ffmOrder.items) {
                 if (matchedIds.has(item.id)) continue;
-                if (item.factoryCode && NON_INKHUB_FACTORIES.has(item.factoryCode)) continue;
+                if (isItemOutsideMainInkhubOrder(item)) continue;
                 if (
                   item.status === FfmItemStatus.FF_DONE ||
                   item.status === FfmItemStatus.TRACKING_UPDATED ||
@@ -653,33 +654,44 @@ export async function syncInkhubLiveToFfm(params: {
               it.status === FfmItemStatus.NEW ||
               it.status === FfmItemStatus.ROUTED ||
               it.status === FfmItemStatus.PENDING ||
-              it.status === FfmItemStatus.HAS_ISSUE,
+              it.status === FfmItemStatus.HAS_ISSUE ||
+              Boolean(it.factoryNote && /(?:Order ID|Đơn tách InkHub):/i.test(it.factoryNote)),
           ),
       );
 
       for (const cand of splitCandidates) {
         if (normalOrdersWithOpenItems.length === 0) break;
-        const recipient = extractInkhubRecipient(cand.raw);
-        if (!recipient.customerName) continue;
+        const splitNoteTag = `Order ID: ${cand.primaryCode}`;
 
-        const inkCreatedRaw = asStr(cand.raw.createdAt ?? cand.raw.updatedAt);
-        const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
+        // 1. Direct match if a parent item was already merged with this exact split Order ID
+        let parentOrder = normalOrdersWithOpenItems.find((o) =>
+          o.items.some((it) => Boolean(it.factoryNote?.includes(splitNoteTag))),
+        );
 
-        const parentOrder = normalOrdersWithOpenItems.find((o) => {
-          if (cand.mappedStore && o.storeCode !== cand.mappedStore) return false;
-          if (!isSameRecipientForSplitOrder(recipient, o)) return false;
-          if (Number.isFinite(inkDateMs)) {
-            const diffDays = Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
-            if (diffDays > 14) return false;
-          }
-          return o.items.some(
-            (it) =>
-              it.status === FfmItemStatus.NEW ||
-              it.status === FfmItemStatus.ROUTED ||
-              it.status === FfmItemStatus.PENDING ||
-              it.status === FfmItemStatus.HAS_ISSUE,
-          );
-        });
+        // 2. Otherwise match by store + recipient name + zip/phone/address + date window
+        if (!parentOrder) {
+          const recipient = extractInkhubRecipient(cand.raw);
+          if (!recipient.customerName) continue;
+
+          const inkCreatedRaw = asStr(cand.raw.createdAt ?? cand.raw.updatedAt);
+          const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
+
+          parentOrder = normalOrdersWithOpenItems.find((o) => {
+            if (cand.mappedStore && o.storeCode !== cand.mappedStore) return false;
+            if (!isSameRecipientForSplitOrder(recipient, o)) return false;
+            if (Number.isFinite(inkDateMs)) {
+              const diffDays = Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
+              if (diffDays > 14) return false;
+            }
+            return o.items.some(
+              (it) =>
+                it.status === FfmItemStatus.NEW ||
+                it.status === FfmItemStatus.ROUTED ||
+                it.status === FfmItemStatus.PENDING ||
+                it.status === FfmItemStatus.HAS_ISSUE,
+            );
+          });
+        }
         if (!parentOrder) continue;
 
         const printerRaw = extractInkhubPrinter(cand.raw);
@@ -703,17 +715,24 @@ export async function syncInkhubLiveToFfm(params: {
           const lineCost = normalizedCosts.lines[idx];
           const mockupUrl = extractInkhubItemMockup(inkIt);
 
-          const openMatch = parentOrder.items.find((fi) => {
-            if (matchedParentItemIds.has(fi.id)) return false;
-            if (
-              fi.status === FfmItemStatus.FF_DONE ||
-              fi.status === FfmItemStatus.TRACKING_UPDATED ||
-              fi.status === FfmItemStatus.CANCELLED
-            ) {
-              return false;
-            }
-            return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
-          });
+          const openMatch =
+            parentOrder.items.find(
+              (fi) =>
+                !matchedParentItemIds.has(fi.id) &&
+                fi.status !== FfmItemStatus.CANCELLED &&
+                Boolean(fi.factoryNote?.includes(splitNoteTag)),
+            ) ??
+            parentOrder.items.find((fi) => {
+              if (matchedParentItemIds.has(fi.id)) return false;
+              if (
+                fi.status === FfmItemStatus.FF_DONE ||
+                fi.status === FfmItemStatus.TRACKING_UPDATED ||
+                fi.status === FfmItemStatus.CANCELLED
+              ) {
+                return false;
+              }
+              return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
+            });
 
           if (openMatch) {
             matchedParentItemIds.add(openMatch.id);
@@ -748,7 +767,6 @@ export async function syncInkhubLiveToFfm(params: {
           }
         }
 
-        const splitNoteTag = `Order ID: ${cand.primaryCode}`;
         for (const item of parentOrder.items) {
           if (!matchedParentItemIds.has(item.id)) continue;
 
@@ -1300,14 +1318,22 @@ export async function mergeSplitManualOrdersIntoParents(params: {
         ...(targetStore ? { storeCode: targetStore } : {}),
         items: {
           some: {
-            status: {
-              in: [
-                FfmItemStatus.NEW,
-                FfmItemStatus.ROUTED,
-                FfmItemStatus.PENDING,
-                FfmItemStatus.HAS_ISSUE,
-              ],
-            },
+            status: { not: FfmItemStatus.CANCELLED },
+            OR: [
+              {
+                status: {
+                  in: [
+                    FfmItemStatus.NEW,
+                    FfmItemStatus.ROUTED,
+                    FfmItemStatus.PENDING,
+                    FfmItemStatus.HAS_ISSUE,
+                  ],
+                },
+              },
+              { issueTag: FfmIssueTag.MISSING_ITEM_SYNC },
+              { totalCost: null },
+              { totalCost: { lte: 0 } },
+            ],
           },
         },
       },
@@ -1323,6 +1349,23 @@ export async function mergeSplitManualOrdersIntoParents(params: {
   for (const ord of normalOrders) {
     normalByStoreAndCode.set(`${ord.storeCode}::${ord.orderCodeNorm}`, ord);
   }
+
+  const isMergeTargetItem = (pItem: (typeof normalOrders)[number]["items"][number]): boolean => {
+    if (pItem.status === FfmItemStatus.CANCELLED) return false;
+    if (
+      pItem.status === FfmItemStatus.NEW ||
+      pItem.status === FfmItemStatus.ROUTED ||
+      pItem.status === FfmItemStatus.PENDING ||
+      pItem.status === FfmItemStatus.HAS_ISSUE
+    ) {
+      return true;
+    }
+    if (pItem.issueTag === FfmIssueTag.MISSING_ITEM_SYNC) return true;
+    const hasNoCost = pItem.totalCost === null || Number(pItem.totalCost) <= 0;
+    const hasNoSplitTag =
+      !pItem.factoryNote || !/(?:Order ID|Đơn tách InkHub):/i.test(pItem.factoryNote);
+    return hasNoCost && hasNoSplitTag;
+  };
 
   let mergedOrders = 0;
   let mergedItems = 0;
@@ -1340,7 +1383,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
       }
     }
 
-    // 2. Fallback: same store + same normalized customerName within 30 days + matching open item
+    // 2. Fallback: same store + same normalized customerName within 30 days + eligible target item
     if (!parent) {
       const manualCust = normText(manual.customerName);
       if (manualCust) {
@@ -1350,13 +1393,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
           const diffDays =
             Math.abs(ord.orderDate.getTime() - manual.orderDate.getTime()) / (24 * 60 * 60 * 1000);
           if (diffDays > 30) return false;
-          return ord.items.some(
-            (it) =>
-              it.status === FfmItemStatus.NEW ||
-              it.status === FfmItemStatus.ROUTED ||
-              it.status === FfmItemStatus.PENDING ||
-              it.status === FfmItemStatus.HAS_ISSUE,
-          );
+          return ord.items.some(isMergeTargetItem);
         });
       }
     }
@@ -1376,13 +1413,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
       const candidate =
         parent.items.find((pItem) => {
           if (usedParentItemIds.has(pItem.id)) return false;
-          if (
-            pItem.status === FfmItemStatus.FF_DONE ||
-            pItem.status === FfmItemStatus.TRACKING_UPDATED ||
-            pItem.status === FfmItemStatus.CANCELLED
-          ) {
-            return false;
-          }
+          if (!isMergeTargetItem(pItem)) return false;
           const titleSame = Boolean(mTitle && normText(pItem.parsedTitle) === mTitle);
           const colorSame = !mItem.color || !pItem.color || isColorMatch(mItem.color, pItem.color);
           const sizeSame = !mSize || !pItem.size || normalizeSizeKey(pItem.size) === mSize;
@@ -1390,13 +1421,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
         }) ??
         parent.items.find((pItem) => {
           if (usedParentItemIds.has(pItem.id)) return false;
-          if (
-            pItem.status === FfmItemStatus.FF_DONE ||
-            pItem.status === FfmItemStatus.TRACKING_UPDATED ||
-            pItem.status === FfmItemStatus.CANCELLED
-          ) {
-            return false;
-          }
+          if (!isMergeTargetItem(pItem)) return false;
           const colorSame = Boolean(
             mItem.color && pItem.color && isColorMatch(mItem.color, pItem.color),
           );
