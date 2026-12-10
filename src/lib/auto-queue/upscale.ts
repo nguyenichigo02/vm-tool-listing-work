@@ -237,30 +237,46 @@ export async function liftLowDesignToTop(
       return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
     }
 
-    const probeHeight = Math.min(240, height);
-    let topPadRatio = 0;
+    // Scan the full-resolution alpha channel row-by-row from top to find the EXACT first visible pixel.
+    // Never use downsampled sharp.trim() here because threshold trimming can clip thin/distressed text.
+    let firstNonEmptyRow = height;
     try {
-      const { info: probeInfo } = await sharp(inputBuffer, { limitInputPixels: false })
-        .resize({ height: probeHeight, withoutEnlargement: true })
+      const { data: alphaData, info: alphaInfo } = await sharp(inputBuffer, {
+        limitInputPixels: false,
+      })
         .ensureAlpha()
-        .trim()
+        .extractChannel("alpha")
         .raw()
         .toBuffer({ resolveWithObject: true });
 
-      const trimTop = Math.abs(probeInfo.trimOffsetTop ?? 0);
-      topPadRatio = trimTop / probeHeight;
+      const w = alphaInfo.width;
+      const h = alphaInfo.height;
+      for (let y = 0; y < h; y++) {
+        const rowStart = y * w;
+        const rowEnd = rowStart + w;
+        let hasPixel = false;
+        for (let i = rowStart; i < rowEnd; i++) {
+          if (alphaData[i]! > 5) {
+            hasPixel = true;
+            break;
+          }
+        }
+        if (hasPixel) {
+          firstNonEmptyRow = y;
+          break;
+        }
+      }
     } catch {
-      // Solid or fully transparent image — nothing to lift
       return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
     }
 
-    if (topPadRatio <= maxTopPaddingRatio) {
+    // Fully transparent image or artwork already starts near the top
+    if (firstNonEmptyRow >= height || firstNonEmptyRow / height <= maxTopPaddingRatio) {
       return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
     }
 
-    // Subtract a 0.5% safety margin so probe rounding never clips artwork pixels
-    const safeShiftRatio = Math.max(0, topPadRatio - 0.005);
-    const shiftPx = Math.min(height - 1, Math.round(height * safeShiftRatio));
+    // Keep an 8px safety buffer above the first visible pixel so anti-aliased edges are never clipped
+    const shiftPx = Math.min(height - 1, Math.max(0, firstNonEmptyRow - 8));
     if (shiftPx <= 0) {
       return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
     }
