@@ -34,8 +34,7 @@ export async function GET() {
     serviceAccountEmail: row?.serviceAccountEmail ?? null,
     hasT17ApiKey: Boolean(row?.t17ApiKeyEnc),
     hasMerchizeApiToken: Boolean(row?.merchizeApiTokenEnc),
-    merchizeApiUrl:
-      row?.merchizeApiUrl ?? "https://bo-group-1-2.merchize.com/bo-api/order/external/orders/list",
+    merchizeApiUrl: row?.merchizeApiUrl ?? "https://bo-group-1-1.merchize.com/jtm8idz/bo-api",
     ckfSheetId: row?.ckfSheetId ?? "1CgAnBklxtmv8hjnvNOOabnsesl0RYabImTIRMBlsnpk",
     customSheetId: row?.customSheetId ?? "16SHSFu7XJHtT2L01h_TWFIjwhbhq5QyTEUTlOgyhiP0",
     merchizeSheetId: row?.merchizeSheetId ?? "13_mLWtiaUOvIXM30vx7qeUAjv226qzYKrvHf-mh1NMk",
