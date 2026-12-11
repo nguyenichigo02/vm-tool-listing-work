@@ -41,6 +41,11 @@ export interface ExecuteListingDesignSyncInput {
     storagePath: string;
     originalFilename?: string | null;
   } | null;
+  overrideDarkDesign?: {
+    id?: string | null;
+    storagePath: string;
+    originalFilename?: string | null;
+  } | null;
 }
 
 export interface ListingSyncExecutionResult {
@@ -294,9 +299,10 @@ export async function executeListingDesignSync(
       ["dark", pair.darkDesign],
     ] as const) {
       const jobWithImages = unit.jobs.find((j) => j.images.length > 0) ?? unit.jobs[0];
-      const storagePath = input.overrideDesign?.storagePath ?? unit.design.storagePath;
+      const toneOverride = tone === "dark" ? input.overrideDarkDesign : input.overrideDesign;
+      const storagePath = toneOverride?.storagePath ?? unit.design.storagePath;
       const filename =
-        input.overrideDesign?.originalFilename ??
+        toneOverride?.originalFilename ??
         unit.design.originalFilename ??
         `${unit.design.id}.png`;
       if (jobWithImages && jobWithImages.images.length > 0) {

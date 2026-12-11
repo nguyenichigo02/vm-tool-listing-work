@@ -26,6 +26,7 @@ const UpdateListingDesignSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("swap_design"),
     targetDesignId: z.string().min(1),
+    targetDarkDesignId: z.string().min(1).nullable().optional(),
     newTitle: z.string().trim().min(1).max(255).optional(),
     note: z.string().max(500).optional(),
     blockPrintifyMockups: z.boolean().optional().default(true),
@@ -180,29 +181,64 @@ export async function POST(
     );
   }
 
+  const targetDarkDesign = data.targetDarkDesignId
+    ? await prisma.design.findFirst({
+        where: {
+          id: data.targetDarkDesignId,
+          tenantId: session.tenantId,
+          status: "ACTIVE",
+          ...(listing.storeId ? { storeId: listing.storeId } : {}),
+        },
+      })
+    : null;
+
   const nextTitle = data.newTitle || listing.title;
+  const effectiveVersion = Math.max(
+    targetDesign.currentVersion,
+    targetDarkDesign?.currentVersion ?? 0,
+  );
 
   const revision = await prisma.$transaction(async (tx) => {
     await tx.listing.update({
       where: { id: listing.id },
       data: {
         designId: targetDesign.id,
-        appliedDesignVersion: targetDesign.currentVersion,
+        appliedDesignVersion: effectiveVersion,
         title: nextTitle,
         blockPrintifyMockups,
       },
     });
+
+    if (listing.wizardDraftDesignPair) {
+      await tx.wizardDraftDesign.update({
+        where: { id: listing.wizardDraftDesignPair.lightDesignId },
+        data: { designId: targetDesign.id },
+      });
+      if (targetDarkDesign) {
+        await tx.wizardDraftDesign.update({
+          where: { id: listing.wizardDraftDesignPair.darkDesignId },
+          data: { designId: targetDarkDesign.id },
+        });
+      }
+    } else if (listing.wizardDraftDesign) {
+      await tx.wizardDraftDesign.update({
+        where: { id: listing.wizardDraftDesign.id },
+        data: { designId: targetDesign.id },
+      });
+    }
 
     return tx.listingRevision.create({
       data: {
         tenantId: session.tenantId,
         listingId: listing.id,
         action: "design_swap",
-        summary: `Đổi sang design "${targetDesign.name}" (v${targetDesign.currentVersion})`,
+        summary: targetDarkDesign
+          ? `Đổi cặp design sang "${targetDesign.name}" + "${targetDarkDesign.name}"`
+          : `Đổi sang design "${targetDesign.name}" (v${targetDesign.currentVersion})`,
         note: data.note?.trim() || null,
         blockPrintifyMockups,
         designId: targetDesign.id,
-        designVersion: targetDesign.currentVersion,
+        designVersion: effectiveVersion,
         designName: targetDesign.name,
         storagePath: targetDesign.storagePath,
         previewPath: targetDesign.previewPath,
@@ -220,6 +256,13 @@ export async function POST(
       storagePath: targetDesign.storagePath,
       originalFilename: targetDesign.originalFilename,
     },
+    overrideDarkDesign: targetDarkDesign
+      ? {
+          id: targetDarkDesign.id,
+          storagePath: targetDarkDesign.storagePath,
+          originalFilename: targetDarkDesign.originalFilename,
+        }
+      : null,
   });
 
   await logAudit({

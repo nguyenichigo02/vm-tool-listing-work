@@ -391,12 +391,15 @@ export function ListingUpdateDesignModal({
   const [tab, setTab] = useState<"same" | "swap">("same");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [openFileUpload, setOpenFileUpload] = useState(false);
+  const [uploadTargetDesign, setUploadTargetDesign] = useState<StoreDesignOption | null>(null);
 
   const [appliedVersion, setAppliedVersion] = useState(1);
   const [currentDesign, setCurrentDesign] = useState<StoreDesignOption | null>(null);
+  const [darkDesign, setDarkDesign] = useState<StoreDesignOption | null>(null);
   const [storeDesigns, setStoreDesigns] = useState<StoreDesignOption[]>([]);
   const [selectedSwapId, setSelectedSwapId] = useState("");
+  const [selectedDarkSwapId, setSelectedDarkSwapId] = useState("");
+  const [swapPickerSlot, setSwapPickerSlot] = useState<"light" | "dark">("light");
   const [newTitle, setNewTitle] = useState(listingTitle);
   const [note, setNote] = useState("");
   const [blockPrintify, setBlockPrintify] = useState(true);
@@ -413,6 +416,13 @@ export function ListingUpdateDesignModal({
         setAppliedVersion(data.listing?.appliedDesignVersion ?? 1);
         setBlockPrintify(data.listing?.blockPrintifyMockups ?? true);
         setCurrentDesign(data.currentDesign ?? null);
+        setDarkDesign(data.darkDesign ?? null);
+        if (data.currentDesign?.id) {
+          setSelectedSwapId((prev) => prev || data.currentDesign.id);
+        }
+        if (data.darkDesign?.id) {
+          setSelectedDarkSwapId((prev) => prev || data.darkDesign.id);
+        }
         const options: StoreDesignOption[] = data.storeDesigns ?? [];
         setStoreDesigns(options);
         if (!data.currentDesign) {
@@ -468,6 +478,7 @@ export function ListingUpdateDesignModal({
         body: JSON.stringify({
           mode: "swap_design",
           targetDesignId: selectedSwapId,
+          targetDarkDesignId: darkDesign && selectedDarkSwapId ? selectedDarkSwapId : undefined,
           newTitle: newTitle.trim() || undefined,
           note: note.trim() || undefined,
           blockPrintifyMockups: blockPrintify,
@@ -488,21 +499,30 @@ export function ListingUpdateDesignModal({
     }
   };
 
-  if (openFileUpload && currentDesign) {
+  if (uploadTargetDesign) {
     return (
       <UpdateDesignFileModal
-        designId={currentDesign.id}
-        designName={currentDesign.name}
-        onClose={() => setOpenFileUpload(false)}
+        designId={uploadTargetDesign.id}
+        designName={uploadTargetDesign.name}
+        onClose={() => setUploadTargetDesign(null)}
         onSuccess={() => {
           onSuccess();
-          onClose();
+          setUploadTargetDesign(null);
+          if (darkDesign) {
+            loadContext();
+          } else {
+            onClose();
+          }
         }}
       />
     );
   }
 
-  const isOutdated = currentDesign ? appliedVersion < currentDesign.currentVersion : false;
+  const maxLinkedVersion = Math.max(
+    currentDesign?.currentVersion ?? 0,
+    darkDesign?.currentVersion ?? 0,
+  );
+  const isOutdated = maxLinkedVersion > appliedVersion;
 
   return (
     <div
@@ -564,39 +584,102 @@ export function ListingUpdateDesignModal({
             <div className="space-y-4">
               {currentDesign ? (
                 <>
-                  <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-                    {currentDesign.previewUrl ? (
-                      <img
-                        src={currentDesign.previewUrl}
-                        alt={currentDesign.name}
-                        className="h-14 w-14 rounded-lg border border-slate-200 bg-white object-contain p-1"
-                      />
-                    ) : (
-                      <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-slate-200 bg-white text-[10px] text-slate-400">
-                        No img
+                  <div className="space-y-2.5">
+                    {/* Primary / Ver Sáng */}
+                    <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      {currentDesign.previewUrl ? (
+                        <img
+                          src={currentDesign.previewUrl}
+                          alt={currentDesign.name}
+                          className="h-14 w-14 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-1"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-[10px] text-slate-400">
+                          No img
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {darkDesign && (
+                            <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                              Ver Sáng
+                            </span>
+                          )}
+                          <p className="text-xs font-semibold text-slate-900 truncate">
+                            {currentDesign.name}
+                          </p>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {currentDesign.width}×{currentDesign.height}px • Listing{" "}
+                          <span className="font-mono font-semibold text-slate-800">
+                            v{appliedVersion}
+                          </span>{" "}
+                          / Thư viện{" "}
+                          <span className="font-mono font-semibold text-indigo-600">
+                            v{currentDesign.currentVersion}
+                          </span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setUploadTargetDesign(currentDesign)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Upload (v{currentDesign.currentVersion + 1})
+                      </button>
+                    </div>
+
+                    {/* Paired Ver Tối (if listing uses a light+dark pair) */}
+                    {darkDesign && (
+                      <div className="flex items-center gap-3 rounded-lg border border-slate-300 bg-slate-900/5 p-3">
+                        {darkDesign.previewUrl ? (
+                          <img
+                            src={darkDesign.previewUrl}
+                            alt={darkDesign.name}
+                            className="h-14 w-14 shrink-0 rounded-lg border border-slate-700 bg-slate-900 object-contain p-1"
+                          />
+                        ) : (
+                          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-[10px] text-slate-400">
+                            No img
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              Ver Tối
+                            </span>
+                            <p className="text-xs font-semibold text-slate-900 truncate">
+                              {darkDesign.name}
+                            </p>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {darkDesign.width}×{darkDesign.height}px • Listing{" "}
+                            <span className="font-mono font-semibold text-slate-800">
+                              v{appliedVersion}
+                            </span>{" "}
+                            / Thư viện{" "}
+                            <span className="font-mono font-semibold text-indigo-600">
+                              v{darkDesign.currentVersion}
+                            </span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setUploadTargetDesign(darkDesign)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-900"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          Upload (v{darkDesign.currentVersion + 1})
+                        </button>
                       </div>
                     )}
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
-                        {currentDesign.name}
-                      </p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {currentDesign.width}×{currentDesign.height}px • Listing đang dùng{" "}
-                        <span className="font-mono font-semibold text-slate-800">
-                          v{appliedVersion}
-                        </span>{" "}
-                        / Thư viện hiện tại{" "}
-                        <span className="font-mono font-semibold text-indigo-600">
-                          v{currentDesign.currentVersion}
-                        </span>
-                      </p>
-                    </div>
                   </div>
 
                   <PrintifyShieldBanner checked={blockPrintify} onChange={setBlockPrintify} />
 
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-                    {isOutdated && (
+                  {isOutdated && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                       <button
                         type="button"
                         disabled={submitting}
@@ -608,18 +691,10 @@ export function ListingUpdateDesignModal({
                         ) : (
                           <RefreshCw className="h-3.5 w-3.5" />
                         )}
-                        Sync ngay lên v{currentDesign.currentVersion}
+                        Sync ngay lên v{maxLinkedVersion}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setOpenFileUpload(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700"
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                      Upload file mới (tạo v{currentDesign.currentVersion + 1})
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800">
@@ -630,18 +705,70 @@ export function ListingUpdateDesignModal({
             </div>
           ) : (
             <form onSubmit={handleSwapDesign} className="space-y-4">
+              {darkDesign && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setSwapPickerSlot("light")}
+                    className={`rounded-lg border px-3 py-2 text-left transition ${
+                      swapPickerSlot === "light"
+                        ? "border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500"
+                        : "border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="text-[10px] font-bold uppercase text-sky-700">
+                      1. Chọn Ver Sáng (Áo sáng)
+                    </span>
+                    <p className="mt-0.5 truncate font-semibold text-slate-900">
+                      {storeDesigns.find((d) => d.id === selectedSwapId)?.name ||
+                        currentDesign?.name ||
+                        "Chưa chọn"}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSwapPickerSlot("dark")}
+                    className={`rounded-lg border px-3 py-2 text-left transition ${
+                      swapPickerSlot === "dark"
+                        ? "border-slate-800 bg-slate-100 ring-1 ring-slate-800"
+                        : "border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="text-[10px] font-bold uppercase text-slate-700">
+                      2. Chọn Ver Tối (Áo tối)
+                    </span>
+                    <p className="mt-0.5 truncate font-semibold text-slate-900">
+                      {storeDesigns.find((d) => d.id === selectedDarkSwapId)?.name ||
+                        darkDesign.name ||
+                        "Giữ nguyên"}
+                    </p>
+                  </button>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Chọn design mới trong cùng Store ({storeDesigns.length})
+                  {darkDesign
+                    ? swapPickerSlot === "dark"
+                      ? `Chọn design mới cho Ver Tối (${storeDesigns.length})`
+                      : `Chọn design mới cho Ver Sáng (${storeDesigns.length})`
+                    : `Chọn design mới trong cùng Store (${storeDesigns.length})`}
                 </label>
                 <div className="max-h-48 grid grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-slate-200 p-2">
                   {storeDesigns.map((d) => {
-                    const selected = selectedSwapId === d.id;
+                    const activeSlotId =
+                      darkDesign && swapPickerSlot === "dark" ? selectedDarkSwapId : selectedSwapId;
+                    const selected = activeSlotId === d.id;
                     return (
                       <button
                         key={d.id}
                         type="button"
-                        onClick={() => setSelectedSwapId(d.id)}
+                        onClick={() => {
+                          if (darkDesign && swapPickerSlot === "dark") {
+                            setSelectedDarkSwapId(d.id);
+                          } else {
+                            setSelectedSwapId(d.id);
+                          }
+                        }}
                         className={`flex items-center gap-2 rounded-lg border p-2 text-left transition ${
                           selected
                             ? "border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500"

@@ -29,6 +29,52 @@ export async function GET(
       shopifyProductId: true,
       printifyProductId: true,
       createdAt: true,
+      wizardDraftDesign: {
+        select: {
+          design: {
+            select: {
+              id: true,
+              name: true,
+              currentVersion: true,
+              previewPath: true,
+              width: true,
+              height: true,
+            },
+          },
+        },
+      },
+      wizardDraftDesignPair: {
+        select: {
+          lightDesign: {
+            select: {
+              design: {
+                select: {
+                  id: true,
+                  name: true,
+                  currentVersion: true,
+                  previewPath: true,
+                  width: true,
+                  height: true,
+                },
+              },
+            },
+          },
+          darkDesign: {
+            select: {
+              design: {
+                select: {
+                  id: true,
+                  name: true,
+                  currentVersion: true,
+                  previewPath: true,
+                  width: true,
+                  height: true,
+                },
+              },
+            },
+          },
+        },
+      },
     },
   });
 
@@ -36,7 +82,7 @@ export async function GET(
     return NextResponse.json({ error: "Không tìm thấy listing" }, { status: 404 });
   }
 
-  const [revisions, currentDesign, storeDesigns] = await Promise.all([
+  const [revisions, directDesign, storeDesigns] = await Promise.all([
     prisma.listingRevision.findMany({
       where: { listingId: listing.id, tenantId: session.tenantId },
       orderBy: { createdAt: "desc" },
@@ -71,15 +117,32 @@ export async function GET(
         height: true,
       },
       orderBy: { createdAt: "desc" },
-      take: 60,
+      take: 100,
     }),
   ]);
+
+  const currentDesign =
+    listing.wizardDraftDesignPair?.lightDesign?.design ??
+    directDesign ??
+    listing.wizardDraftDesign?.design ??
+    null;
+  const darkDesignRaw = listing.wizardDraftDesignPair?.darkDesign?.design ?? null;
+  const darkDesign =
+    darkDesignRaw && darkDesignRaw.id !== currentDesign?.id ? darkDesignRaw : null;
 
   const storage = getStorage();
 
   return NextResponse.json({
     listing: {
-      ...listing,
+      id: listing.id,
+      title: listing.title,
+      status: listing.status,
+      storeId: listing.storeId,
+      designId: listing.designId,
+      appliedDesignVersion: listing.appliedDesignVersion,
+      blockPrintifyMockups: listing.blockPrintifyMockups,
+      shopifyProductId: listing.shopifyProductId,
+      printifyProductId: listing.printifyProductId,
       createdAt: listing.createdAt.toISOString(),
     },
     currentDesign: currentDesign
@@ -87,6 +150,14 @@ export async function GET(
           ...currentDesign,
           previewUrl: currentDesign.previewPath
             ? storage.getPublicUrl(currentDesign.previewPath)
+            : null,
+        }
+      : null,
+    darkDesign: darkDesign
+      ? {
+          ...darkDesign,
+          previewUrl: darkDesign.previewPath
+            ? storage.getPublicUrl(darkDesign.previewPath)
             : null,
         }
       : null,
