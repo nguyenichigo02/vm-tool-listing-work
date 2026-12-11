@@ -26,7 +26,7 @@ module.exports = {
       exec_mode: "fork",
       instances: 1,
       autorestart: true,
-      max_memory_restart: "1G",
+      max_memory_restart: "1536M",
       env: {
         NODE_ENV: "production",
         PORT: APP_PORT,
@@ -69,7 +69,7 @@ module.exports = {
       exec_mode: "fork",
       instances: 1,
       autorestart: true,
-      max_memory_restart: "1G",
+      max_memory_restart: "1536M",
       env: {
         NODE_ENV: "production",
         UPLOAD_DIR,
@@ -89,7 +89,7 @@ module.exports = {
       exec_mode: "fork",
       instances: 1,
       autorestart: true,
-      max_memory_restart: "1G",
+      max_memory_restart: "1536M",
       env: {
         NODE_ENV: "production",
         PATH: AI_HUB_CODEX_WEB_PATH,

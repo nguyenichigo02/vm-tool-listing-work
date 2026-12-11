@@ -43,6 +43,8 @@ import { getStorage } from "@/lib/storage/local-disk";
 const syncLarkSchema = z.object({
   storeId: z.string().min(1),
   limit: z.number().int().min(1).max(50).default(20),
+  batchSize: z.number().int().min(1).max(20).default(4),
+  skipExisting: z.boolean().default(false),
 });
 
 export async function POST(request: Request) {
@@ -74,7 +76,7 @@ export async function POST(request: Request) {
   const trelloKey = creds.trelloApiKey;
   const trelloToken = creds.trelloToken;
 
-  const { storeId, limit } = parsed.data;
+  const { storeId, limit, batchSize, skipExisting } = parsed.data;
   const store = await prisma.store.findFirst({
     where: { id: storeId, tenantId: session.tenantId, deletedAt: null },
     select: { id: true, defaultPriceUsd: true },
@@ -272,7 +274,10 @@ export async function POST(request: Request) {
             } catch (normErr) {
               console.warn("[LarkSync] Existing design 4200x4800 normalize warning:", normErr);
             }
-          } else if (config.autoTrimWhitespace) {
+          } else if (
+            config.autoTrimWhitespace &&
+            !exists.design.storagePath.endsWith("_lifted.png")
+          ) {
             try {
               const rawBuf = await storage.getBuffer(exists.design.storagePath);
               const lifted = await liftLowDesignToTop(rawBuf, {
@@ -328,7 +333,11 @@ export async function POST(request: Request) {
             } catch (normErr) {
               console.warn("[LarkSync] Existing darkDesign 4200x4800 normalize warning:", normErr);
             }
-          } else if (exists.darkDesign && config.autoTrimWhitespace) {
+          } else if (
+            exists.darkDesign &&
+            config.autoTrimWhitespace &&
+            !exists.darkDesign.storagePath.endsWith("_lifted.png")
+          ) {
             try {
               const darkRawBuf = await storage.getBuffer(exists.darkDesign.storagePath);
               const lifted = await liftLowDesignToTop(darkRawBuf, {
@@ -932,13 +941,34 @@ export async function POST(request: Request) {
     importedCount++;
   };
 
-  // Cap row concurrency to 2 so simultaneous raw PNG downloads + sharp pipelines stay well under PM2's 1G RAM limit
+  // Partition pending rows into already-imported vs new so each HTTP request only processes
+  // a small safe chunk (default 4 new rows) — prevents Nginx timeout & PM2 OOM (HTTP 502).
+  const allSheetKeys = pendingRows.map((r) => `LARK-${r.recordId}`);
+  const existingKeysSet = new Set(
+    (
+      await prisma.autoQueueItem.findMany({
+        where: {
+          tenantId: session.tenantId,
+          storeId,
+          sheetRowKey: { in: allSheetKeys },
+        },
+        select: { sheetRowKey: true },
+      })
+    ).map((x) => x.sheetRowKey),
+  );
+
+  const existingRows = pendingRows.filter((r) => existingKeysSet.has(`LARK-${r.recordId}`));
+  const newRows = pendingRows.filter((r) => !existingKeysSet.has(`LARK-${r.recordId}`));
+  const batchNewRows = newRows.slice(0, batchSize);
+  const rowsToProcess = skipExisting ? batchNewRows : [...existingRows, ...batchNewRows];
+
+  // Cap row concurrency to 2 so simultaneous raw PNG downloads + sharp pipelines stay well under PM2 RAM limit
   const SYNC_CONCURRENCY = 2;
   let nextRowIdx = 0;
   await Promise.all(
-    Array.from({ length: Math.min(SYNC_CONCURRENCY, pendingRows.length) }, async () => {
-      while (nextRowIdx < pendingRows.length) {
-        const current = pendingRows[nextRowIdx++];
+    Array.from({ length: Math.min(SYNC_CONCURRENCY, rowsToProcess.length) }, async () => {
+      while (nextRowIdx < rowsToProcess.length) {
+        const current = rowsToProcess[nextRowIdx++];
         if (current) await processRow(current);
       }
     }),
@@ -949,8 +979,11 @@ export async function POST(request: Request) {
     data: { lastSyncedAt: new Date() },
   });
 
+  const remainingNew = Math.max(0, newRows.length - batchNewRows.length);
+
   return NextResponse.json({
     foundPending: pendingRows.length,
+    remainingNew,
     importedCount,
     skippedCount,
     replacedCount,

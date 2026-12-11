@@ -493,10 +493,13 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
             error instanceof PrintifyCooldownActiveError ||
             error instanceof PrintifyRateLimitError)
         ) {
+          const minLockDelayMs = 8_000 + Math.floor(Math.random() * 4_000);
           const retryAt =
             error instanceof PrintifyRateLimitError
               ? new Date(Date.now() + Math.max(5_000, error.retryAfterMs ?? 60_000))
-              : error.retryAt;
+              : error instanceof MerchantAccountLockUnavailableError
+                ? new Date(Math.max(error.retryAt.getTime(), Date.now() + minLockDelayMs))
+                : error.retryAt;
           const reasonCode =
             error instanceof MerchantAccountLockUnavailableError
               ? "PRINTIFY_LOCK_BUSY"
@@ -568,7 +571,7 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
     {
       connection: redisConnection,
       concurrency: Number(process.env.PUBLISH_WORKER_CONCURRENCY ?? 3),
-      maxStartedAttempts: Number(process.env.PUBLISH_WORKER_MAX_STARTED_ATTEMPTS ?? 50),
+      maxStartedAttempts: Number(process.env.PUBLISH_WORKER_MAX_STARTED_ATTEMPTS ?? 500),
     },
   );
 

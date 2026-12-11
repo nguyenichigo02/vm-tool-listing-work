@@ -948,16 +948,45 @@ export default function AutoQueueClient() {
     if (!storeId) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/auto-queue/sync-lark", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ storeId, limit: 20 }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(json?.error || `Sync Lark thất bại (HTTP ${res.status})`);
-      setLastSyncErrors(Array.isArray(json.errors) ? json.errors : []);
+      const BATCH_SIZE = 4;
+      const MAX_BATCHES = 10;
+      let totalFoundPending = 0;
+      let totalImported = 0;
+      const allErrors: string[] = [];
+
+      for (let batchIdx = 0; batchIdx < MAX_BATCHES; batchIdx++) {
+        const res = await fetch("/api/auto-queue/sync-lark", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            storeId,
+            limit: 20,
+            batchSize: BATCH_SIZE,
+            skipExisting: batchIdx > 0,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(json?.error || `Sync Lark thất bại (HTTP ${res.status})`);
+
+        totalFoundPending = Math.max(totalFoundPending, Number(json.foundPending ?? 0));
+        const batchImported = Number(json.importedCount ?? 0);
+        totalImported += batchImported;
+        if (Array.isArray(json.errors) && json.errors.length > 0) {
+          allErrors.push(...json.errors);
+        }
+
+        const remainingNew = Number(json.remainingNew ?? 0);
+        if (batchImported > 0) {
+          await fetchQueue(storeId, { silent: true });
+        }
+        if (remainingNew <= 0 || batchImported === 0) {
+          break;
+        }
+      }
+
+      setLastSyncErrors(allErrors);
       toast.success(
-        `Lark Base: tìm thấy ${json.foundPending} dòng "Cần list", đã nạp ${json.importedCount} mẫu mới${json.errors?.length ? ` (${json.errors.length} cảnh báo)` : ""}`,
+        `Lark Base: tìm thấy ${totalFoundPending} dòng "Cần list", đã nạp ${totalImported} mẫu mới${allErrors.length ? ` (${allErrors.length} cảnh báo)` : ""}`,
       );
       await fetchQueue(storeId, { silent: true });
     } catch (err) {
