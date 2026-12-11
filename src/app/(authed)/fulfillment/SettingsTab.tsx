@@ -506,7 +506,7 @@ export function SettingsTab({
             </label>
             <label className="space-y-1">
               <span className="text-xs text-[var(--text-secondary)]">
-                Merchize Base URL (tự nối /order/external/orders/list)
+                Merchize Base URL (tự nối /order/external/orders/list-orders-invoice)
               </span>
               <input
                 disabled={!canConfig}
