@@ -11,6 +11,7 @@ import {
   isMerchizeOrderCancelled,
   isMerchizeOrderFulfilled,
   isSameRecipientForSplitOrder,
+  resolveMerchizeOrdersListUrl,
 } from "./cost-sync";
 
 describe("extractInkhubOrderCodes", () => {
@@ -161,5 +162,16 @@ describe("Merchize direct order matching (e.g. #RK-42996-44453 | #TM39329*)", ()
         address1: "10525 Lipan Trail",
       }),
     ).toBe(true);
+  });
+
+  it("resolves Merchize store Base URL to /order/external/orders/list automatically", () => {
+    expect(resolveMerchizeOrdersListUrl("https://bo-group-1-1.merchize.com/jtm8idz/bo-api")).toBe(
+      "https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list",
+    );
+    expect(
+      resolveMerchizeOrdersListUrl(
+        "https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list/",
+      ),
+    ).toBe("https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list");
   });
 });

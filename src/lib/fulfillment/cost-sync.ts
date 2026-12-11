@@ -1230,6 +1230,20 @@ function monthDateBounds(orderMonth: string): { fromIso: string; toIso: string }
   return { fromIso: from.toISOString(), toIso: to.toISOString() };
 }
 
+export const DEFAULT_MERCHIZE_BASE_URL = "https://bo-group-1-1.merchize.com/jtm8idz/bo-api";
+
+/**
+ * Accepts either a Merchize store Base URL (e.g. "https://bo-group-1-1.merchize.com/jtm8idz/bo-api")
+ * or a full endpoint URL (".../order/external/orders/list") and resolves the orders list URL.
+ */
+export function resolveMerchizeOrdersListUrl(rawUrl?: string | null): string {
+  const cleaned = (rawUrl?.trim() || DEFAULT_MERCHIZE_BASE_URL).replace(/\/+$/, "");
+  if (/\/(orders\/list|list-detail|orders\/search)$/i.test(cleaned)) {
+    return cleaned;
+  }
+  return `${cleaned}/order/external/orders/list`;
+}
+
 /**
  * 3. Sync Merchize Direct API orders & costs (for orders fulfilled directly on Merchize,
  *    not via InkHub — e.g. "#RK-42996-44453 | #TM39329*").
@@ -1342,10 +1356,7 @@ export async function syncMerchizeCostsFromApi(params: {
       }
 
       const token = decrypt(Buffer.from(cred.merchizeApiTokenEnc)).trim();
-      const baseUrl = (
-        cred.merchizeApiUrl?.trim() ||
-        "https://bo-group-1-2.merchize.com/bo-api/order/external/orders/list"
-      ).replace(/\/$/, "");
+      const baseUrl = resolveMerchizeOrdersListUrl(cred.merchizeApiUrl);
 
       // Find candidate items in target month:
       // - MERCHIZE items missing cost or tracking or not yet TRACKING_UPDATED

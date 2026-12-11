@@ -506,7 +506,7 @@ export function SettingsTab({
             </label>
             <label className="space-y-1">
               <span className="text-xs text-[var(--text-secondary)]">
-                Merchize API Endpoint (mặc định dùng External Orders List)
+                Merchize Base URL (tự nối /order/external/orders/list)
               </span>
               <input
                 disabled={!canConfig}
