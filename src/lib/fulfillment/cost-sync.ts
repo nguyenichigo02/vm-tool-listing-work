@@ -129,6 +129,238 @@ export function reconcileInkhubLineCosts(params: {
   }
 }
 
+const MERCHIZE_SPECIALTY_RE =
+  /\b(mug|ornament|suncatcher|sun\s*catcher|blind\s*box|tumbler|blanket|pillow|coaster|keychain|ceramic|acrylic|glass\s*can|tote\s*bag|flag|doormat|plaque|magnet)\b/i;
+const STANDARD_APPAREL_RE =
+  /\b(hoodie|sweatshirt|t-?shirt|tee|long\s*sleeve|tank\s*top|crewneck|pullover|zip\s*hoodie|v-?neck|raglan)\b/i;
+const MERCHIZE_BUNDLE_RE = /\b(christmas\s*duo|cozy\s*christmas\s*box|duo\s*set|gift\s*box)\b/i;
+
+export function isMerchizeSpecialtyItem(item: { parsedTitle: string }): boolean {
+  const title = item.parsedTitle || "";
+  if (MERCHIZE_BUNDLE_RE.test(title)) return true;
+  return MERCHIZE_SPECIALTY_RE.test(title) && !STANDARD_APPAREL_RE.test(title);
+}
+
+export function isStandardApparelItem(item: { parsedTitle: string }): boolean {
+  const title = item.parsedTitle || "";
+  if (MERCHIZE_BUNDLE_RE.test(title)) return false;
+  return STANDARD_APPAREL_RE.test(title) && !MERCHIZE_SPECIALTY_RE.test(title);
+}
+
+export function stripMerchizeOrderIdTags(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const cleaned = note
+    .replace(/(?:^|\s*\|\s*)Order ID:\s*[A-Z]{2}-\d{3,}-\d{3,}(?=\s*\||$)/gi, "")
+    .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+    .replace(/\s*\|\s*\|\s*/g, " | ")
+    .trim();
+  return cleaned || null;
+}
+
+/**
+ * Deterministically picks the best FFM order for an InkHub order code.
+ * Never allows a child RESHIP/MANUAL order's `originalOrderCode` to hijack the parent NORMAL order.
+ */
+export function selectBestFfmOrderForInkhub<
+  T extends {
+    id: string;
+    storeCode: string;
+    orderCodeNorm: string;
+    manualOrderCode: string | null;
+    orderKind: FfmOrderKind;
+  },
+>(params: {
+  codeNorms: string[];
+  mappedStore: string | null;
+  ordersByOwnCode: Map<string, T[]>;
+}): T | undefined {
+  const { codeNorms, mappedStore, ordersByOwnCode } = params;
+  for (const codeNorm of codeNorms) {
+    const candidates = ordersByOwnCode.get(codeNorm) ?? [];
+    if (candidates.length === 0) continue;
+
+    const isDotOrMerchize = /^\d+\.\d+$/.test(codeNorm) || isMerchizeOrderCode(codeNorm);
+    const ranked = [...candidates].sort((a, b) => {
+      const aStore = mappedStore && a.storeCode === mappedStore ? 1 : 0;
+      const bStore = mappedStore && b.storeCode === mappedStore ? 1 : 0;
+      if (aStore !== bStore) return bStore - aStore;
+
+      const aExact = a.orderCodeNorm === codeNorm ? 1 : 0;
+      const bExact = b.orderCodeNorm === codeNorm ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+
+      if (!isDotOrMerchize) {
+        const aNormal = a.orderKind === FfmOrderKind.NORMAL ? 1 : 0;
+        const bNormal = b.orderKind === FfmOrderKind.NORMAL ? 1 : 0;
+        if (aNormal !== bNormal) return bNormal - aNormal;
+      }
+      return 0;
+    });
+
+    if (ranked[0]) return ranked[0];
+  }
+  return undefined;
+}
+
+export interface InkhubMatchableFfmItem {
+  id: string;
+  sku: string | null;
+  color: string | null;
+  size: string | null;
+  parsedTitle: string;
+  status: FfmItemStatus;
+  factoryCode: string | null;
+  costSource: string | null;
+  imageUrl: string | null;
+}
+
+/**
+ * Matches InkHub line items onto FFM items without ever cross-contaminating
+ * non-InkHub factory lines (e.g. a Merchize 11oz Mug on a Beeful apparel order),
+ * while still allowing InkHub to reclaim apparel items that were previously
+ * mis-assigned by `MERCHIZE_API` and still supporting 3-to-1 replacement bundles.
+ */
+export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(params: {
+  inkItems: JsonRecord[];
+  ffmItems: T[];
+  inkFactoryCode: string | null;
+}): {
+  matchedIds: string[];
+  reclaimedIds: Set<string>;
+  inkIndexByItemId: Map<string, number>;
+} {
+  const { inkItems, ffmItems, inkFactoryCode } = params;
+  const matchedIds: string[] = [];
+  const matchedSet = new Set<string>();
+  const reclaimedIds = new Set<string>();
+  const inkIndexByItemId = new Map<string, number>();
+
+  const isSameOrUnassignedFactory = (fi: T): boolean => {
+    if (fi.status === FfmItemStatus.CANCELLED) return false;
+    if (!fi.factoryCode) return true;
+    if (inkFactoryCode && fi.factoryCode === inkFactoryCode) return true;
+    return false;
+  };
+
+  const canReclaimMisassignedMerchize = (fi: T, inkSkuRaw: string): boolean => {
+    if (fi.status === FfmItemStatus.CANCELLED) return false;
+    if (!inkFactoryCode || inkFactoryCode === "MERCHIZE") return false;
+    if (fi.factoryCode !== "MERCHIZE" || fi.costSource !== "MERCHIZE_API") return false;
+    if (isMerchizeSpecialtyItem(fi)) return false;
+    return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
+  };
+
+  if (inkItems.length > 0 && ffmItems.length > 0) {
+    for (let idx = 0; idx < inkItems.length; idx++) {
+      const inkIt = inkItems[idx];
+      const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
+      const inkSkuNorm = normText(inkSkuRaw);
+
+      // 1. Exact SKU or Color+Size match on unassigned / same-factory item
+      let match = ffmItems.find(
+        (fi) =>
+          !matchedSet.has(fi.id) &&
+          isSameOrUnassignedFactory(fi) &&
+          doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
+      );
+
+      // 2. Reclaim an apparel item that was previously hijacked by MERCHIZE_API
+      if (!match) {
+        match = ffmItems.find(
+          (fi) => !matchedSet.has(fi.id) && canReclaimMisassignedMerchize(fi, inkSkuRaw),
+        );
+        if (match) {
+          reclaimedIds.add(match.id);
+        }
+      }
+
+      // 3. Color-only match on unassigned / same-factory item
+      if (!match && inkSkuNorm) {
+        match = ffmItems.find(
+          (fi) =>
+            !matchedSet.has(fi.id) &&
+            isSameOrUnassignedFactory(fi) &&
+            Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)),
+        );
+      }
+
+      // 4. Safe fallback (e.g. 19831287.38403 "Pay For Replacement Order" with no color/size)
+      // NEVER falls back onto a different factory (MERCHIZE / CKF / CJDROPSHIPPING) or Merchize specialty item
+      if (!match) {
+        match = ffmItems.find(
+          (fi) =>
+            !matchedSet.has(fi.id) &&
+            isSameOrUnassignedFactory(fi) &&
+            !(inkFactoryCode && inkFactoryCode !== "MERCHIZE" && isMerchizeSpecialtyItem(fi)),
+        );
+      }
+
+      if (match) {
+        matchedSet.add(match.id);
+        matchedIds.push(match.id);
+        inkIndexByItemId.set(match.id, idx);
+      }
+    }
+  } else {
+    for (const fi of ffmItems) {
+      if (!isSameOrUnassignedFactory(fi)) continue;
+      if (inkFactoryCode && inkFactoryCode !== "MERCHIZE" && isMerchizeSpecialtyItem(fi)) {
+        continue;
+      }
+      matchedSet.add(fi.id);
+      matchedIds.push(fi.id);
+    }
+  }
+
+  return { matchedIds, reclaimedIds, inkIndexByItemId };
+}
+
+/**
+ * Selects which items on an order belong to a Merchize Direct API invoice.
+ * Prevents Merchize invoices (e.g. RN-98636-48336 for 1 Mug on #TM38408) from
+ * hijacking Beeful/Printify hoodies/sweatshirts on the same parent order.
+ */
+export function selectMerchizeTargetItems<
+  T extends {
+    id: string;
+    parsedTitle: string;
+    factoryCode: string | null;
+    status: FfmItemStatus;
+  },
+>(params: { orderCodeNorm: string; allOrderItems: T[]; candidateItems: T[] }): T[] {
+  const { orderCodeNorm, allOrderItems, candidateItems } = params;
+  const activeAll = allOrderItems.filter((it) => it.status !== FfmItemStatus.CANCELLED);
+  const candidateIds = new Set(candidateItems.map((it) => it.id));
+
+  // Standalone Merchize order code (e.g. RR-42554-37886, RN-98636-48336):
+  // include all non-conflicting candidate items on this order.
+  if (isMerchizeOrderCode(orderCodeNorm)) {
+    return candidateItems.filter((it) => it.factoryCode === null || it.factoryCode === "MERCHIZE");
+  }
+
+  // 1. If the order already has explicit MERCHIZE items, ONLY allocate to those MERCHIZE items.
+  //    Never spill over into unassigned (factoryCode === null) apparel items.
+  const explicitMerchize = activeAll.filter((it) => it.factoryCode === "MERCHIZE");
+  if (explicitMerchize.length > 0) {
+    return explicitMerchize.filter((it) => candidateIds.has(it.id));
+  }
+
+  // 2. Otherwise, only consider unassigned (factoryCode === null) candidate items.
+  const unassigned = candidateItems.filter((it) => it.factoryCode === null);
+  if (unassigned.length <= 1) return unassigned;
+
+  // 3. On mixed multi-item orders containing BOTH Merchize-specialty products (Mug/Ornament/Suncatcher)
+  //    AND standard InkHub apparel (Hoodie/Sweatshirt/T-Shirt), only target the Merchize-specialty items
+  //    so a Merchize Mug invoice never hijacks unassigned Beeful/Printify hoodies.
+  const specialty = unassigned.filter((it) => isMerchizeSpecialtyItem(it));
+  const apparel = unassigned.filter((it) => isStandardApparelItem(it));
+  if (specialty.length > 0 && apparel.length > 0) {
+    return specialty;
+  }
+
+  return unassigned;
+}
+
 export function extractInkhubOrderCodes(raw: JsonRecord): string[] {
   const meta = asRec(raw.metadata);
   const candidates = [
@@ -366,6 +598,42 @@ export async function syncInkhubLiveToFfm(params: {
 
       const fromDate = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000);
 
+      // Self-healing cleanup: standalone Merchize-code orders (e.g. RN-98636-48336)
+      // can NEVER legitimately be fulfilled by InkHub. If an older sync wrongly attached
+      // InkHub Beeful tracking/cost onto a Merchize-code order via `originalOrderCode`,
+      // clear those corrupted InkHub fields so Merchize sync / merge can restore truth.
+      const corruptedMerchizeOrders = await prisma.ffmOrder.findMany({
+        where: {
+          tenantId: params.tenantId,
+          ...(targetStore ? { storeCode: targetStore } : {}),
+          items: { some: { costSource: "INKHUB" } },
+        },
+        include: { items: true },
+      });
+      for (const ord of corruptedMerchizeOrders) {
+        if (!isMerchizeOrderCode(ord.orderCodeNorm)) continue;
+        for (const it of ord.items) {
+          if (it.costSource !== "INKHUB") continue;
+          const isInkhubMockup = Boolean(it.imageUrl && /grabink|beeful|inkhub/i.test(it.imageUrl));
+          await prisma.ffmOrderItem.update({
+            where: { id: it.id },
+            data: {
+              baseCost: null,
+              shippingCost: null,
+              totalCost: null,
+              costSource: null,
+              costUpdatedAt: null,
+              trackingNumber: null,
+              status:
+                it.status === FfmItemStatus.TRACKING_UPDATED ? FfmItemStatus.FF_DONE : it.status,
+              ...(isInkhubMockup ? { imageUrl: null } : {}),
+              updatedBy: params.userId,
+              version: { increment: 1 },
+            },
+          });
+        }
+      }
+
       // Preload candidate FFM orders: all orders within window PLUS all unfinished orders
       // (NEW/ROUTED/PENDING/HAS_ISSUE) regardless of orderDate so legacy/manual orders match.
       const ffmSince = new Date(Date.now() - (daysBack + 21) * 24 * 60 * 60 * 1000);
@@ -394,6 +662,9 @@ export async function syncInkhubLiveToFfm(params: {
         include: { items: { orderBy: { lineIndex: "asc" } } },
       });
 
+      // Index ONLY each order's OWN codes (orderCodeNorm + manualOrderCode).
+      // NEVER index `originalOrderCode`, otherwise child RESHIP/MANUAL orders (e.g. RN-98636-48336
+      // with originalOrderCode = TM38408) hijack the parent Shopify order's InkHub sync!
       const ordersByNorm = new Map<string, typeof ffmOrders>();
       const addOrderKey = (
         rawKey: string | null | undefined,
@@ -410,7 +681,6 @@ export async function syncInkhubLiveToFfm(params: {
       for (const o of ffmOrders) {
         addOrderKey(o.orderCodeNorm, o);
         addOrderKey(o.manualOrderCode, o);
-        addOrderKey(o.originalOrderCode, o);
       }
 
       let inkhubOrdersRead = 0;
@@ -447,16 +717,11 @@ export async function syncInkhubLiveToFfm(params: {
 
             const isManualDotOrder = codeNorms.some((c) => /^\d+\.\d+$/.test(c));
 
-            let ffmOrder: (typeof ffmOrders)[number] | undefined;
-            for (const codeNorm of codeNorms) {
-              const candidates = ordersByNorm.get(codeNorm) ?? [];
-              if (candidates.length === 0) continue;
-              ffmOrder =
-                (mappedStore
-                  ? candidates.find((c) => c.storeCode === mappedStore)
-                  : candidates[0]) ?? candidates[0];
-              if (ffmOrder) break;
-            }
+            const ffmOrder = selectBestFfmOrderForInkhub({
+              codeNorms,
+              mappedStore,
+              ordersByOwnCode: ordersByNorm,
+            });
 
             // Collect manual split orders (e.g. 19831287.38989) or unmatched InkHub orders
             // for Pass 2 split-order reconciliation onto parent Shopify NORMAL orders.
@@ -485,53 +750,46 @@ export async function syncInkhubLiveToFfm(params: {
               0,
             );
 
-            // Match InkHub line items to FFM items
-            const matchedIds = new Set<string>();
+            // Match InkHub line items to FFM items safely (factory-aware + self-healing reclaim)
+            const {
+              matchedIds: matchedIdList,
+              reclaimedIds,
+              inkIndexByItemId,
+            } = matchInkhubItemsToFfmItems({
+              inkItems,
+              ffmItems: ffmOrder.items,
+              inkFactoryCode: factory?.code ?? null,
+            });
+            const matchedIds = new Set<string>(matchedIdList);
             const lineCostByItemId = new Map<
               string,
               { base: number | null; ship: number | null; total: number | null }
             >();
             const mockupByItemId = new Map<string, string>();
 
-            if (inkItems.length > 0 && ffmOrder.items.length > 0) {
-              for (let idx = 0; idx < inkItems.length; idx++) {
-                const inkIt = inkItems[idx];
-                const inkSku = normText(asStr(inkIt.SKU ?? inkIt.sku));
-                const lineCost = normalizedCosts.lines[idx];
-                const mockupUrl = extractInkhubItemMockup(inkIt);
-
-                const match =
-                  ffmOrder.items.find((fi) => {
-                    if (matchedIds.has(fi.id)) return false;
-                    if (fi.sku && inkSku && normText(fi.sku) === inkSku) return true;
-                    if (fi.color && inkSku && isColorMatch(fi.color, inkSku)) return true;
-                    return false;
-                  }) ?? ffmOrder.items.find((fi) => !matchedIds.has(fi.id));
-
-                if (match) {
-                  matchedIds.add(match.id);
-                  if (mockupUrl && !match.imageUrl) {
-                    mockupByItemId.set(match.id, mockupUrl);
-                  }
-                  if (lineCost && lineCost.totalCents !== null) {
-                    lineCostByItemId.set(match.id, {
-                      base: centsToDollars(lineCost.fulfillmentCents),
-                      ship: centsToDollars(lineCost.shippingCents),
-                      total: centsToDollars(lineCost.totalCents),
-                    });
-                  }
-                }
+            for (const itemId of matchedIdList) {
+              const idx = inkIndexByItemId.get(itemId);
+              if (idx === undefined) continue;
+              const inkIt = inkItems[idx];
+              const lineCost = normalizedCosts.lines[idx];
+              const mockupUrl = extractInkhubItemMockup(inkIt);
+              const ffmItem = ffmOrder.items.find((fi) => fi.id === itemId);
+              if (mockupUrl && ffmItem && !ffmItem.imageUrl) {
+                mockupByItemId.set(itemId, mockupUrl);
               }
-            } else {
-              for (const fi of ffmOrder.items) {
-                matchedIds.add(fi.id);
+              if (lineCost && lineCost.totalCents !== null) {
+                lineCostByItemId.set(itemId, {
+                  base: centsToDollars(lineCost.fulfillmentCents),
+                  ship: centsToDollars(lineCost.shippingCents),
+                  total: centsToDollars(lineCost.totalCents),
+                });
               }
             }
 
             // Always reconcile allocated item costs against the full InkHub order total
             // so replacement/bundle orders (e.g. 3 InkHub items on 1 FFM row) never drop cost.
             reconcileInkhubLineCosts({
-              matchedIds: [...matchedIds],
+              matchedIds: matchedIdList,
               inkItemCount: inkItems.length,
               lineCostByItemId,
               orderTotalCents: normalizedCosts.totalCents,
@@ -543,6 +801,7 @@ export async function syncInkhubLiveToFfm(params: {
               if (!matchedIds.has(item.id)) continue;
               if (item.status === FfmItemStatus.CANCELLED) continue;
 
+              const isReclaimed = reclaimedIds.has(item.id);
               const hasExistingCost = item.totalCost !== null && Number(item.totalCost) > 0;
               const isPrematureDone =
                 !isDone &&
@@ -567,20 +826,36 @@ export async function syncInkhubLiveToFfm(params: {
 
               const cost = lineCostByItemId.get(item.id);
               const mockupUrl = mockupByItemId.get(item.id);
-              const shouldUpdateFactory = Boolean(factory && !item.factoryCode);
+              const shouldUpdateFactory = Boolean(
+                factory &&
+                  (!item.factoryCode || (isReclaimed && item.factoryCode !== factory.code)),
+              );
               const shouldUpdateStatus = nextStatus !== item.status;
               const shouldUpdateTracking = Boolean(tracking && !item.trackingNumber);
               const shouldUpdateImage = Boolean(mockupUrl && !item.imageUrl);
+              const existingTotalNum = item.totalCost !== null ? Number(item.totalCost) : null;
               const shouldUpdateCost = Boolean(
-                cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL",
+                cost &&
+                  cost.total !== null &&
+                  cost.total > 0 &&
+                  item.costSource !== "MANUAL" &&
+                  (isReclaimed ||
+                    item.costSource !== "INKHUB" ||
+                    existingTotalNum === null ||
+                    Math.abs(existingTotalNum - cost.total) >= 0.01),
               );
+              const cleanedReclaimedNote = isReclaimed
+                ? stripMerchizeOrderIdTags(item.factoryNote)
+                : item.factoryNote;
+              const shouldCleanNote = isReclaimed && cleanedReclaimedNote !== item.factoryNote;
 
               if (
                 !shouldUpdateFactory &&
                 !shouldUpdateStatus &&
                 !shouldUpdateTracking &&
                 !shouldUpdateImage &&
-                !shouldUpdateCost
+                !shouldUpdateCost &&
+                !shouldCleanNote
               ) {
                 continue;
               }
@@ -603,6 +878,7 @@ export async function syncInkhubLiveToFfm(params: {
                         costUpdatedAt: new Date(),
                       }
                     : {}),
+                  ...(shouldCleanNote ? { factoryNote: cleanedReclaimedNote } : {}),
                   ...(item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC ? { issueTag: null } : {}),
                   updatedBy: params.userId,
                   version: { increment: 1 },
@@ -617,6 +893,7 @@ export async function syncInkhubLiveToFfm(params: {
               }
               if (shouldUpdateStatus) item.status = nextStatus;
               if (shouldUpdateTracking) item.trackingNumber = tracking;
+              if (shouldCleanNote) item.factoryNote = cleanedReclaimedNote;
               if (item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC) item.issueTag = null;
             }
 
@@ -783,6 +1060,14 @@ export async function syncInkhubLiveToFfm(params: {
                 fi.status === FfmItemStatus.FF_DONE ||
                 fi.status === FfmItemStatus.TRACKING_UPDATED ||
                 fi.status === FfmItemStatus.CANCELLED
+              ) {
+                return false;
+              }
+              if (
+                fi.factoryCode &&
+                factory &&
+                fi.factoryCode !== factory.code &&
+                NON_INKHUB_FACTORIES.has(fi.factoryCode)
               ) {
                 return false;
               }
@@ -1433,7 +1718,7 @@ export async function syncMerchizeCostsFromApi(params: {
       const baseUrl = resolveMerchizeOrdersListUrl(cred.merchizeApiUrl);
 
       // Find candidate items in target month:
-      // - MERCHIZE items missing cost or tracking or not yet TRACKING_UPDATED
+      // - MERCHIZE items missing cost/tracking OR previously synced via MERCHIZE_API (for self-healing re-split)
       // - Unassigned NEW/ROUTED/PENDING items (direct Merchize orders like #TM39329)
       const candidates = await prisma.ffmOrderItem.findMany({
         where: {
@@ -1443,6 +1728,7 @@ export async function syncMerchizeCostsFromApi(params: {
             { factoryCode: "MERCHIZE", totalCost: null },
             { factoryCode: "MERCHIZE", totalCost: 0 },
             { factoryCode: "MERCHIZE", trackingNumber: null },
+            { factoryCode: "MERCHIZE", costSource: "MERCHIZE_API" },
             {
               factoryCode: null,
               status: { in: [FfmItemStatus.NEW, FfmItemStatus.ROUTED, FfmItemStatus.PENDING] },
@@ -1454,7 +1740,13 @@ export async function syncMerchizeCostsFromApi(params: {
             ...(targetStore ? { storeCode: targetStore } : {}),
           },
         },
-        include: { order: true },
+        include: {
+          order: {
+            include: {
+              items: { orderBy: { lineIndex: "asc" } },
+            },
+          },
+        },
         orderBy: [{ lineIndex: "asc" }],
       });
 
@@ -1589,10 +1881,18 @@ export async function syncMerchizeCostsFromApi(params: {
 
         if (!matchedItems || matchedItems.length === 0) continue;
 
+        const targetOrder = matchedItems[0].order;
+        const targetItems = selectMerchizeTargetItems({
+          orderCodeNorm: targetOrder.orderCodeNorm,
+          allOrderItems: targetOrder.items,
+          candidateItems: matchedItems,
+        });
+        if (targetItems.length === 0) continue;
+
         const costs = extractMerchizeOrderCosts(mo);
         const tracking = extractMerchizeTracking(mo);
         const isDone = isMerchizeOrderFulfilled(mo);
-        const parentCodeNorm = matchedItems[0].order.orderCodeNorm;
+        const parentCodeNorm = targetOrder.orderCodeNorm;
         const cleanMerchizeId =
           merchizeCode && normalizeMerchizeRefCode(merchizeCode) !== parentCodeNorm
             ? merchizeCode.replace(/^#/, "")
@@ -1601,14 +1901,14 @@ export async function syncMerchizeCostsFromApi(params: {
 
         const hasCost = costs.total !== null && costs.total > 0;
         const perTotals =
-          hasCost && costs.total !== null ? splitCentsEvenly(costs.total, matchedItems.length) : [];
+          hasCost && costs.total !== null ? splitCentsEvenly(costs.total, targetItems.length) : [];
         const perBases =
-          costs.base !== null ? splitCentsEvenly(costs.base, matchedItems.length) : [];
+          costs.base !== null ? splitCentsEvenly(costs.base, targetItems.length) : [];
         const perShips =
-          costs.shipping !== null ? splitCentsEvenly(costs.shipping, matchedItems.length) : [];
+          costs.shipping !== null ? splitCentsEvenly(costs.shipping, targetItems.length) : [];
 
-        for (let idx = 0; idx < matchedItems.length; idx++) {
-          const item = matchedItems[idx];
+        for (let idx = 0; idx < targetItems.length; idx++) {
+          const item = targetItems[idx];
           const perTotal = hasCost ? (perTotals[idx] ?? null) : null;
           const perBase = costs.base !== null ? (perBases[idx] ?? null) : null;
           const perShip = costs.shipping !== null ? (perShips[idx] ?? null) : null;
@@ -1627,7 +1927,14 @@ export async function syncMerchizeCostsFromApi(params: {
                   ? FfmItemStatus.ROUTED
                   : item.status;
           const shouldSetStatus = nextStatus !== item.status;
-          const shouldSetCost = Boolean(perTotal !== null && item.costSource !== "MANUAL");
+          const existingTotalNum = item.totalCost !== null ? Number(item.totalCost) : null;
+          const shouldSetCost = Boolean(
+            perTotal !== null &&
+              item.costSource !== "MANUAL" &&
+              (item.costSource !== "MERCHIZE_API" ||
+                existingTotalNum === null ||
+                Math.abs(existingTotalNum - perTotal) >= 0.01),
+          );
 
           const existingNote = item.factoryNote ?? "";
           const shouldSetNote = Boolean(orderIdTag && !existingNote.includes(orderIdTag));
@@ -1710,11 +2017,11 @@ export async function mergeSplitManualOrdersIntoParents(params: {
 }): Promise<{ mergedOrders: number; mergedItems: number }> {
   const targetStore = params.storeCode?.trim().toUpperCase() || undefined;
 
-  const [manualOrders, normalOrders] = await Promise.all([
+  const [rawSplitOrders, normalOrders] = await Promise.all([
     prisma.ffmOrder.findMany({
       where: {
         tenantId: params.tenantId,
-        orderKind: FfmOrderKind.MANUAL,
+        orderKind: { in: [FfmOrderKind.MANUAL, FfmOrderKind.RESHIP] },
         ...(targetStore ? { storeCode: targetStore } : {}),
       },
       include: { items: { orderBy: { lineIndex: "asc" } } },
@@ -1741,6 +2048,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
               { issueTag: FfmIssueTag.MISSING_ITEM_SYNC },
               { totalCost: null },
               { totalCost: { lte: 0 } },
+              { factoryNote: { contains: "Order ID:" } },
             ],
           },
         },
@@ -1748,6 +2056,12 @@ export async function mergeSplitManualOrdersIntoParents(params: {
       include: { items: { orderBy: { lineIndex: "asc" } } },
     }),
   ]);
+
+  // Include MANUAL dot-code split orders AND legacy-imported standalone Merchize-code orders
+  // (e.g. RN-98636-48336 classified as RESHIP) that duplicate a Merchize item on their parent NORMAL order.
+  const manualOrders = rawSplitOrders.filter(
+    (ord) => ord.orderKind === FfmOrderKind.MANUAL || isMerchizeOrderCode(ord.orderCodeNorm),
+  );
 
   if (manualOrders.length === 0 || normalOrders.length === 0) {
     return { mergedOrders: 0, mergedItems: 0 };
@@ -1758,8 +2072,21 @@ export async function mergeSplitManualOrdersIntoParents(params: {
     normalByStoreAndCode.set(`${ord.storeCode}::${ord.orderCodeNorm}`, ord);
   }
 
-  const isMergeTargetItem = (pItem: (typeof normalOrders)[number]["items"][number]): boolean => {
+  const isMergeTargetItem = (
+    pItem: (typeof normalOrders)[number]["items"][number],
+    splitOrderCode: string,
+  ): boolean => {
     if (pItem.status === FfmItemStatus.CANCELLED) return false;
+    const exactTag = `Order ID: ${splitOrderCode}`;
+    // If parent item is ALREADY tagged with this exact split order ID (e.g. from Merchize API),
+    // it is 100% a duplicate of the same fulfillment part and should be deduplicated.
+    if (pItem.factoryNote?.includes(exactTag)) return true;
+
+    const hasOtherSplitTag = Boolean(
+      pItem.factoryNote && /(?:Order ID|Đơn tách InkHub):/i.test(pItem.factoryNote),
+    );
+    if (hasOtherSplitTag) return false;
+
     if (
       pItem.status === FfmItemStatus.NEW ||
       pItem.status === FfmItemStatus.ROUTED ||
@@ -1770,9 +2097,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
     }
     if (pItem.issueTag === FfmIssueTag.MISSING_ITEM_SYNC) return true;
     const hasNoCost = pItem.totalCost === null || Number(pItem.totalCost) <= 0;
-    const hasNoSplitTag =
-      !pItem.factoryNote || !/(?:Order ID|Đơn tách InkHub):/i.test(pItem.factoryNote);
-    return hasNoCost && hasNoSplitTag;
+    return hasNoCost;
   };
 
   let mergedOrders = 0;
@@ -1782,7 +2107,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
     const activeManualItems = manual.items.filter((it) => it.status !== FfmItemStatus.CANCELLED);
     if (activeManualItems.length === 0) continue;
 
-    // 1. Direct link via originalOrderCode (e.g. "#TM39231" from legacy Sheet Col D)
+    // 1. Direct link via originalOrderCode (e.g. "#TM39231" or "#TM38408" from legacy Sheet Col D)
     let parent: (typeof normalOrders)[number] | undefined;
     if (manual.originalOrderCode) {
       const origNorm = normalizeOrderCode(manual.originalOrderCode);
@@ -1801,7 +2126,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
           const diffDays =
             Math.abs(ord.orderDate.getTime() - manual.orderDate.getTime()) / (24 * 60 * 60 * 1000);
           if (diffDays > 30) return false;
-          return ord.items.some(isMergeTargetItem);
+          return ord.items.some((it) => isMergeTargetItem(it, manual.orderCode));
         });
       }
     }
@@ -1821,7 +2146,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
       const candidate =
         parent.items.find((pItem) => {
           if (usedParentItemIds.has(pItem.id)) return false;
-          if (!isMergeTargetItem(pItem)) return false;
+          if (!isMergeTargetItem(pItem, manual.orderCode)) return false;
           const titleSame = Boolean(mTitle && normText(pItem.parsedTitle) === mTitle);
           const colorSame = !mItem.color || !pItem.color || isColorMatch(mItem.color, pItem.color);
           const sizeSame = !mSize || !pItem.size || normalizeSizeKey(pItem.size) === mSize;
@@ -1829,7 +2154,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
         }) ??
         parent.items.find((pItem) => {
           if (usedParentItemIds.has(pItem.id)) return false;
-          if (!isMergeTargetItem(pItem)) return false;
+          if (!isMergeTargetItem(pItem, manual.orderCode)) return false;
           const colorSame = Boolean(
             mItem.color && pItem.color && isColorMatch(mItem.color, pItem.color),
           );
@@ -1860,13 +2185,21 @@ export async function mergeSplitManualOrdersIntoParents(params: {
             : splitOrderTag;
 
         const hasManualCost = manualItem.totalCost !== null && Number(manualItem.totalCost) > 0;
+        const parentHasValidCost =
+          parentItem.totalCost !== null &&
+          Number(parentItem.totalCost) > 0 &&
+          (parentItem.costSource === "MANUAL" || parentItem.costSource === "MERCHIZE_API");
         const nextStatus =
-          manualItem.status !== FfmItemStatus.NEW ? manualItem.status : parentItem.status;
+          parentItem.status === FfmItemStatus.TRACKING_UPDATED
+            ? FfmItemStatus.TRACKING_UPDATED
+            : manualItem.status !== FfmItemStatus.NEW
+              ? manualItem.status
+              : parentItem.status;
 
         await tx.ffmOrderItem.update({
           where: { id: parentItem.id },
           data: {
-            ...(manualItem.factoryId && manualItem.factoryCode
+            ...(manualItem.factoryId && manualItem.factoryCode && !parentItem.factoryCode
               ? { factoryId: manualItem.factoryId, factoryCode: manualItem.factoryCode }
               : {}),
             status: nextStatus,
@@ -1876,7 +2209,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
             ...(manualItem.imageUrl && !parentItem.imageUrl
               ? { imageUrl: manualItem.imageUrl }
               : {}),
-            ...(hasManualCost && parentItem.costSource !== "MANUAL"
+            ...(hasManualCost && !parentHasValidCost
               ? {
                   baseCost: manualItem.baseCost,
                   shippingCost: manualItem.shippingCost,

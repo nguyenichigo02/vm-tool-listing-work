@@ -1,3 +1,4 @@
+import { FfmItemStatus, FfmOrderKind } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import {
   doesInkhubSkuMatchFfmItem,
@@ -11,8 +12,12 @@ import {
   isMerchizeOrderCancelled,
   isMerchizeOrderFulfilled,
   isSameRecipientForSplitOrder,
+  matchInkhubItemsToFfmItems,
   reconcileInkhubLineCosts,
   resolveMerchizeOrdersListUrl,
+  selectBestFfmOrderForInkhub,
+  selectMerchizeTargetItems,
+  stripMerchizeOrderIdTags,
 } from "./cost-sync";
 
 describe("extractInkhubOrderCodes", () => {
@@ -212,5 +217,192 @@ describe("Merchize direct order matching (e.g. #RK-42996-44453 | #TM39329*)", ()
       orderShippingCents: 799,
     });
     expect(map.get("item-1")).toEqual({ base: 24.5, ship: 7.99, total: 32.49 });
+  });
+});
+
+describe("cross-factory isolation & self-healing (e.g. #TM38408 + RN-98636-48336)", () => {
+  it("prefers NORMAL parent order #TM38408 over child orders in selectBestFfmOrderForInkhub", () => {
+    const reship = {
+      id: "ord-reship",
+      storeCode: "TM",
+      orderCodeNorm: "RN-98636-48336",
+      manualOrderCode: "TM38408",
+      orderKind: FfmOrderKind.RESHIP,
+    };
+    const normal = {
+      id: "ord-normal",
+      storeCode: "TM",
+      orderCodeNorm: "TM38408",
+      manualOrderCode: null,
+      orderKind: FfmOrderKind.NORMAL,
+    };
+    const map = new Map([["TM38408", [reship, normal]]]);
+    const picked = selectBestFfmOrderForInkhub({
+      codeNorms: ["TM38408"],
+      mappedStore: "TM",
+      ordersByOwnCode: map,
+    });
+    expect(picked?.id).toBe("ord-normal");
+  });
+
+  it("matches #TM38408 3 Beeful Sport Grey/L items, reclaims hijacked MERCHIZE_API hoodies, and leaves 11oz Mug untouched", () => {
+    const inkItems = [
+      { SKU: "18500-SPORT GREY-L" },
+      { SKU: "18000-SPORT GREY-L" },
+      { SKU: "18500-SPORT GREY-L" },
+    ];
+    const ffmItems = [
+      {
+        id: "hoodie-1",
+        sku: "20224640550596512126",
+        color: "Sport Grey",
+        size: "L",
+        parsedTitle: "Frost Stitch Hoodie",
+        status: FfmItemStatus.TRACKING_UPDATED,
+        factoryCode: "BEEFUL",
+        costSource: "INKHUB",
+        imageUrl: null,
+      },
+      {
+        id: "mug-2",
+        sku: null,
+        color: "Pink",
+        size: "None Custom",
+        parsedTitle: "Quilt Days Are Productive Days 11oz Mug",
+        status: FfmItemStatus.FF_DONE,
+        factoryCode: "MERCHIZE",
+        costSource: "MERCHIZE_API",
+        imageUrl: null,
+      },
+      {
+        id: "sweat-3",
+        sku: "15860269539393268286",
+        color: "Sport Grey",
+        size: "L",
+        parsedTitle: "Quilting Snowman Sweatshirt",
+        status: FfmItemStatus.FF_DONE,
+        factoryCode: "MERCHIZE",
+        costSource: "MERCHIZE_API",
+        imageUrl: null,
+      },
+      {
+        id: "hoodie-4",
+        sku: "20440073044732102662",
+        color: "Sport Grey",
+        size: "L",
+        parsedTitle: "Made with Love Hoodie",
+        status: FfmItemStatus.FF_DONE,
+        factoryCode: "MERCHIZE",
+        costSource: "MERCHIZE_API",
+        imageUrl: null,
+      },
+    ];
+
+    const res = matchInkhubItemsToFfmItems({
+      inkItems,
+      ffmItems,
+      inkFactoryCode: "BEEFUL",
+    });
+
+    expect(res.matchedIds).toEqual(["hoodie-1", "sweat-3", "hoodie-4"]);
+    expect([...res.reclaimedIds]).toEqual(["sweat-3", "hoodie-4"]);
+    expect(res.matchedIds).not.toContain("mug-2");
+
+    const costMap = new Map<
+      string,
+      { base: number | null; ship: number | null; total: number | null }
+    >();
+    reconcileInkhubLineCosts({
+      matchedIds: res.matchedIds,
+      inkItemCount: inkItems.length,
+      lineCostByItemId: costMap,
+      orderTotalCents: 4797,
+      orderFulfillmentCents: 3897,
+      orderShippingCents: 900,
+    });
+    const sumTotal =
+      (costMap.get("hoodie-1")?.total ?? 0) +
+      (costMap.get("sweat-3")?.total ?? 0) +
+      (costMap.get("hoodie-4")?.total ?? 0);
+    expect(Math.round(sumTotal * 100)).toBe(4797);
+  });
+
+  it("still matches 19831287.38403 Pay For Replacement Order (1 FFM line vs 3 InkHub shirts)", () => {
+    const res = matchInkhubItemsToFfmItems({
+      inkItems: [
+        { SKU: "2400-BLACK-L" },
+        { SKU: "3001-HEATHER TEAM PURPLE-L" },
+        { SKU: "3001-HEATHER NAVY-L" },
+      ],
+      ffmItems: [
+        {
+          id: "rep-1",
+          sku: null,
+          color: null,
+          size: null,
+          parsedTitle: "Pay For Replacement Order",
+          status: FfmItemStatus.TRACKING_UPDATED,
+          factoryCode: "BEEFUL",
+          costSource: "INKHUB",
+          imageUrl: null,
+        },
+      ],
+      inkFactoryCode: "BEEFUL",
+    });
+    expect(res.matchedIds).toEqual(["rep-1"]);
+  });
+
+  it("selectMerchizeTargetItems targets ONLY the 11oz Mug on #TM38408 even before InkHub runs", () => {
+    const allItems = [
+      {
+        id: "h1",
+        parsedTitle: "Frost Stitch Hoodie",
+        factoryCode: null,
+        status: FfmItemStatus.NEW,
+      },
+      {
+        id: "m2",
+        parsedTitle: "Quilt Days Are Productive Days 11oz Mug",
+        factoryCode: null,
+        status: FfmItemStatus.NEW,
+      },
+      {
+        id: "s3",
+        parsedTitle: "Quilting Snowman Sweatshirt",
+        factoryCode: null,
+        status: FfmItemStatus.NEW,
+      },
+      {
+        id: "h4",
+        parsedTitle: "Made with Love Hoodie",
+        factoryCode: null,
+        status: FfmItemStatus.NEW,
+      },
+    ];
+    const picked = selectMerchizeTargetItems({
+      orderCodeNorm: "TM38408",
+      allOrderItems: allItems,
+      candidateItems: allItems,
+    });
+    expect(picked.map((x) => x.id)).toEqual(["m2"]);
+  });
+
+  it("selectMerchizeTargetItems still targets BOTH Christmas Duo items on #TM39329", () => {
+    const allItems = [
+      { id: "d1", parsedTitle: "Christmas Duo", factoryCode: null, status: FfmItemStatus.NEW },
+      { id: "d2", parsedTitle: "Christmas Duo", factoryCode: null, status: FfmItemStatus.NEW },
+    ];
+    const picked = selectMerchizeTargetItems({
+      orderCodeNorm: "TM39329",
+      allOrderItems: allItems,
+      candidateItems: allItems,
+    });
+    expect(picked.map((x) => x.id)).toEqual(["d1", "d2"]);
+  });
+
+  it("stripMerchizeOrderIdTags removes only Merchize Order ID tags while keeping other notes", () => {
+    expect(stripMerchizeOrderIdTags("Order ID: RN-98636-48336")).toBeNull();
+    expect(stripMerchizeOrderIdTags("Order ID: RN-98636-48336 | Note xưởng")).toBe("Note xưởng");
+    expect(stripMerchizeOrderIdTags("Order ID: 19831287.38989")).toBe("Order ID: 19831287.38989");
   });
 });
