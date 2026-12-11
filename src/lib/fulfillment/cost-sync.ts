@@ -362,17 +362,25 @@ export function selectMerchizeTargetItems<
   //    PLUS any unassigned (factoryCode === null) Merchize-specialty items (Ornament/Suncatcher/Mug/Blind Box)
   //    while NEVER spilling over into unassigned standard apparel (Hoodie/Sweatshirt/T-Shirt),
   //    and excluding items already costed by a DIFFERENT Merchize order ID.
-  const explicitMerchize = activeAll.filter((it) => it.factoryCode === "MERCHIZE");
-  if (explicitMerchize.length > 0) {
-    const unassignedSpecialty = candidateItems.filter(
-      (it) => it.factoryCode === null && isMerchizeSpecialtyItem(it),
-    );
-    const combinedMap = new Map<string, T>();
-    for (const it of explicitMerchize) {
-      if (candidateIds.has(it.id)) combinedMap.set(it.id, it);
+  //    Check BOTH `activeAll` and `candidateItems` so in-memory updates from an earlier invoice
+  //    in the same sync pass are always seen.
+  const explicitMerchizeMap = new Map<string, T>();
+  for (const it of activeAll) {
+    if (it.factoryCode === "MERCHIZE" && candidateIds.has(it.id)) {
+      explicitMerchizeMap.set(it.id, it);
     }
-    for (const it of unassignedSpecialty) {
-      combinedMap.set(it.id, it);
+  }
+  for (const it of candidateItems) {
+    if (it.factoryCode === "MERCHIZE") {
+      explicitMerchizeMap.set(it.id, it);
+    }
+  }
+  if (explicitMerchizeMap.size > 0) {
+    const combinedMap = new Map<string, T>(explicitMerchizeMap);
+    for (const it of candidateItems) {
+      if (it.factoryCode === null && isMerchizeSpecialtyItem(it)) {
+        combinedMap.set(it.id, it);
+      }
     }
     const combined = [...combinedMap.values()];
     const unlocked = combined.filter((it) => !isLockedToAnotherMerchizeOrder(it));
@@ -2061,7 +2069,10 @@ export async function syncMerchizeCostsFromApi(params: {
           );
 
           const existingNote = item.factoryNote ?? "";
-          const shouldSetNote = Boolean(orderIdTag && !existingNote.includes(orderIdTag));
+          // Only stamp Order ID tag if this Merchize invoice actually carries cost or tracking
+          const shouldSetNote = Boolean(
+            orderIdTag && (hasCost || tracking) && !existingNote.includes(orderIdTag),
+          );
           const nextNote = shouldSetNote
             ? existingNote
               ? `${orderIdTag} | ${existingNote}`
