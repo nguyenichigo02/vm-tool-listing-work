@@ -159,6 +159,19 @@ export function stripMerchizeOrderIdTags(note: string | null | undefined): strin
   return cleaned || null;
 }
 
+const MISSING_ITEM_SYNC_NOTE_RE =
+  /(?:^|\s*\|\s*)Thiếu item trên InkHub \([^)]*\) — kiểm tra SKU\/Printify(?=\s*\||$)/g;
+
+export function stripMissingItemSyncNote(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const cleaned = note
+    .replace(MISSING_ITEM_SYNC_NOTE_RE, "")
+    .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+    .replace(/\s*\|\s*\|\s*/g, " | ")
+    .trim();
+  return cleaned || null;
+}
+
 /**
  * Deterministically picks the best FFM order for an InkHub order code.
  * Never allows a child RESHIP/MANUAL order's `originalOrderCode` to hijack the parent NORMAL order.
@@ -955,10 +968,13 @@ export async function syncInkhubLiveToFfm(params: {
                     existingTotalNum === null ||
                     Math.abs(existingTotalNum - cost.total) >= 0.01),
               );
-              const cleanedReclaimedNote = isReclaimed
-                ? stripMerchizeOrderIdTags(item.factoryNote)
-                : item.factoryNote;
-              const shouldCleanNote = isReclaimed && cleanedReclaimedNote !== item.factoryNote;
+              let nextFactoryNote: string | null = item.factoryNote ?? null;
+              if (isReclaimed) {
+                nextFactoryNote = stripMerchizeOrderIdTags(nextFactoryNote);
+              }
+              nextFactoryNote = stripMissingItemSyncNote(nextFactoryNote);
+              const shouldCleanNote = nextFactoryNote !== (item.factoryNote ?? null);
+              const shouldClearMissingItem = item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC;
 
               if (
                 !shouldUpdateFactory &&
@@ -966,7 +982,8 @@ export async function syncInkhubLiveToFfm(params: {
                 !shouldUpdateTracking &&
                 !shouldUpdateImage &&
                 !shouldUpdateCost &&
-                !shouldCleanNote
+                !shouldCleanNote &&
+                !shouldClearMissingItem
               ) {
                 continue;
               }
@@ -989,8 +1006,8 @@ export async function syncInkhubLiveToFfm(params: {
                         costUpdatedAt: new Date(),
                       }
                     : {}),
-                  ...(shouldCleanNote ? { factoryNote: cleanedReclaimedNote } : {}),
-                  ...(item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC ? { issueTag: null } : {}),
+                  ...(shouldCleanNote ? { factoryNote: nextFactoryNote } : {}),
+                  ...(shouldClearMissingItem ? { issueTag: null } : {}),
                   updatedBy: params.userId,
                   version: { increment: 1 },
                 },
@@ -1004,8 +1021,8 @@ export async function syncInkhubLiveToFfm(params: {
               }
               if (shouldUpdateStatus) item.status = nextStatus;
               if (shouldUpdateTracking) item.trackingNumber = tracking;
-              if (shouldCleanNote) item.factoryNote = cleanedReclaimedNote;
-              if (item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC) item.issueTag = null;
+              if (shouldCleanNote) item.factoryNote = nextFactoryNote;
+              if (shouldClearMissingItem) item.issueTag = null;
             }
 
             // Missing-item audit: exclude items routed to non-InkHub factories (CKF / MERCHIZE / CJ)
@@ -1023,27 +1040,24 @@ export async function syncInkhubLiveToFfm(params: {
 
             // Clear any previously mis-flagged MISSING_ITEM_SYNC on non-InkHub / split-merged lines
             for (const item of ffmOrder.items) {
+              const cleanedNote = stripMissingItemSyncNote(item.factoryNote);
+              const hasStaleMissingNote = cleanedNote !== (item.factoryNote ?? null);
               if (
-                item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC &&
+                (item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC || hasStaleMissingNote) &&
                 isItemOutsideMainInkhubOrder(item)
               ) {
-                const cleanedNote = item.factoryNote
-                  ? item.factoryNote
-                      .replace(
-                        /Thiếu item trên InkHub \([^)]*\) — kiểm tra SKU\/Printify(\s*\|\s*)?/g,
-                        "",
-                      )
-                      .trim() || null
-                  : null;
                 await prisma.ffmOrderItem.update({
                   where: { id: item.id },
                   data: {
-                    issueTag: null,
+                    ...(item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC ? { issueTag: null } : {}),
                     factoryNote: cleanedNote,
                     updatedBy: params.userId,
                     version: { increment: 1 },
                   },
                 });
+                if (item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC) item.issueTag = null;
+                item.factoryNote = cleanedNote;
+                itemsUpdated += 1;
               }
             }
 
@@ -1063,22 +1077,50 @@ export async function syncInkhubLiveToFfm(params: {
                 ) {
                   continue;
                 }
-                if (item.issueTag !== FfmIssueTag.MISSING_ITEM_SYNC) {
-                  const notePrefix = `Thiếu item trên InkHub (${inkTotalQty}/${expectedInkhubQty}) — kiểm tra SKU/Printify`;
+                const notePrefix = `Thiếu item trên InkHub (${inkTotalQty}/${expectedInkhubQty}) — kiểm tra SKU/Printify`;
+                const baseNote = stripMissingItemSyncNote(item.factoryNote);
+                const nextMissingNote = baseNote ? `${notePrefix} | ${baseNote}` : notePrefix;
+                if (
+                  item.issueTag !== FfmIssueTag.MISSING_ITEM_SYNC ||
+                  item.factoryNote !== nextMissingNote
+                ) {
                   await prisma.ffmOrderItem.update({
                     where: { id: item.id },
                     data: {
                       issueTag: FfmIssueTag.MISSING_ITEM_SYNC,
-                      factoryNote: item.factoryNote
-                        ? item.factoryNote.includes("Thiếu item trên InkHub")
-                          ? item.factoryNote
-                          : `${notePrefix} | ${item.factoryNote}`
-                        : notePrefix,
+                      factoryNote: nextMissingNote,
                       updatedBy: params.userId,
                       version: { increment: 1 },
                     },
                   });
-                  missingItemFlagged += 1;
+                  if (item.issueTag !== FfmIssueTag.MISSING_ITEM_SYNC) {
+                    missingItemFlagged += 1;
+                  }
+                  item.issueTag = FfmIssueTag.MISSING_ITEM_SYNC;
+                  item.factoryNote = nextMissingNote;
+                }
+              }
+            } else if (inkTotalQty > 0 && inkTotalQty >= expectedInkhubQty) {
+              // InkHub now has all expected items (even if status is still `New` with no printer/cost):
+              // clear any stale MISSING_ITEM_SYNC tag and note on every item of this order.
+              for (const item of ffmOrder.items) {
+                const cleanedNote = stripMissingItemSyncNote(item.factoryNote);
+                const hasStaleMissingNote = cleanedNote !== (item.factoryNote ?? null);
+                if (item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC || hasStaleMissingNote) {
+                  await prisma.ffmOrderItem.update({
+                    where: { id: item.id },
+                    data: {
+                      ...(item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC
+                        ? { issueTag: null }
+                        : {}),
+                      factoryNote: cleanedNote,
+                      updatedBy: params.userId,
+                      version: { increment: 1 },
+                    },
+                  });
+                  if (item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC) item.issueTag = null;
+                  item.factoryNote = cleanedNote;
+                  itemsUpdated += 1;
                 }
               }
             }
@@ -2411,15 +2453,17 @@ export async function syncMerchizeCostsFromApi(params: {
           );
 
           const existingNote = item.factoryNote ?? "";
+          const cleanedBaseNote = stripMissingItemSyncNote(existingNote) ?? "";
           // Only stamp Order ID tag if this Merchize invoice actually carries cost or tracking
-          const shouldSetNote = Boolean(
-            orderIdTag && (hasCost || tracking) && !existingNote.includes(orderIdTag),
+          const shouldAddOrderIdTag = Boolean(
+            orderIdTag && (hasCost || tracking) && !cleanedBaseNote.includes(orderIdTag),
           );
-          const nextNote = shouldSetNote
-            ? existingNote
-              ? `${orderIdTag} | ${existingNote}`
+          const nextNote = shouldAddOrderIdTag
+            ? cleanedBaseNote
+              ? `${orderIdTag} | ${cleanedBaseNote}`
               : orderIdTag
-            : existingNote;
+            : cleanedBaseNote || null;
+          const shouldSetNote = (nextNote ?? null) !== (item.factoryNote ?? null);
           const shouldClearIssue =
             item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC ||
             (shouldSetCost && item.issueTag === FfmIssueTag.MISSING_COST);
