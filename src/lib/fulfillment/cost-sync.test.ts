@@ -11,6 +11,7 @@ import {
   isInkhubOrderFulfilledStatus,
   isMerchizeOrderCancelled,
   isMerchizeOrderFulfilled,
+  isOpenSplitTargetItem,
   isSameRecipientForSplitOrder,
   matchInkhubItemsToFfmItems,
   reconcileInkhubLineCosts,
@@ -404,5 +405,36 @@ describe("cross-factory isolation & self-healing (e.g. #TM38408 + RN-98636-48336
     expect(stripMerchizeOrderIdTags("Order ID: RN-98636-48336")).toBeNull();
     expect(stripMerchizeOrderIdTags("Order ID: RN-98636-48336 | Note xưởng")).toBe("Note xưởng");
     expect(stripMerchizeOrderIdTags("Order ID: 19831287.38989")).toBe("Order ID: 19831287.38989");
+  });
+
+  it("isOpenSplitTargetItem includes unassigned TRACKING_UPDATED item missing cost (e.g. #TM38417 The Stitcher Lady V-neck)", () => {
+    expect(
+      isOpenSplitTargetItem({
+        status: FfmItemStatus.TRACKING_UPDATED,
+        factoryCode: null,
+        totalCost: null,
+        factoryNote: null,
+      }),
+    ).toBe(true);
+
+    // Already assigned to Merchize with cost -> NEVER treated as open split target
+    expect(
+      isOpenSplitTargetItem({
+        status: FfmItemStatus.TRACKING_UPDATED,
+        factoryCode: "MERCHIZE",
+        totalCost: 11.81,
+        factoryNote: null,
+      }),
+    ).toBe(false);
+
+    // Already tagged with another split Order ID -> NEVER treated as open split target
+    expect(
+      isOpenSplitTargetItem({
+        status: FfmItemStatus.FF_DONE,
+        factoryCode: null,
+        totalCost: null,
+        factoryNote: "Order ID: 19831287.38734",
+      }),
+    ).toBe(false);
   });
 });
