@@ -19,6 +19,7 @@ import {
   selectBestFfmOrderForInkhub,
   selectMerchizeTargetItems,
   stripMerchizeOrderIdTags,
+  stripMissingItemSyncNote,
 } from "./cost-sync";
 
 describe("extractInkhubOrderCodes", () => {
@@ -599,5 +600,28 @@ describe("cross-factory isolation & self-healing (e.g. #TM38408 + RN-98636-48336
         "PRINTIFY",
       ),
     ).toBe(true);
+  });
+});
+
+describe("stripMissingItemSyncNote", () => {
+  it("strips standalone missing-item sync warning and returns null", () => {
+    expect(
+      stripMissingItemSyncNote("Thiếu item trên InkHub (4/5) — kiểm tra SKU/Printify"),
+    ).toBeNull();
+  });
+
+  it("preserves unrelated factory notes while stripping missing-item sync warning", () => {
+    expect(
+      stripMissingItemSyncNote(
+        "Thiếu item trên InkHub (4/5) — kiểm tra SKU/Printify | Col D: mail doi mau ao",
+      ),
+    ).toBe("Col D: mail doi mau ao");
+    expect(
+      stripMissingItemSyncNote(
+        "Order ID: 19831287.38989 | Thiếu item trên InkHub (2/3) — kiểm tra SKU/Printify",
+      ),
+    ).toBe("Order ID: 19831287.38989");
+    expect(stripMissingItemSyncNote("Khach bao doi size")).toBe("Khach bao doi size");
+    expect(stripMissingItemSyncNote(null)).toBeNull();
   });
 });
