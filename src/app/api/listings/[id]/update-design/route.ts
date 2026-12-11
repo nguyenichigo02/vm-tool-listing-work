@@ -211,12 +211,12 @@ export async function POST(
 
     if (listing.wizardDraftDesignPair) {
       await tx.wizardDraftDesign.update({
-        where: { id: listing.wizardDraftDesignPair.lightDesignId },
+        where: { id: listing.wizardDraftDesignPair.lightDesign.id },
         data: { designId: targetDesign.id },
       });
       if (targetDarkDesign) {
         await tx.wizardDraftDesign.update({
-          where: { id: listing.wizardDraftDesignPair.darkDesignId },
+          where: { id: listing.wizardDraftDesignPair.darkDesign.id },
           data: { designId: targetDarkDesign.id },
         });
       }
