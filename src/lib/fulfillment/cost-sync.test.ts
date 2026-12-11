@@ -527,4 +527,77 @@ describe("cross-factory isolation & self-healing (e.g. #TM38408 + RN-98636-48336
     expect(picked.map((x) => x.id)).not.toContain("tote-2");
     expect(picked.map((x) => x.id)).not.toContain("box-8");
   });
+
+  it("Pass 1 reclaims uncosted White/2XL from mis-routed Printify instead of stealing White/S (e.g. #TM39041)", () => {
+    const res = matchInkhubItemsToFfmItems({
+      inkItems: [{ SKU: "3001-ATHLETIC HEATHER-XL" }, { SKU: "3001-WHITE-2XL" }],
+      ffmItems: [
+        {
+          id: "row-1-xl",
+          sku: "23206275922367989318",
+          color: "Athletic Heather",
+          size: "XL",
+          parsedTitle: "Christmas Patchwork Star T-shirt",
+          status: FfmItemStatus.TRACKING_UPDATED,
+          factoryCode: "BEEFUL",
+          costSource: "INKHUB",
+          totalCost: 10.39,
+          imageUrl: null,
+        },
+        {
+          id: "row-2-azalea",
+          sku: "34130377406413347207",
+          color: "Azalea",
+          size: "2XL",
+          parsedTitle: "Fabric Temptation Lady V-neck",
+          status: FfmItemStatus.TRACKING_UPDATED,
+          factoryCode: "PRINTIFY",
+          costSource: "INKHUB",
+          totalCost: 31.41,
+          imageUrl: null,
+        },
+        {
+          id: "row-3-white-s",
+          sku: "34708919141997846127",
+          color: "White",
+          size: "S",
+          parsedTitle: "I'M OK Lady V-neck",
+          status: FfmItemStatus.TRACKING_UPDATED,
+          factoryCode: "BEEFUL",
+          costSource: "INKHUB",
+          totalCost: 12.26,
+          imageUrl: null,
+        },
+        {
+          id: "row-4-white-2xl",
+          sku: "29233111345317420027",
+          color: "White",
+          size: "2XL",
+          parsedTitle: "Christmas Patchwork Star T-shirt",
+          status: FfmItemStatus.FF_DONE,
+          factoryCode: "PRINTIFY",
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+        },
+      ],
+      inkFactoryCode: "BEEFUL",
+    });
+
+    expect(res.matchedIds).toEqual(["row-1-xl", "row-4-white-2xl"]);
+    expect([...res.reclaimedIds]).toEqual(["row-4-white-2xl"]);
+    expect(res.matchedIds).not.toContain("row-3-white-s");
+
+    expect(
+      isOpenSplitTargetItem(
+        {
+          status: FfmItemStatus.FF_DONE,
+          factoryCode: "PRINTIFY",
+          totalCost: null,
+          factoryNote: null,
+        },
+        "PRINTIFY",
+      ),
+    ).toBe(true);
+  });
 });
