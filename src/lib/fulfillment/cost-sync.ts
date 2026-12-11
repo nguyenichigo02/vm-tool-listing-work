@@ -361,6 +361,31 @@ export function selectMerchizeTargetItems<
   return unassigned;
 }
 
+export function isOpenSplitTargetItem(fi: {
+  status: FfmItemStatus;
+  factoryCode: string | null;
+  totalCost: unknown;
+  factoryNote: string | null;
+}): boolean {
+  if (fi.status === FfmItemStatus.CANCELLED) return false;
+  if (
+    fi.status === FfmItemStatus.NEW ||
+    fi.status === FfmItemStatus.ROUTED ||
+    fi.status === FfmItemStatus.PENDING ||
+    fi.status === FfmItemStatus.HAS_ISSUE
+  ) {
+    return true;
+  }
+  // Also eligible when Shopify/legacy sheet pre-filled TRACKING_UPDATED / FF_DONE
+  // on all lines of a split order while leaving factoryCode & totalCost empty
+  // (e.g. #TM38417 "The Stitcher Lady V-neck" with Azalea / L).
+  const hasNoFactory = !fi.factoryCode;
+  const hasNoCost =
+    fi.totalCost === null || fi.totalCost === undefined || Number(fi.totalCost) <= 0;
+  const hasNoSplitTag = !fi.factoryNote || !/(?:Order ID|Đơn tách InkHub):/i.test(fi.factoryNote);
+  return hasNoFactory && hasNoCost && hasNoSplitTag;
+}
+
 export function extractInkhubOrderCodes(raw: JsonRecord): string[] {
   const meta = asRec(raw.metadata);
   const candidates = [
@@ -975,18 +1000,15 @@ export async function syncInkhubLiveToFfm(params: {
         }
       }
 
-      // Pass 2: Reconcile split/manual InkHub orders (e.g. 19831287.38989 on Mechanize/Printify)
-      // onto still-unfinished items of their parent Shopify NORMAL order (e.g. #TM39231)
+      // Pass 2: Reconcile split/manual InkHub orders (e.g. 19831287.38989, 19831287.38382)
+      // onto open or unassigned-without-cost items of their parent Shopify NORMAL order
       // using strict store + recipient name + zip/phone/address + SKU/color/size matching.
       const normalOrdersWithOpenItems = ffmOrders.filter(
         (o) =>
           o.orderKind === FfmOrderKind.NORMAL &&
           o.items.some(
             (it) =>
-              it.status === FfmItemStatus.NEW ||
-              it.status === FfmItemStatus.ROUTED ||
-              it.status === FfmItemStatus.PENDING ||
-              it.status === FfmItemStatus.HAS_ISSUE ||
+              isOpenSplitTargetItem(it) ||
               Boolean(it.factoryNote && /(?:Order ID|Đơn tách InkHub):/i.test(it.factoryNote)),
           ),
       );
@@ -1015,13 +1037,7 @@ export async function syncInkhubLiveToFfm(params: {
               const diffDays = Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
               if (diffDays > 14) return false;
             }
-            return o.items.some(
-              (it) =>
-                it.status === FfmItemStatus.NEW ||
-                it.status === FfmItemStatus.ROUTED ||
-                it.status === FfmItemStatus.PENDING ||
-                it.status === FfmItemStatus.HAS_ISSUE,
-            );
+            return o.items.some((it) => isOpenSplitTargetItem(it));
           });
         }
         if (!parentOrder) continue;
@@ -1056,13 +1072,7 @@ export async function syncInkhubLiveToFfm(params: {
             ) ??
             parentOrder.items.find((fi) => {
               if (matchedParentItemIds.has(fi.id)) return false;
-              if (
-                fi.status === FfmItemStatus.FF_DONE ||
-                fi.status === FfmItemStatus.TRACKING_UPDATED ||
-                fi.status === FfmItemStatus.CANCELLED
-              ) {
-                return false;
-              }
+              if (!isOpenSplitTargetItem(fi)) return false;
               if (
                 fi.factoryCode &&
                 factory &&
@@ -1104,7 +1114,7 @@ export async function syncInkhubLiveToFfm(params: {
           if (!matchedParentItemIds.has(item.id)) continue;
 
           const nextStatus =
-            tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
+            tracking || item.trackingNumber || item.status === FfmItemStatus.TRACKING_UPDATED
               ? FfmItemStatus.TRACKING_UPDATED
               : isDone
                 ? FfmItemStatus.FF_DONE
@@ -1128,7 +1138,7 @@ export async function syncInkhubLiveToFfm(params: {
             data: {
               ...(factory ? { factoryId: factory.id, factoryCode: factory.code } : {}),
               status: nextStatus,
-              ...(tracking && !item.trackingNumber ? { trackingNumber: tracking } : {}),
+              ...(tracking && tracking !== item.trackingNumber ? { trackingNumber: tracking } : {}),
               ...(mockupUrl && !item.imageUrl ? { imageUrl: mockupUrl } : {}),
               ...(cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL"
                 ? {
