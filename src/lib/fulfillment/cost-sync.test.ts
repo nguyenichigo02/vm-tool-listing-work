@@ -625,3 +625,84 @@ describe("stripMissingItemSyncNote", () => {
     expect(stripMissingItemSyncNote(null)).toBeNull();
   });
 });
+
+describe("extractInkhubRecipient with InkHub v2 top-level addressTo", () => {
+  it("extracts recipient name, zip, phone, and address from top-level addressTo (camelCase & snake_case)", () => {
+    const recCamel = extractInkhubRecipient({
+      code: "19831287.39083",
+      addressTo: {
+        firstName: "Jim",
+        lastName: "Langford",
+        phone: "00000000",
+        address1: "614 W. Caballero Cir",
+        city: "Mesa",
+        region: "AZ",
+        zip: "85201",
+        country: "US",
+      },
+    });
+    expect(recCamel).toEqual({
+      customerName: "jim langford",
+      zip5: "85201",
+      phoneDigits: "00000000",
+      address1: "614 w. caballero cir",
+    });
+
+    const recSnake = extractInkhubRecipient({
+      code: "19831287.39070",
+      addressTo: {
+        first_name: "Teresa",
+        last_name: "Schneiter",
+        phone: "14192032436",
+        address1: "450 709",
+        city: "Ohio City",
+        region: "OH",
+        zip: "45874",
+      },
+    });
+    expect(
+      isSameRecipientForSplitOrder(recSnake, {
+        customerName: "Teresa Schneiter",
+        zip: "45874",
+        phone: "14192032436",
+        address1: "450 State Route 709",
+      }),
+    ).toBe(true);
+  });
+
+  it("matches recipient with middle initial difference when zip matches", () => {
+    const rec = extractInkhubRecipient({
+      addressTo: {
+        firstName: "Judith",
+        lastName: "Zeiss",
+        zip: "85367",
+      },
+    });
+    expect(
+      isSameRecipientForSplitOrder(rec, {
+        customerName: "Judith A Zeiss",
+        zip: "85367-1234",
+        phone: null,
+        address1: "123 Main St",
+      }),
+    ).toBe(true);
+  });
+
+  it("matches tote dimension-first SKU and slash-color raglan SKU", () => {
+    expect(
+      doesInkhubSkuMatchFfmItem('Q1300-18" X 14" X 4.5"-NATURAL', {
+        sku: "23329267552625978270",
+        color: "Natural",
+        size: '18" x 14" x 4.5"',
+      }),
+    ).toBe(true);
+
+    expect(
+      doesInkhubSkuMatchFfmItem("3200-WHITE/ RED-XL", {
+        sku: "24386129554865607799",
+        color: "White / Red",
+        size: "XL",
+      }),
+    ).toBe(true);
+  });
+});

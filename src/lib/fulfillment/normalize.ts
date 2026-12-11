@@ -166,7 +166,7 @@ export function parseItemTitle(raw: string): {
  */
 export function normalizeSizeKey(size: string | null | undefined): string {
   const raw = String(size ?? "").trim();
-  const dim = raw.match(/(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)/);
+  const dim = raw.match(/(\d+(?:\.\d+)?)\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*(\d+(?:\.\d+)?)/i);
   if (dim) {
     return `${Number(dim[1])}x${Number(dim[2])}`;
   }
@@ -232,9 +232,22 @@ export function parseInkhubSkus(skuCell: string | null | undefined): ParsedInkhu
       .filter(Boolean);
     if (segments.length >= 3) {
       const style = segments[0];
-      const size = segments[segments.length - 1];
-      const color = segments.slice(1, -1).join("-");
-      out.push({ raw, style, color, size, qty });
+      const last = segments[segments.length - 1];
+      const second = segments[1];
+      const isDimOrSize = (token: string) =>
+        SIZE_TOKEN_RE.test(token) ||
+        /\d+(?:\.\d+)?\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*\d+(?:\.\d+)?/i.test(token);
+      if (!isDimOrSize(last) && isDimOrSize(second)) {
+        // Handles tote bags / pillows / blankets formatted as `<style>-<size>-<color>`
+        // e.g. `Q1300-18" X 14" X 4.5"-NATURAL`
+        const size = second;
+        const color = segments.slice(2).join("-");
+        out.push({ raw, style, color, size, qty });
+      } else {
+        const size = last;
+        const color = segments.slice(1, -1).join("-");
+        out.push({ raw, style, color, size, qty });
+      }
     } else if (segments.length === 2) {
       out.push({ raw, style: segments[0], color: "", size: segments[1], qty });
     } else {

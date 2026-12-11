@@ -519,62 +519,105 @@ function normalizeZip5(raw: string): string {
   return us ? us[1] : cleaned;
 }
 
-export function extractInkhubRecipient(raw: JsonRecord): InkhubRecipientInfo {
+export interface InkhubAddressFields {
+  customerName: string;
+  customerEmail: string | null;
+  phone: string | null;
+  countryCode: string;
+  stateCode: string | null;
+  address1: string;
+  address2: string | null;
+  city: string;
+  zip: string;
+}
+
+/**
+ * Extracts shipping/recipient fields from an InkHub API v2 order payload.
+ * InkHub v2 stores recipient info under top-level `raw.addressTo` (camelCase or snake_case),
+ * while legacy/Printify payloads may use `address_to`, `shippingAddress`, `metadata.address_to`, etc.
+ */
+export function extractInkhubAddress(raw: JsonRecord): InkhubAddressFields {
   const meta = asRec(raw.metadata);
-  const addrTo = asRec(meta.address_to);
+  const topAddrTo = asRec(raw.addressTo ?? raw.address_to);
   const ship = asRec(raw.shippingAddress ?? raw.shippingInfo ?? raw.shipping ?? raw.address);
+  const metaAddrTo = asRec(meta.addressTo ?? meta.address_to);
   const cust = asRec(raw.customer);
 
-  const firstLast = [
-    asStr(ship.firstName ?? ship.first_name ?? addrTo.first_name ?? cust.firstName),
-    asStr(ship.lastName ?? ship.last_name ?? addrTo.last_name ?? cust.lastName),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .trim();
+  const sources = [topAddrTo, ship, metaAddrTo, cust];
+  const pickStr = (...keys: string[]): string => {
+    for (const src of sources) {
+      for (const k of keys) {
+        const val = asStr(src[k]);
+        if (val) return val;
+      }
+    }
+    for (const k of keys) {
+      const val = asStr(raw[k]);
+      if (val) return val;
+    }
+    return "";
+  };
 
-  const customerName =
-    asStr(
-      ship.name ??
-        ship.fullName ??
-        ship.full_name ??
-        raw.customerName ??
-        raw.fullName ??
-        raw.recipientName ??
-        cust.name,
-    ) || firstLast;
+  const first = pickStr("firstName", "first_name");
+  const last = pickStr("lastName", "last_name");
+  const firstLast = [first, last].filter(Boolean).join(" ").trim();
 
-  const zipRaw = asStr(
-    ship.zip ??
-      ship.zipCode ??
-      ship.postalCode ??
-      ship.postal_code ??
-      addrTo.zip ??
-      raw.zip ??
-      raw.postalCode,
-  );
+  const directName =
+    pickStr("fullName", "full_name", "recipientName", "customerName") ||
+    asStr(topAddrTo.name ?? ship.name ?? metaAddrTo.name ?? cust.name);
 
-  const phoneRaw = asStr(
-    ship.phone ?? addrTo.phone ?? raw.phone ?? raw.customerPhone ?? cust.phone,
-  );
-
-  const address1 = asStr(
-    ship.address1 ?? ship.address ?? ship.street ?? addrTo.address1 ?? raw.address1,
-  );
+  const customerName = directName || firstLast;
+  const customerEmail = pickStr("email", "customerEmail", "customer_email") || null;
+  const phone = pickStr("phone", "customerPhone", "customer_phone") || null;
+  const countryCode =
+    pickStr("countryCode", "country_code", "country").slice(0, 8).toUpperCase() || "US";
+  const stateCode = pickStr("provinceCode", "province_code", "state", "region", "province") || null;
+  const address1 = pickStr("address1", "address", "street");
+  const address2 = pickStr("address2") || null;
+  const city = pickStr("city");
+  const zip = pickStr("zip", "zipCode", "zip_code", "postalCode", "postal_code");
 
   return {
-    customerName: normText(customerName),
-    zip5: normalizeZip5(zipRaw),
-    phoneDigits: digitsOnly(phoneRaw),
-    address1: normText(address1),
+    customerName,
+    customerEmail,
+    phone,
+    countryCode,
+    stateCode,
+    address1,
+    address2,
+    city,
+    zip,
   };
+}
+
+export function extractInkhubRecipient(raw: JsonRecord): InkhubRecipientInfo {
+  const addr = extractInkhubAddress(raw);
+  return {
+    customerName: normText(addr.customerName),
+    zip5: normalizeZip5(addr.zip),
+    phoneDigits: digitsOnly(addr.phone ?? ""),
+    address1: normText(addr.address1),
+  };
+}
+
+function isSameNameOrMiddleInitial(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ta = a.split(" ").filter(Boolean);
+  const tb = b.split(" ").filter(Boolean);
+  // Allow middle-name/initial difference (e.g. "judith a zeiss" vs "judith zeiss")
+  // only when both have >= 2 tokens and exact same first AND last token.
+  return (
+    ta.length >= 2 && tb.length >= 2 && ta[0] === tb[0] && ta[ta.length - 1] === tb[tb.length - 1]
+  );
 }
 
 export function isSameRecipientForSplitOrder(
   ink: InkhubRecipientInfo,
   ffm: { customerName: string; zip: string; phone: string | null; address1: string },
 ): boolean {
-  if (!ink.customerName || normText(ffm.customerName) !== ink.customerName) {
+  const ffmName = normText(ffm.customerName);
+  if (!ink.customerName || !isSameNameOrMiddleInitial(ink.customerName, ffmName)) {
     return false;
   }
   const ffmZip5 = normalizeZip5(ffm.zip || "");
@@ -856,6 +899,49 @@ export async function syncInkhubLiveToFfm(params: {
             }
 
             if (!ffmOrder) continue;
+
+            // Self-heal previously auto-created MANUAL orders that had "Unknown" / "—" recipient
+            // fields before `raw.addressTo` extraction was added.
+            if (
+              ffmOrder.orderKind === FfmOrderKind.MANUAL &&
+              (ffmOrder.customerName === "Unknown" ||
+                ffmOrder.zip === "—" ||
+                ffmOrder.address1 === "—")
+            ) {
+              const healedAddr = extractInkhubAddress(raw);
+              if (healedAddr.customerName || healedAddr.zip || healedAddr.address1) {
+                await prisma.ffmOrder.update({
+                  where: { id: ffmOrder.id },
+                  data: {
+                    ...(healedAddr.customerName && ffmOrder.customerName === "Unknown"
+                      ? { customerName: healedAddr.customerName }
+                      : {}),
+                    ...(healedAddr.customerEmail && !ffmOrder.customerEmail
+                      ? { customerEmail: healedAddr.customerEmail }
+                      : {}),
+                    ...(healedAddr.phone && !ffmOrder.phone ? { phone: healedAddr.phone } : {}),
+                    ...(healedAddr.stateCode && !ffmOrder.stateCode
+                      ? { stateCode: healedAddr.stateCode }
+                      : {}),
+                    ...(healedAddr.address1 && ffmOrder.address1 === "—"
+                      ? { address1: healedAddr.address1 }
+                      : {}),
+                    ...(healedAddr.address2 && !ffmOrder.address2
+                      ? { address2: healedAddr.address2 }
+                      : {}),
+                    ...(healedAddr.city && ffmOrder.city === "—" ? { city: healedAddr.city } : {}),
+                    ...(healedAddr.zip && ffmOrder.zip === "—" ? { zip: healedAddr.zip } : {}),
+                  },
+                });
+                if (healedAddr.customerName && ffmOrder.customerName === "Unknown") {
+                  ffmOrder.customerName = healedAddr.customerName;
+                }
+                if (healedAddr.zip && ffmOrder.zip === "—") ffmOrder.zip = healedAddr.zip;
+                if (healedAddr.address1 && ffmOrder.address1 === "—") {
+                  ffmOrder.address1 = healedAddr.address1;
+                }
+              }
+            }
 
             matchedOrders += 1;
 
@@ -1156,7 +1242,15 @@ export async function syncInkhubLiveToFfm(params: {
               )
             : undefined;
 
-        // 2. Otherwise match by store + recipient name + zip/phone/address + date window
+        const printerRaw = extractInkhubPrinter(cand.raw);
+        const factory = resolveFactory(printerRaw, factories);
+        const tracking = extractInkhubTracking(cand.raw);
+        const isDone = isInkhubOrderFulfilledStatus(cand.statusRaw) || Boolean(tracking);
+        const normalizedCosts = normalizeInkhubOrderCosts(cand.raw);
+        const inkItems = Array.isArray(cand.raw.items) ? (cand.raw.items as JsonRecord[]) : [];
+
+        // 2. Otherwise match by store + recipient name + zip/phone/address + date window,
+        //    ranking candidates so repeat customers with multiple orders match the exact right parent.
         if (!parentOrder && normalOrdersWithOpenItems.length > 0) {
           const recipient = extractInkhubRecipient(cand.raw);
           if (recipient.customerName) {
@@ -1165,7 +1259,7 @@ export async function syncInkhubLiveToFfm(params: {
             );
             const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
 
-            parentOrder = normalOrdersWithOpenItems.find((o) => {
+            const matchingParents = normalOrdersWithOpenItems.filter((o) => {
               if (cand.mappedStore && o.storeCode !== cand.mappedStore) return false;
               if (!isSameRecipientForSplitOrder(recipient, o)) return false;
               if (Number.isFinite(inkDateMs)) {
@@ -1173,17 +1267,48 @@ export async function syncInkhubLiveToFfm(params: {
                   Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
                 if (diffDays > 21) return false;
               }
-              return o.items.some((it) => isOpenSplitTargetItem(it));
+              return o.items.some((it) => isOpenSplitTargetItem(it, factory?.code));
             });
+
+            if (matchingParents.length === 1) {
+              parentOrder = matchingParents[0];
+            } else if (matchingParents.length > 1) {
+              const scoreParent = (o: (typeof matchingParents)[number]): number => {
+                let score = 0;
+                const openIts = o.items.filter(
+                  (it) =>
+                    !pass1MainTrackingByItemId.has(it.id) &&
+                    isOpenSplitTargetItem(it, factory?.code),
+                );
+                for (const inkIt of inkItems) {
+                  const sku = asStr(inkIt.SKU ?? inkIt.sku);
+                  if (openIts.some((fi) => doesInkhubSkuMatchFfmItem(sku, fi))) {
+                    score += 100;
+                  }
+                }
+                if (openIts.some((fi) => fi.issueTag === FfmIssueTag.MISSING_ITEM_SYNC)) {
+                  score += 20;
+                }
+                if (openIts.length === inkItems.length) {
+                  score += 10;
+                }
+                return score;
+              };
+              matchingParents.sort((a, b) => {
+                const diff = scoreParent(b) - scoreParent(a);
+                if (diff !== 0) return diff;
+                if (Number.isFinite(inkDateMs)) {
+                  return (
+                    Math.abs(inkDateMs - a.orderDate.getTime()) -
+                    Math.abs(inkDateMs - b.orderDate.getTime())
+                  );
+                }
+                return b.orderDate.getTime() - a.orderDate.getTime();
+              });
+              parentOrder = matchingParents[0];
+            }
           }
         }
-
-        const printerRaw = extractInkhubPrinter(cand.raw);
-        const factory = resolveFactory(printerRaw, factories);
-        const tracking = extractInkhubTracking(cand.raw);
-        const isDone = isInkhubOrderFulfilledStatus(cand.statusRaw) || Boolean(tracking);
-        const normalizedCosts = normalizeInkhubOrderCosts(cand.raw);
-        const inkItems = Array.isArray(cand.raw.items) ? (cand.raw.items as JsonRecord[]) : [];
 
         if (parentOrder && inkItems.length > 0) {
           const matchedParentItemIds = new Set<string>();
@@ -1421,6 +1546,24 @@ export async function syncInkhubLiveToFfm(params: {
                 costsUpdated += 1;
               }
             }
+
+            // If a redundant standalone MANUAL order with this exact split dot-code already exists
+            // in the DB (e.g. from an earlier sync), delete it now that its items are merged onto
+            // the parent NORMAL order to prevent double-costing.
+            if (cand.isManualDotOrder && matchedParentItemIds.size >= inkItems.length) {
+              const splitNorm = normalizeOrderCode(cand.primaryCode);
+              if (splitNorm) {
+                await prisma.ffmOrder.deleteMany({
+                  where: {
+                    tenantId: params.tenantId,
+                    storeCode: parentOrder.storeCode,
+                    orderKind: FfmOrderKind.MANUAL,
+                    orderCodeNorm: splitNorm,
+                    id: { not: parentOrder.id },
+                  },
+                });
+              }
+            }
           }
         }
 
@@ -1451,32 +1594,8 @@ export async function syncInkhubLiveToFfm(params: {
               select: { id: true },
             });
             if (!alreadyInDb) {
-              const meta = asRec(cand.raw.metadata);
-              const addrTo = asRec(meta.address_to);
-              const ship = asRec(
-                cand.raw.shippingAddress ??
-                  cand.raw.shippingInfo ??
-                  cand.raw.shipping ??
-                  cand.raw.address,
-              );
-              const cust = asRec(cand.raw.customer);
-              const customerName =
-                asStr(
-                  ship.name ??
-                    ship.fullName ??
-                    ship.full_name ??
-                    cand.raw.customerName ??
-                    cand.raw.fullName ??
-                    cust.name,
-                ) ||
-                [
-                  asStr(ship.firstName ?? ship.first_name ?? addrTo.first_name ?? cust.firstName),
-                  asStr(ship.lastName ?? ship.last_name ?? addrTo.last_name ?? cust.lastName),
-                ]
-                  .filter(Boolean)
-                  .join(" ")
-                  .trim() ||
-                "Unknown";
+              const addr = extractInkhubAddress(cand.raw);
+              const customerName = addr.customerName || "Unknown";
               const inkDateRaw = asStr(
                 cand.raw.printifyCreated ?? cand.raw.createdAt ?? cand.raw.updatedAt,
               );
@@ -1525,24 +1644,14 @@ export async function syncInkhubLiveToFfm(params: {
                     orderMonth: toLosAngelesMonth(orderDate),
                     orderDate,
                     customerName,
-                    customerEmail:
-                      asStr(ship.email ?? addrTo.email ?? cust.email ?? cand.raw.email) || null,
-                    phone:
-                      asStr(ship.phone ?? addrTo.phone ?? cand.raw.phone ?? cust.phone) || null,
-                    countryCode:
-                      asStr(ship.countryCode ?? ship.country_code ?? addrTo.country ?? "US")
-                        .slice(0, 8)
-                        .toUpperCase() || "US",
-                    stateCode:
-                      asStr(ship.provinceCode ?? ship.state ?? addrTo.region ?? ship.province) ||
-                      null,
-                    address1:
-                      asStr(
-                        ship.address1 ?? ship.address ?? addrTo.address1 ?? cand.raw.address1,
-                      ) || "—",
-                    address2: asStr(ship.address2 ?? addrTo.address2) || null,
-                    city: asStr(ship.city ?? addrTo.city) || "—",
-                    zip: asStr(ship.zip ?? ship.zipCode ?? ship.postalCode ?? addrTo.zip) || "—",
+                    customerEmail: addr.customerEmail,
+                    phone: addr.phone,
+                    countryCode: addr.countryCode,
+                    stateCode: addr.stateCode,
+                    address1: addr.address1 || "—",
+                    address2: addr.address2,
+                    city: addr.city || "—",
+                    zip: addr.zip || "—",
                     createdBy: params.userId,
                     items: {
                       create: inkItems.map((inkIt, idx) => {
@@ -2643,6 +2752,7 @@ export async function mergeSplitManualOrdersIntoParents(params: {
 
     // 1. Direct link via originalOrderCode (e.g. "#TM39231" or "#TM38408" from legacy Sheet Col D)
     let parent: (typeof normalOrders)[number] | undefined;
+    const exactSplitTag = `Order ID: ${manual.orderCode}`;
     if (manual.originalOrderCode) {
       const origNorm = normalizeOrderCode(manual.originalOrderCode);
       if (origNorm) {
@@ -2650,13 +2760,22 @@ export async function mergeSplitManualOrdersIntoParents(params: {
       }
     }
 
+    // 1b. Direct link if a parent NORMAL order already carries `Order ID: <manual.orderCode>`
+    if (!parent) {
+      parent = normalOrders.find(
+        (ord) =>
+          ord.storeCode === manual.storeCode &&
+          ord.items.some((it) => Boolean(it.factoryNote?.includes(exactSplitTag))),
+      );
+    }
+
     // 2. Fallback: same store + same normalized customerName within 30 days + eligible target item
     if (!parent) {
       const manualCust = normText(manual.customerName);
-      if (manualCust) {
+      if (manualCust && manualCust !== "unknown") {
         parent = normalOrders.find((ord) => {
           if (ord.storeCode !== manual.storeCode) return false;
-          if (normText(ord.customerName) !== manualCust) return false;
+          if (!isSameNameOrMiddleInitial(manualCust, normText(ord.customerName))) return false;
           const diffDays =
             Math.abs(ord.orderDate.getTime() - manual.orderDate.getTime()) / (24 * 60 * 60 * 1000);
           if (diffDays > 30) return false;
@@ -2678,6 +2797,12 @@ export async function mergeSplitManualOrdersIntoParents(params: {
       const mSize = normalizeSizeKey(mItem.size);
 
       const candidate =
+        parent.items.find(
+          (pItem) =>
+            !usedParentItemIds.has(pItem.id) &&
+            pItem.status !== FfmItemStatus.CANCELLED &&
+            Boolean(pItem.factoryNote?.includes(exactSplitTag)),
+        ) ??
         parent.items.find((pItem) => {
           if (usedParentItemIds.has(pItem.id)) return false;
           if (!isMergeTargetItem(pItem, manual.orderCode)) return false;
