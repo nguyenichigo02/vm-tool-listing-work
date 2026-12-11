@@ -6,12 +6,14 @@ import { fetchInkhubOrdersPage, fetchInkhubShopStats } from "@/lib/inkhub/orders
 import { ensureFulfillmentDefaults, getTenantSheetsContext } from "./bootstrap";
 import { withFulfillmentLock } from "./lock";
 import {
+  extractOrderNumberInt,
   isColorMatch,
   normalizeOrderCode,
   normalizeSizeKey,
   normText,
   parseInkhubSkus,
   resolveFactory,
+  toLosAngelesMonth,
 } from "./normalize";
 
 type JsonRecord = Record<string, unknown>;
@@ -794,6 +796,8 @@ export async function syncInkhubLiveToFfm(params: {
         mappedStore: string | null;
         primaryCode: string;
         statusRaw: string;
+        isManualDotOrder: boolean;
+        matchedExistingOrder: boolean;
         raw: JsonRecord;
       }> = [];
 
@@ -825,13 +829,15 @@ export async function syncInkhubLiveToFfm(params: {
               ordersByOwnCode: ordersByNorm,
             });
 
-            // Collect manual split orders (e.g. 19831287.38989) or unmatched InkHub orders
-            // for Pass 2 split-order reconciliation onto parent Shopify NORMAL orders.
+            // Collect manual split orders (e.g. 19831287.38989, 19831287.39085) or unmatched InkHub orders
+            // for Pass 2 split-order reconciliation (or auto-creation as standalone MANUAL order).
             if (!ffmOrder || ffmOrder.orderKind !== FfmOrderKind.NORMAL || isManualDotOrder) {
               splitCandidates.push({
                 mappedStore,
                 primaryCode: codeNorms[0],
                 statusRaw,
+                isManualDotOrder,
+                matchedExistingOrder: Boolean(ffmOrder),
                 raw,
               });
             }
@@ -1093,34 +1099,42 @@ export async function syncInkhubLiveToFfm(params: {
           ),
       );
 
+      const storeConfigByCode = new Map(storeConfigs.map((cfg) => [cfg.code, cfg]));
+      const createdManualCodes = new Set<string>();
+
       for (const cand of splitCandidates) {
-        if (normalOrdersWithOpenItems.length === 0) break;
         const splitNoteTag = `Order ID: ${cand.primaryCode}`;
+        let matchedToParent = false;
 
         // 1. Direct match if a parent item was already merged with this exact split Order ID
-        let parentOrder = normalOrdersWithOpenItems.find((o) =>
-          o.items.some((it) => Boolean(it.factoryNote?.includes(splitNoteTag))),
-        );
+        let parentOrder =
+          normalOrdersWithOpenItems.length > 0
+            ? normalOrdersWithOpenItems.find((o) =>
+                o.items.some((it) => Boolean(it.factoryNote?.includes(splitNoteTag))),
+              )
+            : undefined;
 
         // 2. Otherwise match by store + recipient name + zip/phone/address + date window
-        if (!parentOrder) {
+        if (!parentOrder && normalOrdersWithOpenItems.length > 0) {
           const recipient = extractInkhubRecipient(cand.raw);
-          if (!recipient.customerName) continue;
+          if (recipient.customerName) {
+            const inkCreatedRaw = asStr(
+              cand.raw.printifyCreated ?? cand.raw.createdAt ?? cand.raw.updatedAt,
+            );
+            const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
 
-          const inkCreatedRaw = asStr(cand.raw.createdAt ?? cand.raw.updatedAt);
-          const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
-
-          parentOrder = normalOrdersWithOpenItems.find((o) => {
-            if (cand.mappedStore && o.storeCode !== cand.mappedStore) return false;
-            if (!isSameRecipientForSplitOrder(recipient, o)) return false;
-            if (Number.isFinite(inkDateMs)) {
-              const diffDays = Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
-              if (diffDays > 14) return false;
-            }
-            return o.items.some((it) => isOpenSplitTargetItem(it));
-          });
+            parentOrder = normalOrdersWithOpenItems.find((o) => {
+              if (cand.mappedStore && o.storeCode !== cand.mappedStore) return false;
+              if (!isSameRecipientForSplitOrder(recipient, o)) return false;
+              if (Number.isFinite(inkDateMs)) {
+                const diffDays =
+                  Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
+                if (diffDays > 21) return false;
+              }
+              return o.items.some((it) => isOpenSplitTargetItem(it));
+            });
+          }
         }
-        if (!parentOrder) continue;
 
         const printerRaw = extractInkhubPrinter(cand.raw);
         const factory = resolveFactory(printerRaw, factories);
@@ -1128,235 +1142,414 @@ export async function syncInkhubLiveToFfm(params: {
         const isDone = isInkhubOrderFulfilledStatus(cand.statusRaw) || Boolean(tracking);
         const normalizedCosts = normalizeInkhubOrderCosts(cand.raw);
         const inkItems = Array.isArray(cand.raw.items) ? (cand.raw.items as JsonRecord[]) : [];
-        if (inkItems.length === 0) continue;
 
-        const matchedParentItemIds = new Set<string>();
-        const splitCostByItemId = new Map<
-          string,
-          { base: number | null; ship: number | null; total: number | null }
-        >();
-        const splitMockupByItemId = new Map<string, string>();
+        if (parentOrder && inkItems.length > 0) {
+          const matchedParentItemIds = new Set<string>();
+          const splitCostByItemId = new Map<
+            string,
+            { base: number | null; ship: number | null; total: number | null }
+          >();
+          const splitMockupByItemId = new Map<string, string>();
 
-        const openItemsOnParent = parentOrder.items.filter(
-          (fi) =>
-            isOpenSplitTargetItem(fi) &&
-            !pass1MainTrackingByItemId.has(fi.id) &&
-            !(
-              fi.factoryCode &&
-              factory &&
-              fi.factoryCode !== factory.code &&
-              NON_INKHUB_FACTORIES.has(fi.factoryCode)
-            ),
-        );
-
-        // If a previous sync wrongly tagged `Order ID: <split>` onto an item that Pass 1
-        // JUST matched to the main order (e.g. #TM38944 Row 5) while an open item (Row 6)
-        // is still waiting, relocate the split order to the open item and clean the stale tag!
-        const staleTaggedItemsToClean: Array<(typeof parentOrder.items)[number]> = [];
-
-        for (let idx = 0; idx < inkItems.length; idx++) {
-          const inkIt = inkItems[idx];
-          const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
-          const inkSkuNorm = normText(inkSkuRaw);
-          const lineCost = normalizedCosts.lines[idx];
-          const mockupUrl = extractInkhubItemMockup(inkIt);
-
-          const eligibleOpen = (fi: (typeof parentOrder.items)[number]) => {
-            if (matchedParentItemIds.has(fi.id)) return false;
-            if (pass1MainTrackingByItemId.has(fi.id)) return false;
-            if (!isOpenSplitTargetItem(fi, factory?.code)) return false;
-            if (
-              fi.factoryCode &&
-              factory &&
-              fi.factoryCode !== factory.code &&
-              NON_INKHUB_FACTORIES.has(fi.factoryCode)
-            ) {
-              return false;
-            }
-            return true;
-          };
-
-          // Also allow Pass 2 to reclaim an item that was NOT matched by Pass 1 in this run
-          // (e.g. #TM39041 Row 3 White/S wrongly given Beeful in an older sync) when the split
-          // order has an EXACT SKU / Color+Size match and the item is not locked to a non-InkHub
-          // factory or manual cost.
-          const canReclaimUnmatchedByPass1 = (fi: (typeof parentOrder.items)[number]) => {
-            if (matchedParentItemIds.has(fi.id)) return false;
-            if (pass1MainTrackingByItemId.has(fi.id)) return false;
-            if (fi.status === FfmItemStatus.CANCELLED) return false;
-            if (fi.costSource === "MANUAL") return false;
-            if (fi.factoryCode && NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
-            if (
-              fi.factoryNote &&
-              /(?:Order ID|Đơn tách InkHub):/i.test(fi.factoryNote) &&
-              !fi.factoryNote.includes(splitNoteTag)
-            ) {
-              return false;
-            }
-            return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
-          };
-
-          // 1. Existing tag on an item NOT claimed by Pass 1 main order
-          let openMatch = parentOrder.items.find(
+          const openItemsOnParent = parentOrder.items.filter(
             (fi) =>
-              !matchedParentItemIds.has(fi.id) &&
+              isOpenSplitTargetItem(fi) &&
               !pass1MainTrackingByItemId.has(fi.id) &&
-              fi.status !== FfmItemStatus.CANCELLED &&
-              Boolean(fi.factoryNote?.includes(splitNoteTag)),
+              !(
+                fi.factoryCode &&
+                factory &&
+                fi.factoryCode !== factory.code &&
+                NON_INKHUB_FACTORIES.has(fi.factoryCode)
+              ),
           );
 
-          // 2a. Exact SKU or Color + Size match on an open item
-          if (!openMatch) {
-            openMatch = parentOrder.items.find(
-              (fi) => eligibleOpen(fi) && doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
-            );
-          }
+          // If a previous sync wrongly tagged `Order ID: <split>` onto an item that Pass 1
+          // JUST matched to the main order (e.g. #TM38944 Row 5) while an open item (Row 6)
+          // is still waiting, relocate the split order to the open item and clean the stale tag!
+          const staleTaggedItemsToClean: Array<(typeof parentOrder.items)[number]> = [];
 
-          // 2b. Exact SKU or Color + Size match reclaiming a stale Pass-1-unmatched InkHub item
-          if (!openMatch) {
-            openMatch = parentOrder.items.find((fi) => canReclaimUnmatchedByPass1(fi));
-          }
+          for (let idx = 0; idx < inkItems.length; idx++) {
+            const inkIt = inkItems[idx];
+            const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
+            const inkSkuNorm = normText(inkSkuRaw);
+            const lineCost = normalizedCosts.lines[idx];
+            const mockupUrl = extractInkhubItemMockup(inkIt);
 
-          // 3. Color-only match on an open item (handles customer size change on split order, e.g. S -> 2XL)
-          if (!openMatch && inkSkuNorm) {
-            openMatch = parentOrder.items.find(
-              (fi) => eligibleOpen(fi) && Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)),
-            );
-          }
+            const eligibleOpen = (fi: (typeof parentOrder.items)[number]) => {
+              if (matchedParentItemIds.has(fi.id)) return false;
+              if (pass1MainTrackingByItemId.has(fi.id)) return false;
+              if (!isOpenSplitTargetItem(fi, factory?.code)) return false;
+              if (
+                fi.factoryCode &&
+                factory &&
+                fi.factoryCode !== factory.code &&
+                NON_INKHUB_FACTORIES.has(fi.factoryCode)
+              ) {
+                return false;
+              }
+              return true;
+            };
 
-          // 4. Single-open-item fallback when the remaining open count matches the split order item count
-          if (!openMatch && openItemsOnParent.length === inkItems.length) {
-            openMatch = parentOrder.items.find((fi) => eligibleOpen(fi));
-          }
+            // Also allow Pass 2 to reclaim an item that was NOT matched by Pass 1 in this run
+            // (e.g. #TM39041 Row 3 White/S wrongly given Beeful in an older sync) when the split
+            // order has an EXACT SKU / Color+Size match and the item is not locked to a non-InkHub
+            // factory or manual cost.
+            const canReclaimUnmatchedByPass1 = (fi: (typeof parentOrder.items)[number]) => {
+              if (matchedParentItemIds.has(fi.id)) return false;
+              if (pass1MainTrackingByItemId.has(fi.id)) return false;
+              if (fi.status === FfmItemStatus.CANCELLED) return false;
+              if (fi.costSource === "MANUAL") return false;
+              if (fi.factoryCode && NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+              if (
+                fi.factoryNote &&
+                /(?:Order ID|Đơn tách InkHub):/i.test(fi.factoryNote) &&
+                !fi.factoryNote.includes(splitNoteTag)
+              ) {
+                return false;
+              }
+              return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
+            };
 
-          // 5. Last resort: existing tag even if also in Pass 1 (only when NO open items remain)
-          if (!openMatch && openItemsOnParent.length === 0) {
-            openMatch = parentOrder.items.find(
+            // 1. Existing tag on an item NOT claimed by Pass 1 main order
+            let openMatch = parentOrder.items.find(
               (fi) =>
                 !matchedParentItemIds.has(fi.id) &&
+                !pass1MainTrackingByItemId.has(fi.id) &&
                 fi.status !== FfmItemStatus.CANCELLED &&
                 Boolean(fi.factoryNote?.includes(splitNoteTag)),
             );
+
+            // 2a. Exact SKU or Color + Size match on an open item
+            if (!openMatch) {
+              openMatch = parentOrder.items.find(
+                (fi) => eligibleOpen(fi) && doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
+              );
+            }
+
+            // 2b. Exact SKU or Color + Size match reclaiming a stale Pass-1-unmatched InkHub item
+            if (!openMatch) {
+              openMatch = parentOrder.items.find((fi) => canReclaimUnmatchedByPass1(fi));
+            }
+
+            // 3. Color-only match on an open item (handles customer size change on split order, e.g. S -> 2XL)
+            if (!openMatch && inkSkuNorm) {
+              openMatch = parentOrder.items.find(
+                (fi) => eligibleOpen(fi) && Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)),
+              );
+            }
+
+            // 4. Single-open-item fallback when the remaining open count matches the split order item count
+            if (!openMatch && openItemsOnParent.length === inkItems.length) {
+              openMatch = parentOrder.items.find((fi) => eligibleOpen(fi));
+            }
+
+            // 5. Last resort: existing tag even if also in Pass 1 (only when NO open items remain)
+            if (!openMatch && openItemsOnParent.length === 0) {
+              openMatch = parentOrder.items.find(
+                (fi) =>
+                  !matchedParentItemIds.has(fi.id) &&
+                  fi.status !== FfmItemStatus.CANCELLED &&
+                  Boolean(fi.factoryNote?.includes(splitNoteTag)),
+              );
+            }
+
+            if (openMatch) {
+              matchedParentItemIds.add(openMatch.id);
+              if (mockupUrl && !openMatch.imageUrl) {
+                splitMockupByItemId.set(openMatch.id, mockupUrl);
+              }
+              if (lineCost && lineCost.totalCents !== null) {
+                splitCostByItemId.set(openMatch.id, {
+                  base: centsToDollars(lineCost.fulfillmentCents),
+                  ship: centsToDollars(lineCost.shippingCents),
+                  total: centsToDollars(lineCost.totalCents),
+                });
+              }
+            }
           }
 
-          if (openMatch) {
-            matchedParentItemIds.add(openMatch.id);
-            if (mockupUrl && !openMatch.imageUrl) {
-              splitMockupByItemId.set(openMatch.id, mockupUrl);
+          // Clean any stale `Order ID: <cand.primaryCode>` tag from Pass-1-matched items when
+          // Pass 2 successfully relocated this split order onto the real open item(s).
+          if (matchedParentItemIds.size > 0) {
+            for (const fi of parentOrder.items) {
+              if (
+                !matchedParentItemIds.has(fi.id) &&
+                pass1MainTrackingByItemId.has(fi.id) &&
+                fi.factoryNote?.includes(splitNoteTag)
+              ) {
+                staleTaggedItemsToClean.push(fi);
+              }
             }
-            if (lineCost && lineCost.totalCents !== null) {
-              splitCostByItemId.set(openMatch.id, {
-                base: centsToDollars(lineCost.fulfillmentCents),
-                ship: centsToDollars(lineCost.shippingCents),
-                total: centsToDollars(lineCost.totalCents),
+            for (const stale of staleTaggedItemsToClean) {
+              const escaped = splitNoteTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const cleaned = (stale.factoryNote ?? "")
+                .replace(new RegExp(`(?:^|\\s*\\|\\s*)${escaped}(?=\\s*\\||$)`, "g"), "")
+                .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+                .replace(/\s*\|\s*\|\s*/g, " | ")
+                .trim();
+              const mainTracking = pass1MainTrackingByItemId.get(stale.id) || null;
+              await prisma.ffmOrderItem.update({
+                where: { id: stale.id },
+                data: {
+                  factoryNote: cleaned || null,
+                  ...(mainTracking && stale.trackingNumber !== mainTracking
+                    ? { trackingNumber: mainTracking }
+                    : {}),
+                  updatedBy: params.userId,
+                  version: { increment: 1 },
+                },
               });
+              stale.factoryNote = cleaned || null;
+              if (mainTracking) stale.trackingNumber = mainTracking;
             }
           }
-        }
 
-        // Clean any stale `Order ID: <cand.primaryCode>` tag from Pass-1-matched items when
-        // Pass 2 successfully relocated this split order onto the real open item(s).
-        if (matchedParentItemIds.size > 0) {
-          for (const fi of parentOrder.items) {
-            if (
-              !matchedParentItemIds.has(fi.id) &&
-              pass1MainTrackingByItemId.has(fi.id) &&
-              fi.factoryNote?.includes(splitNoteTag)
-            ) {
-              staleTaggedItemsToClean.push(fi);
-            }
-          }
-          for (const stale of staleTaggedItemsToClean) {
-            const escaped = splitNoteTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const cleaned = (stale.factoryNote ?? "")
-              .replace(new RegExp(`(?:^|\\s*\\|\\s*)${escaped}(?=\\s*\\||$)`, "g"), "")
-              .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
-              .replace(/\s*\|\s*\|\s*/g, " | ")
-              .trim();
-            const mainTracking = pass1MainTrackingByItemId.get(stale.id) || null;
-            await prisma.ffmOrderItem.update({
-              where: { id: stale.id },
-              data: {
-                factoryNote: cleaned || null,
-                ...(mainTracking && stale.trackingNumber !== mainTracking
-                  ? { trackingNumber: mainTracking }
-                  : {}),
-                updatedBy: params.userId,
-                version: { increment: 1 },
-              },
+          if (matchedParentItemIds.size > 0) {
+            matchedToParent = true;
+
+            reconcileInkhubLineCosts({
+              matchedIds: [...matchedParentItemIds],
+              inkItemCount: inkItems.length,
+              lineCostByItemId: splitCostByItemId,
+              orderTotalCents: normalizedCosts.totalCents,
+              orderFulfillmentCents: normalizedCosts.fulfillmentCents,
+              orderShippingCents: normalizedCosts.shippingCents,
             });
-            stale.factoryNote = cleaned || null;
-            if (mainTracking) stale.trackingNumber = mainTracking;
+
+            for (const item of parentOrder.items) {
+              if (!matchedParentItemIds.has(item.id)) continue;
+
+              const nextStatus =
+                tracking || item.trackingNumber || item.status === FfmItemStatus.TRACKING_UPDATED
+                  ? FfmItemStatus.TRACKING_UPDATED
+                  : isDone
+                    ? FfmItemStatus.FF_DONE
+                    : factory && item.status === FfmItemStatus.NEW
+                      ? FfmItemStatus.ROUTED
+                      : item.status;
+
+              const cost = splitCostByItemId.get(item.id);
+              const mockupUrl = splitMockupByItemId.get(item.id);
+              const cleanedOldNote = (item.factoryNote ?? "")
+                .replace(
+                  /Thiếu item trên InkHub \([^)]*\) — kiểm tra SKU\/Printify(\s*\|\s*)?/g,
+                  "",
+                )
+                .trim();
+              const nextNote = cleanedOldNote.includes(splitNoteTag)
+                ? cleanedOldNote
+                : cleanedOldNote
+                  ? `${splitNoteTag} | ${cleanedOldNote}`
+                  : splitNoteTag;
+
+              await prisma.ffmOrderItem.update({
+                where: { id: item.id },
+                data: {
+                  ...(factory ? { factoryId: factory.id, factoryCode: factory.code } : {}),
+                  status: nextStatus,
+                  ...(tracking && tracking !== item.trackingNumber
+                    ? { trackingNumber: tracking }
+                    : {}),
+                  ...(mockupUrl && !item.imageUrl ? { imageUrl: mockupUrl } : {}),
+                  ...(cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL"
+                    ? {
+                        baseCost: cost.base,
+                        shippingCost: cost.ship,
+                        totalCost: cost.total,
+                        costSource: "INKHUB",
+                        costUpdatedAt: new Date(),
+                      }
+                    : {}),
+                  issueTag: null,
+                  factoryNote: nextNote,
+                  updatedBy: params.userId,
+                  version: { increment: 1 },
+                },
+              });
+
+              if (factory) {
+                item.factoryId = factory.id;
+                item.factoryCode = factory.code;
+              }
+              item.status = nextStatus;
+              item.issueTag = null;
+              item.factoryNote = nextNote;
+              itemsUpdated += 1;
+              if (cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL") {
+                costsUpdated += 1;
+              }
+            }
           }
         }
 
-        if (matchedParentItemIds.size === 0) continue;
+        // Auto-create standalone MANUAL FfmOrder for unmatched InkHub manual dot-code orders
+        // (e.g. Printify manual/reship order `19831287.39085` that does not exist on Shopify
+        // and did not match an open item on any parent NORMAL order).
+        if (
+          !matchedToParent &&
+          !cand.matchedExistingOrder &&
+          cand.isManualDotOrder &&
+          cand.mappedStore &&
+          inkItems.length > 0
+        ) {
+          const storeCfg = storeConfigByCode.get(cand.mappedStore);
+          const normCode = normalizeOrderCode(cand.primaryCode);
+          const createKey = `${cand.mappedStore}::${normCode}`;
+          if (storeCfg && normCode && !createdManualCodes.has(createKey)) {
+            createdManualCodes.add(createKey);
+            const alreadyInDb = await prisma.ffmOrder.findFirst({
+              where: {
+                tenantId: params.tenantId,
+                storeCode: cand.mappedStore,
+                OR: [
+                  { orderCodeNorm: normCode },
+                  { items: { some: { factoryNote: { contains: splitNoteTag } } } },
+                ],
+              },
+              select: { id: true },
+            });
+            if (!alreadyInDb) {
+              const meta = asRec(cand.raw.metadata);
+              const addrTo = asRec(meta.address_to);
+              const ship = asRec(
+                cand.raw.shippingAddress ??
+                  cand.raw.shippingInfo ??
+                  cand.raw.shipping ??
+                  cand.raw.address,
+              );
+              const cust = asRec(cand.raw.customer);
+              const customerName =
+                asStr(
+                  ship.name ??
+                    ship.fullName ??
+                    ship.full_name ??
+                    cand.raw.customerName ??
+                    cand.raw.fullName ??
+                    cust.name,
+                ) ||
+                [
+                  asStr(ship.firstName ?? ship.first_name ?? addrTo.first_name ?? cust.firstName),
+                  asStr(ship.lastName ?? ship.last_name ?? addrTo.last_name ?? cust.lastName),
+                ]
+                  .filter(Boolean)
+                  .join(" ")
+                  .trim() ||
+                "Unknown";
+              const inkDateRaw = asStr(
+                cand.raw.printifyCreated ?? cand.raw.createdAt ?? cand.raw.updatedAt,
+              );
+              const parsedDate = inkDateRaw ? new Date(inkDateRaw) : new Date();
+              const orderDate = Number.isFinite(parsedDate.getTime()) ? parsedDate : new Date();
 
-        reconcileInkhubLineCosts({
-          matchedIds: [...matchedParentItemIds],
-          inkItemCount: inkItems.length,
-          lineCostByItemId: splitCostByItemId,
-          orderTotalCents: normalizedCosts.totalCents,
-          orderFulfillmentCents: normalizedCosts.fulfillmentCents,
-          orderShippingCents: normalizedCosts.shippingCents,
-        });
+              const tempIds = inkItems.map((_, idx) => `new-${idx}`);
+              const newCostMap = new Map<string, AllocatedItemCost>();
+              for (let idx = 0; idx < inkItems.length; idx++) {
+                const lc = normalizedCosts.lines[idx];
+                if (lc && lc.totalCents !== null) {
+                  newCostMap.set(tempIds[idx], {
+                    base: centsToDollars(lc.fulfillmentCents),
+                    ship: centsToDollars(lc.shippingCents),
+                    total: centsToDollars(lc.totalCents),
+                  });
+                }
+              }
+              reconcileInkhubLineCosts({
+                matchedIds: tempIds,
+                inkItemCount: inkItems.length,
+                lineCostByItemId: newCostMap,
+                orderTotalCents: normalizedCosts.totalCents,
+                orderFulfillmentCents: normalizedCosts.fulfillmentCents,
+                orderShippingCents: normalizedCosts.shippingCents,
+              });
 
-        for (const item of parentOrder.items) {
-          if (!matchedParentItemIds.has(item.id)) continue;
+              const itemStatus = tracking
+                ? FfmItemStatus.TRACKING_UPDATED
+                : isDone
+                  ? FfmItemStatus.FF_DONE
+                  : factory
+                    ? FfmItemStatus.ROUTED
+                    : FfmItemStatus.NEW;
 
-          const nextStatus =
-            tracking || item.trackingNumber || item.status === FfmItemStatus.TRACKING_UPDATED
-              ? FfmItemStatus.TRACKING_UPDATED
-              : isDone
-                ? FfmItemStatus.FF_DONE
-                : factory && item.status === FfmItemStatus.NEW
-                  ? FfmItemStatus.ROUTED
-                  : item.status;
-
-          const cost = splitCostByItemId.get(item.id);
-          const mockupUrl = splitMockupByItemId.get(item.id);
-          const cleanedOldNote = (item.factoryNote ?? "")
-            .replace(/Thiếu item trên InkHub \([^)]*\) — kiểm tra SKU\/Printify(\s*\|\s*)?/g, "")
-            .trim();
-          const nextNote = cleanedOldNote.includes(splitNoteTag)
-            ? cleanedOldNote
-            : cleanedOldNote
-              ? `${splitNoteTag} | ${cleanedOldNote}`
-              : splitNoteTag;
-
-          await prisma.ffmOrderItem.update({
-            where: { id: item.id },
-            data: {
-              ...(factory ? { factoryId: factory.id, factoryCode: factory.code } : {}),
-              status: nextStatus,
-              ...(tracking && tracking !== item.trackingNumber ? { trackingNumber: tracking } : {}),
-              ...(mockupUrl && !item.imageUrl ? { imageUrl: mockupUrl } : {}),
-              ...(cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL"
-                ? {
-                    baseCost: cost.base,
-                    shippingCost: cost.ship,
-                    totalCost: cost.total,
-                    costSource: "INKHUB",
-                    costUpdatedAt: new Date(),
-                  }
-                : {}),
-              issueTag: null,
-              factoryNote: nextNote,
-              updatedBy: params.userId,
-              version: { increment: 1 },
-            },
-          });
-
-          if (factory) {
-            item.factoryId = factory.id;
-            item.factoryCode = factory.code;
-          }
-          item.status = nextStatus;
-          item.issueTag = null;
-          item.factoryNote = nextNote;
-          itemsUpdated += 1;
-          if (cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL") {
-            costsUpdated += 1;
+              try {
+                await prisma.ffmOrder.create({
+                  data: {
+                    tenantId: params.tenantId,
+                    storeConfigId: storeCfg.id,
+                    storeCode: storeCfg.code,
+                    orderCode: cand.primaryCode,
+                    orderCodeNorm: normCode,
+                    orderNumberInt: extractOrderNumberInt(cand.primaryCode),
+                    orderKind: FfmOrderKind.MANUAL,
+                    orderMonth: toLosAngelesMonth(orderDate),
+                    orderDate,
+                    customerName,
+                    customerEmail:
+                      asStr(ship.email ?? addrTo.email ?? cust.email ?? cand.raw.email) || null,
+                    phone:
+                      asStr(ship.phone ?? addrTo.phone ?? cand.raw.phone ?? cust.phone) || null,
+                    countryCode:
+                      asStr(ship.countryCode ?? ship.country_code ?? addrTo.country ?? "US")
+                        .slice(0, 8)
+                        .toUpperCase() || "US",
+                    stateCode:
+                      asStr(ship.provinceCode ?? ship.state ?? addrTo.region ?? ship.province) ||
+                      null,
+                    address1:
+                      asStr(
+                        ship.address1 ?? ship.address ?? addrTo.address1 ?? cand.raw.address1,
+                      ) || "—",
+                    address2: asStr(ship.address2 ?? addrTo.address2) || null,
+                    city: asStr(ship.city ?? addrTo.city) || "—",
+                    zip: asStr(ship.zip ?? ship.zipCode ?? ship.postalCode ?? addrTo.zip) || "—",
+                    createdBy: params.userId,
+                    items: {
+                      create: inkItems.map((inkIt, idx) => {
+                        const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
+                        const parsedSku = parseInkhubSkus(inkSkuRaw)[0];
+                        const rawTitle =
+                          asStr(inkIt.title ?? inkIt.name ?? inkIt.productName) ||
+                          inkSkuRaw ||
+                          "Manual Order Item";
+                        const cost = newCostMap.get(tempIds[idx]);
+                        const hasItemCost = Boolean(cost && cost.total !== null && cost.total > 0);
+                        return {
+                          tenantId: params.tenantId,
+                          lineIndex: idx,
+                          factoryId: factory?.id ?? null,
+                          factoryCode: factory?.code ?? null,
+                          status: itemStatus,
+                          itemTitle: rawTitle,
+                          parsedTitle: rawTitle,
+                          sku: inkSkuRaw || null,
+                          color: parsedSku?.color ?? null,
+                          size: parsedSku?.size ?? null,
+                          quantity: Math.max(1, Number(inkIt.quantity ?? 1) || 1),
+                          trackingNumber: tracking || null,
+                          imageUrl: extractInkhubItemMockup(inkIt),
+                          ...(hasItemCost && cost
+                            ? {
+                                baseCost: cost.base,
+                                shippingCost: cost.ship,
+                                totalCost: cost.total,
+                                costSource: "INKHUB",
+                                costUpdatedAt: new Date(),
+                              }
+                            : {}),
+                          updatedBy: params.userId,
+                        };
+                      }),
+                    },
+                  },
+                });
+                matchedOrders += 1;
+                itemsUpdated += inkItems.length;
+                if (normalizedCosts.totalCents && normalizedCosts.totalCents > 0) {
+                  costsUpdated += inkItems.length;
+                }
+              } catch {
+                // Ignore unique constraint race if created concurrently
+              }
+            }
           }
         }
       }
