@@ -318,7 +318,9 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
 /**
  * Selects which items on an order belong to a Merchize Direct API invoice.
  * Prevents Merchize invoices (e.g. RN-98636-48336 for 1 Mug on #TM38408) from
- * hijacking Beeful/Printify hoodies/sweatshirts on the same parent order.
+ * hijacking Beeful/Printify hoodies/sweatshirts on the same parent order, AND
+ * handles multi-invoice Merchize orders (e.g. #TM38421 with Blind Box on RK-...
+ * + 6 Ornaments/Suncatchers on RD-55686-33832).
  */
 export function selectMerchizeTargetItems<
   T extends {
@@ -326,11 +328,19 @@ export function selectMerchizeTargetItems<
     parsedTitle: string;
     factoryCode: string | null;
     status: FfmItemStatus;
+    totalCost?: unknown;
+    factoryNote?: string | null;
   },
->(params: { orderCodeNorm: string; allOrderItems: T[]; candidateItems: T[] }): T[] {
-  const { orderCodeNorm, allOrderItems, candidateItems } = params;
+>(params: {
+  orderCodeNorm: string;
+  allOrderItems: T[];
+  candidateItems: T[];
+  merchizeCode?: string;
+}): T[] {
+  const { orderCodeNorm, allOrderItems, candidateItems, merchizeCode } = params;
   const activeAll = allOrderItems.filter((it) => it.status !== FfmItemStatus.CANCELLED);
   const candidateIds = new Set(candidateItems.map((it) => it.id));
+  const cleanCode = merchizeCode ? merchizeCode.replace(/^#/, "").trim() : "";
 
   // Standalone Merchize order code (e.g. RR-42554-37886, RN-98636-48336):
   // include all non-conflicting candidate items on this order.
@@ -338,11 +348,35 @@ export function selectMerchizeTargetItems<
     return candidateItems.filter((it) => it.factoryCode === null || it.factoryCode === "MERCHIZE");
   }
 
-  // 1. If the order already has explicit MERCHIZE items, ONLY allocate to those MERCHIZE items.
-  //    Never spill over into unassigned (factoryCode === null) apparel items.
+  const hasCost = (it: T) =>
+    it.totalCost !== null && it.totalCost !== undefined && Number(it.totalCost) > 0;
+  const isLockedToAnotherMerchizeOrder = (it: T): boolean => {
+    if (!cleanCode || !hasCost(it)) return false;
+    const note = it.factoryNote ?? "";
+    const otherCodes = note.match(/\b[A-Z]{2}-\d{3,}-\d{3,}\b/g) ?? [];
+    if (otherCodes.length === 0) return false;
+    return !otherCodes.some((c) => c.toUpperCase() === cleanCode.toUpperCase());
+  };
+
+  // 1. If the order already has explicit MERCHIZE items, include those MERCHIZE items
+  //    PLUS any unassigned (factoryCode === null) Merchize-specialty items (Ornament/Suncatcher/Mug/Blind Box)
+  //    while NEVER spilling over into unassigned standard apparel (Hoodie/Sweatshirt/T-Shirt),
+  //    and excluding items already costed by a DIFFERENT Merchize order ID.
   const explicitMerchize = activeAll.filter((it) => it.factoryCode === "MERCHIZE");
   if (explicitMerchize.length > 0) {
-    return explicitMerchize.filter((it) => candidateIds.has(it.id));
+    const unassignedSpecialty = candidateItems.filter(
+      (it) => it.factoryCode === null && isMerchizeSpecialtyItem(it),
+    );
+    const combinedMap = new Map<string, T>();
+    for (const it of explicitMerchize) {
+      if (candidateIds.has(it.id)) combinedMap.set(it.id, it);
+    }
+    for (const it of unassignedSpecialty) {
+      combinedMap.set(it.id, it);
+    }
+    const combined = [...combinedMap.values()];
+    const unlocked = combined.filter((it) => !isLockedToAnotherMerchizeOrder(it));
+    return unlocked.length > 0 ? unlocked : combined;
   }
 
   // 2. Otherwise, only consider unassigned (factoryCode === null) candidate items.
@@ -1397,12 +1431,21 @@ export function extractMerchizeOrderIdentifiers(mo: JsonRecord): MerchizeOrderId
   for (const c of rawCandidates) {
     const raw = asStr(c);
     if (!raw) continue;
-    // Handle combined labels like "#RK-42996-44453 | #TM39329*"
+    // Handle combined labels like "#RK-42996-44453 | #TM39329*" or "#RD-55686-33832 | #TM38421re*"
     for (const part of raw.split("|")) {
       const norm = normalizeMerchizeRefCode(part);
       if (norm && !seen.has(norm)) {
         seen.add(norm);
         matchCodes.push(norm);
+      }
+      // Also emit base Shopify code when Merchize external_number has a suffix like "TM38421RE" or "TM38421-1"
+      const suffixed = norm.match(/^([A-Z]{2,}\d{3,})(?:RE\d*|-\d+)$/i);
+      if (suffixed) {
+        const baseNorm = suffixed[1].toUpperCase();
+        if (baseNorm && !seen.has(baseNorm)) {
+          seen.add(baseNorm);
+          matchCodes.push(baseNorm);
+        }
       }
     }
   }
@@ -1729,7 +1772,7 @@ export async function syncMerchizeCostsFromApi(params: {
 
       // Find candidate items in target month:
       // - MERCHIZE items missing cost/tracking OR previously synced via MERCHIZE_API (for self-healing re-split)
-      // - Unassigned NEW/ROUTED/PENDING items (direct Merchize orders like #TM39329)
+      // - Unassigned items (NEW/ROUTED/PENDING or even TRACKING_UPDATED when still missing cost, e.g. #TM38421)
       const candidates = await prisma.ffmOrderItem.findMany({
         where: {
           tenantId: params.tenantId,
@@ -1739,6 +1782,8 @@ export async function syncMerchizeCostsFromApi(params: {
             { factoryCode: "MERCHIZE", totalCost: 0 },
             { factoryCode: "MERCHIZE", trackingNumber: null },
             { factoryCode: "MERCHIZE", costSource: "MERCHIZE_API" },
+            { factoryCode: null, totalCost: null },
+            { factoryCode: null, totalCost: 0 },
             {
               factoryCode: null,
               status: { in: [FfmItemStatus.NEW, FfmItemStatus.ROUTED, FfmItemStatus.PENDING] },
@@ -1811,21 +1856,41 @@ export async function syncMerchizeCostsFromApi(params: {
         }
       };
 
-      for (let i = 0; i < orderCodes.length; i += 25) {
-        const chunk = orderCodes.slice(i, i + 25);
-        const ordersPayload: Array<{
-          code: string;
-          external_number: string;
-          identifier: string;
-        }> = [];
-        for (const k of chunk) {
-          if (isMerchizeOrderCode(k)) {
-            ordersPayload.push({ code: k, external_number: "", identifier: "" });
-          } else {
-            ordersPayload.push({ code: "", external_number: k, identifier: "" });
-            ordersPayload.push({ code: "", external_number: `#${k}`, identifier: "" });
+      const ordersPayloadAll: Array<{
+        code: string;
+        external_number: string;
+        identifier: string;
+      }> = [];
+      const seenPayloadKey = new Set<string>();
+      const pushPayload = (code: string, externalNumber: string) => {
+        const pk = `${code}|${externalNumber}`;
+        if (seenPayloadKey.has(pk)) return;
+        seenPayloadKey.add(pk);
+        ordersPayloadAll.push({ code, external_number: externalNumber, identifier: "" });
+      };
+
+      for (const k of orderCodes) {
+        if (isMerchizeOrderCode(k)) {
+          pushPayload(k, "");
+        } else {
+          pushPayload("", k);
+          pushPayload("", `#${k}`);
+          pushPayload("", `${k}re`);
+          pushPayload("", `#${k}re`);
+          pushPayload("", `#${k}re*`);
+        }
+        // Also query any Merchize order code explicitly noted on the order's items (e.g. Order ID: RK-68893-77575)
+        const orderItems = byOrderCode.get(k) ?? [];
+        for (const it of orderItems) {
+          const notedCodes = (it.factoryNote ?? "").match(/\b[A-Z]{2}-\d{3,}-\d{3,}\b/g) ?? [];
+          for (const mc of notedCodes) {
+            pushPayload(mc.toUpperCase(), "");
           }
         }
+      }
+
+      for (let i = 0; i < ordersPayloadAll.length; i += 50) {
+        const ordersPayload = ordersPayloadAll.slice(i, i + 50);
 
         const resp = await fetch(baseUrl, {
           method: "POST",
@@ -1896,6 +1961,7 @@ export async function syncMerchizeCostsFromApi(params: {
           orderCodeNorm: targetOrder.orderCodeNorm,
           allOrderItems: targetOrder.items,
           candidateItems: matchedItems,
+          merchizeCode,
         });
         if (targetItems.length === 0) continue;
 
@@ -1993,6 +2059,19 @@ export async function syncMerchizeCostsFromApi(params: {
           });
           itemsUpdated += 1;
           if (shouldSetCost) costsUpdated += 1;
+          // Keep in-memory state fresh so subsequent Merchize invoices on the same parent order
+          // (e.g. #TM38421 having RK-68893-77575 + RD-55686-33832) see updated cost & Order ID.
+          if (shouldSetFactory && merchizeFactory) {
+            item.factoryId = merchizeFactory.id;
+            item.factoryCode = merchizeFactory.code;
+          }
+          if (shouldSetStatus) item.status = nextStatus;
+          if (shouldSetTracking) item.trackingNumber = tracking;
+          if (shouldSetCost && perTotal !== null) {
+            item.totalCost = perTotal as unknown as typeof item.totalCost;
+            item.costSource = "MERCHIZE_API";
+          }
+          if (shouldSetNote) item.factoryNote = nextNote;
         }
       }
 

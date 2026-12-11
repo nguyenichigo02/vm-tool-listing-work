@@ -437,4 +437,94 @@ describe("cross-factory isolation & self-healing (e.g. #TM38408 + RN-98636-48336
       }),
     ).toBe(false);
   });
+
+  it("extractMerchizeOrderIdentifiers normalizes #TM38421re* to include base order TM38421", () => {
+    const ids = extractMerchizeOrderIdentifiers({
+      code: "RD-55686-33832",
+      external_number: "#TM38421re*",
+    });
+    expect(ids.merchizeCode).toBe("RD-55686-33832");
+    expect(ids.matchCodes).toContain("TM38421");
+    expect(ids.matchCodes).toContain("RD-55686-33832");
+  });
+
+  it("selectMerchizeTargetItems allocates RD-55686-33832 ($30.74) onto the 6 uncosted Ornaments/Suncatchers on #TM38421 without overwriting Blind Box ($46.79) or CKF Tote Bag", () => {
+    const allItems = [
+      {
+        id: "orn-1",
+        parsedTitle: "States Of Quilt Ornament",
+        factoryCode: "MERCHIZE",
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: null,
+        factoryNote: "Order ID: RK-68893-77575",
+      },
+      {
+        id: "tote-2",
+        parsedTitle: "Blue Ocean Sunflower Quilted Tote Bag",
+        factoryCode: "CKF",
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: 18.19,
+        factoryNote: null,
+      },
+      {
+        id: "orn-3",
+        parsedTitle: "USA Star Flag Ornament",
+        factoryCode: null,
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: null,
+        factoryNote: null,
+      },
+      {
+        id: "orn-4",
+        parsedTitle: "Sewing Christmas Tree Ornament",
+        factoryCode: null,
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: null,
+        factoryNote: null,
+      },
+      {
+        id: "sun-5",
+        parsedTitle: "Sewing Machine Cat Suncatcher",
+        factoryCode: null,
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: null,
+        factoryNote: null,
+      },
+      {
+        id: "sun-6",
+        parsedTitle: "Personalized Treadle Sewing Machine Suncatcher",
+        factoryCode: null,
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: null,
+        factoryNote: null,
+      },
+      {
+        id: "sun-7",
+        parsedTitle: "Quilted Sunflower Field Suncatcher",
+        factoryCode: null,
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: null,
+        factoryNote: null,
+      },
+      {
+        id: "box-8",
+        parsedTitle: "ThreadsMuse Limited Edition Blind Box",
+        factoryCode: "MERCHIZE",
+        status: FfmItemStatus.TRACKING_UPDATED,
+        totalCost: 46.79,
+        factoryNote: "Order ID: RK-68893-77575 | Order ID: RK-62736-53768",
+      },
+    ];
+
+    const picked = selectMerchizeTargetItems({
+      orderCodeNorm: "TM38421",
+      allOrderItems: allItems,
+      candidateItems: allItems.filter((x) => x.factoryCode !== "CKF"),
+      merchizeCode: "RD-55686-33832",
+    });
+
+    expect(picked.map((x) => x.id)).toEqual(["orn-1", "orn-3", "orn-4", "sun-5", "sun-6", "sun-7"]);
+    expect(picked.map((x) => x.id)).not.toContain("tote-2");
+    expect(picked.map((x) => x.id)).not.toContain("box-8");
+  });
 });
