@@ -11,6 +11,7 @@ import {
   isMerchizeOrderCancelled,
   isMerchizeOrderFulfilled,
   isSameRecipientForSplitOrder,
+  reconcileInkhubLineCosts,
   resolveMerchizeOrdersListUrl,
 } from "./cost-sync";
 
@@ -198,5 +199,18 @@ describe("Merchize direct order matching (e.g. #RK-42996-44453 | #TM39329*)", ()
     ).toBe(
       "https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list-orders-invoice",
     );
+  });
+
+  it("allocates full InkHub order cost ($32.49) when 3 InkHub items map to 1 FFM line (e.g. 19831287.38403)", () => {
+    const map = new Map([["item-1", { base: 7.5, ship: 2.41, total: 9.91 }]]);
+    reconcileInkhubLineCosts({
+      matchedIds: ["item-1"],
+      inkItemCount: 3,
+      lineCostByItemId: map,
+      orderTotalCents: 3249,
+      orderFulfillmentCents: 2450,
+      orderShippingCents: 799,
+    });
+    expect(map.get("item-1")).toEqual({ base: 24.5, ship: 7.99, total: 32.49 });
   });
 });
