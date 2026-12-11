@@ -251,20 +251,23 @@ export async function liftLowDesignToTop(
 
       const w = alphaInfo.width;
       const h = alphaInfo.height;
+      // Ignore 1-5 stray dust/anti-alias specks left by background removal at the top of 4200px PNGs,
+      // while still detecting even thin tips/distressed text (min 6 visible pixels on a 4200px row).
+      const minPixelsInRow = Math.max(4, Math.round(w * 0.0015));
       for (let y = 0; y < h; y++) {
         const rowStart = y * w;
         const rowEnd = rowStart + w;
-        let hasPixel = false;
+        let visibleCount = 0;
         for (let i = rowStart; i < rowEnd; i++) {
-          if (alphaData[i]! > 5) {
-            hasPixel = true;
-            break;
+          if (alphaData[i]! >= 25) {
+            visibleCount++;
+            if (visibleCount >= minPixelsInRow) {
+              firstNonEmptyRow = y;
+              break;
+            }
           }
         }
-        if (hasPixel) {
-          firstNonEmptyRow = y;
-          break;
-        }
+        if (firstNonEmptyRow < height) break;
       }
     } catch {
       return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
@@ -275,8 +278,8 @@ export async function liftLowDesignToTop(
       return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
     }
 
-    // Keep an 8px safety buffer above the first visible pixel so anti-aliased edges are never clipped
-    const shiftPx = Math.min(height - 1, Math.max(0, firstNonEmptyRow - 8));
+    // Keep a 12px safety buffer above the first visible row so thin strokes/anti-aliased edges are never clipped
+    const shiftPx = Math.min(height - 1, Math.max(0, firstNonEmptyRow - 12));
     if (shiftPx <= 0) {
       return { buffer: inputBuffer, lifted: false, shiftedPx: 0, width, height };
     }
