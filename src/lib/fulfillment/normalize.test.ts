@@ -91,6 +91,15 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
         qty: 2,
       },
     ]);
+    expect(parseInkhubSkus('Q1300-18" X 14" X 4.5"-NATURAL x1')).toEqual([
+      {
+        raw: 'Q1300-18" X 14" X 4.5"-NATURAL x1',
+        style: "Q1300",
+        color: "NATURAL",
+        size: '18" X 14" X 4.5"',
+        qty: 1,
+      },
+    ]);
   });
 
   it("parses Yanwen copy-paste tracking text and classifies USPS / Yanwen Express carriers", () => {
