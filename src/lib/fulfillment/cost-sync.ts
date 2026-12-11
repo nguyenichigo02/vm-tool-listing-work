@@ -211,6 +211,7 @@ export interface InkhubMatchableFfmItem {
   status: FfmItemStatus;
   factoryCode: string | null;
   costSource: string | null;
+  totalCost?: unknown;
   imageUrl: string | null;
 }
 
@@ -250,6 +251,19 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
     return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
   };
 
+  // Also allow an InkHub order to reclaim an uncosted item assigned to ANOTHER InkHub factory
+  // (e.g. Printify with `$ Thiếu!` on #TM39041 Row 4 White/2XL) when SKU or Color+Size matches
+  // EXACTLY, BEFORE falling back to a wrong-size color-only match (White/S).
+  const canReclaimUncostedInkhubFactory = (fi: T, inkSkuRaw: string): boolean => {
+    if (fi.status === FfmItemStatus.CANCELLED) return false;
+    if (!inkFactoryCode || !fi.factoryCode || fi.factoryCode === inkFactoryCode) return false;
+    if (NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+    if (fi.costSource === "MANUAL") return false;
+    const hasCost = fi.totalCost !== null && fi.totalCost !== undefined && Number(fi.totalCost) > 0;
+    if (hasCost) return false;
+    return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
+  };
+
   if (inkItems.length > 0 && ffmItems.length > 0) {
     for (let idx = 0; idx < inkItems.length; idx++) {
       const inkIt = inkItems[idx];
@@ -264,7 +278,17 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
           doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
       );
 
-      // 2. Reclaim an apparel item that was previously hijacked by MERCHIZE_API
+      // 2a. Exact SKU or Color+Size match on an uncosted item mis-routed to another InkHub factory
+      if (!match) {
+        match = ffmItems.find(
+          (fi) => !matchedSet.has(fi.id) && canReclaimUncostedInkhubFactory(fi, inkSkuRaw),
+        );
+        if (match) {
+          reclaimedIds.add(match.id);
+        }
+      }
+
+      // 2b. Reclaim an apparel item that was previously hijacked by MERCHIZE_API
       if (!match) {
         match = ffmItems.find(
           (fi) => !matchedSet.has(fi.id) && canReclaimMisassignedMerchize(fi, inkSkuRaw),
@@ -403,12 +427,15 @@ export function selectMerchizeTargetItems<
   return unassigned;
 }
 
-export function isOpenSplitTargetItem(fi: {
-  status: FfmItemStatus;
-  factoryCode: string | null;
-  totalCost: unknown;
-  factoryNote: string | null;
-}): boolean {
+export function isOpenSplitTargetItem(
+  fi: {
+    status: FfmItemStatus;
+    factoryCode: string | null;
+    totalCost: unknown;
+    factoryNote: string | null;
+  },
+  targetFactoryCode?: string | null,
+): boolean {
   if (fi.status === FfmItemStatus.CANCELLED) return false;
   if (
     fi.status === FfmItemStatus.NEW ||
@@ -418,14 +445,18 @@ export function isOpenSplitTargetItem(fi: {
   ) {
     return true;
   }
-  // Also eligible when Shopify/legacy sheet pre-filled TRACKING_UPDATED / FF_DONE
-  // on all lines of a split order while leaving factoryCode & totalCost empty
-  // (e.g. #TM38417 "The Stitcher Lady V-neck" with Azalea / L).
-  const hasNoFactory = !fi.factoryCode;
+  // Also eligible when an item is missing cost (`$ Thiếu!`), has no other split Order ID tag,
+  // and either has no factory yet OR is assigned to a non-conflicting InkHub factory
+  // (e.g. Printify / FF Done / $ Thiếu! on #TM39041 or unassigned TRACKING_UPDATED on #TM38417).
   const hasNoCost =
     fi.totalCost === null || fi.totalCost === undefined || Number(fi.totalCost) <= 0;
+  if (!hasNoCost) return false;
   const hasNoSplitTag = !fi.factoryNote || !/(?:Order ID|Đơn tách InkHub):/i.test(fi.factoryNote);
-  return hasNoFactory && hasNoCost && hasNoSplitTag;
+  if (!hasNoSplitTag) return false;
+  if (!fi.factoryCode) return true;
+  if (NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+  if (targetFactoryCode && fi.factoryCode !== targetFactoryCode) return false;
+  return true;
 }
 
 export function extractInkhubOrderCodes(raw: JsonRecord): string[] {
@@ -1133,7 +1164,7 @@ export async function syncInkhubLiveToFfm(params: {
           const eligibleOpen = (fi: (typeof parentOrder.items)[number]) => {
             if (matchedParentItemIds.has(fi.id)) return false;
             if (pass1MainTrackingByItemId.has(fi.id)) return false;
-            if (!isOpenSplitTargetItem(fi)) return false;
+            if (!isOpenSplitTargetItem(fi, factory?.code)) return false;
             if (
               fi.factoryCode &&
               factory &&
@@ -1145,6 +1176,26 @@ export async function syncInkhubLiveToFfm(params: {
             return true;
           };
 
+          // Also allow Pass 2 to reclaim an item that was NOT matched by Pass 1 in this run
+          // (e.g. #TM39041 Row 3 White/S wrongly given Beeful in an older sync) when the split
+          // order has an EXACT SKU / Color+Size match and the item is not locked to a non-InkHub
+          // factory or manual cost.
+          const canReclaimUnmatchedByPass1 = (fi: (typeof parentOrder.items)[number]) => {
+            if (matchedParentItemIds.has(fi.id)) return false;
+            if (pass1MainTrackingByItemId.has(fi.id)) return false;
+            if (fi.status === FfmItemStatus.CANCELLED) return false;
+            if (fi.costSource === "MANUAL") return false;
+            if (fi.factoryCode && NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+            if (
+              fi.factoryNote &&
+              /(?:Order ID|Đơn tách InkHub):/i.test(fi.factoryNote) &&
+              !fi.factoryNote.includes(splitNoteTag)
+            ) {
+              return false;
+            }
+            return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
+          };
+
           // 1. Existing tag on an item NOT claimed by Pass 1 main order
           let openMatch = parentOrder.items.find(
             (fi) =>
@@ -1154,11 +1205,16 @@ export async function syncInkhubLiveToFfm(params: {
               Boolean(fi.factoryNote?.includes(splitNoteTag)),
           );
 
-          // 2. Exact SKU or Color + Size match on an open item
+          // 2a. Exact SKU or Color + Size match on an open item
           if (!openMatch) {
             openMatch = parentOrder.items.find(
               (fi) => eligibleOpen(fi) && doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
             );
+          }
+
+          // 2b. Exact SKU or Color + Size match reclaiming a stale Pass-1-unmatched InkHub item
+          if (!openMatch) {
+            openMatch = parentOrder.items.find((fi) => canReclaimUnmatchedByPass1(fi));
           }
 
           // 3. Color-only match on an open item (handles customer size change on split order, e.g. S -> 2XL)
