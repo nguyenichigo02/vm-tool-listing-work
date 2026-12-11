@@ -164,14 +164,39 @@ describe("Merchize direct order matching (e.g. #RK-42996-44453 | #TM39329*)", ()
     ).toBe(true);
   });
 
-  it("resolves Merchize store Base URL to /order/external/orders/list automatically", () => {
+  it("extracts official Merchize list-orders-invoice fulfillment_cost + charges - refunds", () => {
+    const invoice = {
+      code: "RK-42996-44453",
+      external_number: "#TM39329*",
+      fulfillment_cost: {
+        fulfillment_cost: 23.45,
+        shipping_cost: 14.23,
+        amount: 38.97,
+        status: "paid",
+        paid_at: "2026-12-11T05:00:00.000Z",
+      },
+      fulfillment_charge: [{ amount: 1.0 }],
+      fulfillment_refund: [{ amount: 0.5 }],
+    };
+
+    expect(extractMerchizeOrderCosts(invoice)).toEqual({
+      base: 23.45,
+      shipping: 14.23,
+      total: 39.47,
+    });
+    expect(isMerchizeOrderFulfilled(invoice)).toBe(true);
+  });
+
+  it("resolves Merchize store Base URL to /order/external/orders/list-orders-invoice automatically", () => {
     expect(resolveMerchizeOrdersListUrl("https://bo-group-1-1.merchize.com/jtm8idz/bo-api")).toBe(
-      "https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list",
+      "https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list-orders-invoice",
     );
     expect(
       resolveMerchizeOrdersListUrl(
         "https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list/",
       ),
-    ).toBe("https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list");
+    ).toBe(
+      "https://bo-group-1-1.merchize.com/jtm8idz/bo-api/order/external/orders/list-orders-invoice",
+    );
   });
 });

@@ -1077,6 +1077,20 @@ export function extractMerchizeOrderCosts(mo: JsonRecord): {
       ? asRec(mo.fulfillment_cost)
       : {};
 
+  const charges = sumMerchizeAdjustments(mo.fulfillment_charge);
+  const refunds = sumMerchizeAdjustments(mo.fulfillment_refund);
+
+  // Official Merchize list-orders-invoice response:
+  // { fulfillment_cost: { fulfillment_cost, shipping_cost, amount, status, paid_at }, fulfillment_charge: [...], fulfillment_refund: [...] }
+  const fcAmount = parseMoney(fcObj.amount as string | number | null);
+  const fcBase = parseMoney(fcObj.fulfillment_cost as string | number | null);
+  const fcShip = parseMoney(fcObj.shipping_cost as string | number | null);
+
+  if (fcAmount !== null) {
+    const total = Math.round((fcAmount + charges - refunds) * 100) / 100;
+    return { base: fcBase, shipping: fcShip, total: Math.max(0, total) };
+  }
+
   const totalRaw =
     mo.total_fulfillment_cost ??
     billing.total_fulfillment_cost ??
@@ -1101,7 +1115,7 @@ export function extractMerchizeOrderCosts(mo: JsonRecord): {
     mo.total_shipping_cost ??
     billing.total_shipping_cost ??
     billing.shipping_cost ??
-    fcObj.shipping_cost ??
+    fcShip ??
     mo.shipping_cost ??
     mo.shipping_fee;
 
@@ -1124,7 +1138,8 @@ export function extractMerchizeOrderCosts(mo: JsonRecord): {
 
   let total = parseMoney(totalRaw as string | number | null);
   if ((total === null || total <= 0) && (base !== null || shipping !== null)) {
-    total = Math.round(((base ?? 0) + (shipping ?? 0) + tax + surcharge) * 100) / 100;
+    total =
+      Math.round(((base ?? 0) + (shipping ?? 0) + tax + surcharge + charges - refunds) * 100) / 100;
   }
 
   const resolvedBase =
@@ -1188,6 +1203,10 @@ export function isMerchizeOrderCancelled(mo: JsonRecord): boolean {
 
 export function isMerchizeOrderFulfilled(mo: JsonRecord): boolean {
   if (isMerchizeOrderCancelled(mo)) return false;
+  const fcObj =
+    mo.fulfillment_cost && typeof mo.fulfillment_cost === "object"
+      ? asRec(mo.fulfillment_cost)
+      : {};
   const doneSet = new Set([
     "fulfilled",
     "pushed",
@@ -1205,8 +1224,10 @@ export function isMerchizeOrderFulfilled(mo: JsonRecord): boolean {
   ]);
   const s1 = normText(asStr(mo.fulfillment_status));
   const s2 = normText(asStr(mo.status));
-  const s3 = normText(asStr(mo.financial_status));
-  if (doneSet.has(s1) || doneSet.has(s2) || s3 === "paid") return true;
+  const s3 = normText(asStr(mo.financial_status ?? fcObj.status));
+  if (doneSet.has(s1) || doneSet.has(s2) || doneSet.has(s3) || Boolean(asStr(fcObj.paid_at))) {
+    return true;
+  }
   if (extractMerchizeTracking(mo)) return true;
   if (Array.isArray(mo.fulfillments) && mo.fulfillments.length > 0) return true;
   const costs = extractMerchizeOrderCosts(mo);
@@ -1221,27 +1242,32 @@ function splitCentsEvenly(totalDollars: number, count: number): number[] {
   return Array.from({ length: count }, (_, idx) => (baseCents + (idx < remainder ? 1 : 0)) / 100);
 }
 
-function monthDateBounds(orderMonth: string): { fromIso: string; toIso: string } {
-  const [yStr, mStr] = orderMonth.split("-");
-  const y = Number(yStr) || new Date().getUTCFullYear();
-  const m = Number(mStr) || new Date().getUTCMonth() + 1;
-  const from = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0) - 3 * 24 * 60 * 60 * 1000);
-  const to = new Date(Date.UTC(y, m, 1, 0, 0, 0) + 3 * 24 * 60 * 60 * 1000);
-  return { fromIso: from.toISOString(), toIso: to.toISOString() };
-}
-
 export const DEFAULT_MERCHIZE_BASE_URL = "https://bo-group-1-1.merchize.com/jtm8idz/bo-api";
 
 /**
  * Accepts either a Merchize store Base URL (e.g. "https://bo-group-1-1.merchize.com/jtm8idz/bo-api")
- * or a full endpoint URL (".../order/external/orders/list") and resolves the orders list URL.
+ * or a full endpoint URL (".../order/external/orders/list-orders-invoice") and resolves the invoice API URL.
  */
 export function resolveMerchizeOrdersListUrl(rawUrl?: string | null): string {
   const cleaned = (rawUrl?.trim() || DEFAULT_MERCHIZE_BASE_URL).replace(/\/+$/, "");
-  if (/\/(orders\/list|list-detail|orders\/search)$/i.test(cleaned)) {
+  if (/\/list-orders-invoice$/i.test(cleaned)) {
     return cleaned;
   }
-  return `${cleaned}/order/external/orders/list`;
+  const baseOnly = cleaned.replace(/\/order\/external\/orders\/list$/i, "");
+  return `${baseOnly}/order/external/orders/list-orders-invoice`;
+}
+
+export function isMerchizeOrderCode(codeNorm: string): boolean {
+  return /^[A-Z]{2}-\d{3,}-\d{3,}$/.test(codeNorm);
+}
+
+function sumMerchizeAdjustments(arr: unknown): number {
+  if (!Array.isArray(arr)) return 0;
+  return arr.reduce<number>((sum, entry) => {
+    const rec = asRec(entry);
+    const val = parseMoney((rec.amount ?? rec.value) as string | number | null);
+    return sum + (val ?? 0);
+  }, 0);
 }
 
 /**
@@ -1419,14 +1445,15 @@ export async function syncMerchizeCostsFromApi(params: {
         return [];
       };
 
-      // Fetch Merchize orders by date range (catches direct/manual orders whose Merchize
-      // code is RK-xxxxx while Shopify order #TM39329 is in external_number or recipient)
+      // Query Merchize official invoice API:
+      // POST {base}/order/external/orders/list-orders-invoice
+      // payload: { orders: [{ code, external_number, identifier }] } in batches of 25
       const fetchedOrders: JsonRecord[] = [];
       const seenMerchizeKey = new Set<string>();
       const pushUniqueOrders = (list: JsonRecord[]) => {
         for (const mo of list) {
           const idKey =
-            asStr(mo.id ?? mo._id ?? mo.code ?? mo.external_number) ||
+            asStr(mo.code ?? mo.id ?? mo._id ?? mo.external_number) ||
             JSON.stringify(mo).slice(0, 80);
           if (seenMerchizeKey.has(idKey)) continue;
           seenMerchizeKey.add(idKey);
@@ -1434,9 +1461,22 @@ export async function syncMerchizeCostsFromApi(params: {
         }
       };
 
-      const { fromIso, toIso } = monthDateBounds(params.orderMonth);
-      let dateRangeWorked = false;
-      for (let page = 1; page <= 15; page++) {
+      for (let i = 0; i < orderCodes.length; i += 25) {
+        const chunk = orderCodes.slice(i, i + 25);
+        const ordersPayload: Array<{
+          code: string;
+          external_number: string;
+          identifier: string;
+        }> = [];
+        for (const k of chunk) {
+          if (isMerchizeOrderCode(k)) {
+            ordersPayload.push({ code: k, external_number: "", identifier: "" });
+          } else {
+            ordersPayload.push({ code: "", external_number: k, identifier: "" });
+            ordersPayload.push({ code: "", external_number: `#${k}`, identifier: "" });
+          }
+        }
+
         const resp = await fetch(baseUrl, {
           method: "POST",
           headers: {
@@ -1444,57 +1484,24 @@ export async function syncMerchizeCostsFromApi(params: {
             "Content-Type": "application/json",
             Accept: "application/json",
           },
-          body: JSON.stringify({
-            limit: 100,
-            page,
-            offset: (page - 1) * 100,
-            created_from: fromIso,
-            created_to: toIso,
-            from_date: fromIso,
-            to_date: toIso,
-          }),
+          body: JSON.stringify({ orders: ordersPayload }),
         });
 
+        if (resp.status === 401 || resp.status === 403) {
+          throw new Error(
+            `Merchize từ chối token (HTTP ${resp.status}) — token có thể đã hết hạn, vui lòng dán Access Token mới trong tab Cấu hình.`,
+          );
+        }
         if (!resp.ok) {
-          if (page === 1) break;
           const text = await resp.text();
           throw new Error(`Merchize API lỗi (${resp.status}): ${text.slice(0, 200)}`);
         }
 
         const payload = asRec(await resp.json());
-        const list = extractOrdersArray(payload);
-        dateRangeWorked = true;
-        pushUniqueOrders(list);
-        if (list.length < 100) break;
-      }
-
-      // Fallback: query explicitly by orderCodes / external_numbers in chunks of 50
-      if (!dateRangeWorked || fetchedOrders.length === 0) {
-        for (let i = 0; i < orderCodes.length; i += 50) {
-          const chunk = orderCodes.slice(i, i + 50);
-          const hashChunk = chunk.map((c) => `#${c}`);
-          const resp = await fetch(baseUrl, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json",
-              Accept: "application/json",
-            },
-            body: JSON.stringify({
-              codes: chunk,
-              external_numbers: [...chunk, ...hashChunk],
-              limit: 100,
-            }),
-          });
-
-          if (!resp.ok) {
-            const text = await resp.text();
-            throw new Error(`Merchize API lỗi (${resp.status}): ${text.slice(0, 200)}`);
-          }
-
-          const payload = asRec(await resp.json());
-          pushUniqueOrders(extractOrdersArray(payload));
+        if (payload.success === false) {
+          throw new Error(`Merchize API: ${asStr(payload.message) || "request failed"}`);
         }
+        pushUniqueOrders(extractOrdersArray(payload));
       }
 
       for (const mo of fetchedOrders) {
