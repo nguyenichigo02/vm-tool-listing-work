@@ -1814,11 +1814,23 @@ export async function syncMerchizeCostsFromApi(params: {
         string,
         { order: (typeof candidates)[number]["order"]; items: typeof candidates }
       >();
+      const addByCode = (codeKey: string, item: (typeof candidates)[number]) => {
+        if (!codeKey) return;
+        const list = byOrderCode.get(codeKey) ?? [];
+        if (!list.some((x) => x.id === item.id)) {
+          list.push(item);
+          byOrderCode.set(codeKey, list);
+        }
+      };
+
       for (const item of candidates) {
-        const key = item.order.orderCodeNorm;
-        const list = byOrderCode.get(key) ?? [];
-        list.push(item);
-        byOrderCode.set(key, list);
+        addByCode(item.order.orderCodeNorm, item);
+        // Also index any Merchize order code explicitly noted on the order's items
+        // (e.g. "Order ID: RK-68893-77575") so direct code lookups always resolve back to the parent order.
+        const notedCodes = (item.factoryNote ?? "").match(/\b[A-Z]{2}-\d{3,}-\d{3,}\b/g) ?? [];
+        for (const mc of notedCodes) {
+          addByCode(mc.toUpperCase(), item);
+        }
 
         const existing = ordersById.get(item.order.id);
         if (existing) {
@@ -1828,7 +1840,7 @@ export async function syncMerchizeCostsFromApi(params: {
         }
       }
 
-      const orderCodes = [...byOrderCode.keys()];
+      const orderCodes = [...new Set(candidates.map((c) => c.order.orderCodeNorm))];
       queriedOrders = orderCodes.length;
 
       const extractOrdersArray = (payload: JsonRecord): JsonRecord[] => {
@@ -1870,17 +1882,29 @@ export async function syncMerchizeCostsFromApi(params: {
       };
 
       for (const k of orderCodes) {
+        const orderItems = byOrderCode.get(k) ?? [];
+        const hasUncostedMerchizeOrSpecialty = orderItems.some(
+          (it) =>
+            (it.totalCost === null || Number(it.totalCost) <= 0) &&
+            (it.factoryCode === "MERCHIZE" ||
+              (it.factoryCode === null && isMerchizeSpecialtyItem(it))),
+        );
+
         if (isMerchizeOrderCode(k)) {
           pushPayload(k, "");
         } else {
           pushPayload("", k);
           pushPayload("", `#${k}`);
-          pushPayload("", `${k}re`);
-          pushPayload("", `#${k}re`);
-          pushPayload("", `#${k}re*`);
+          // Only query `re` / `re*` reship/split variants for orders that actually have
+          // uncosted Merchize or Merchize-specialty items (e.g. #TM38421 -> #TM38421re*)
+          if (hasUncostedMerchizeOrSpecialty) {
+            pushPayload("", `${k}re`);
+            pushPayload("", `#${k}re`);
+            pushPayload("", `${k}re*`);
+            pushPayload("", `#${k}re*`);
+          }
         }
         // Also query any Merchize order code explicitly noted on the order's items (e.g. Order ID: RK-68893-77575)
-        const orderItems = byOrderCode.get(k) ?? [];
         for (const it of orderItems) {
           const notedCodes = (it.factoryNote ?? "").match(/\b[A-Z]{2}-\d{3,}-\d{3,}\b/g) ?? [];
           for (const mc of notedCodes) {
@@ -1889,9 +1913,12 @@ export async function syncMerchizeCostsFromApi(params: {
         }
       }
 
-      for (let i = 0; i < ordersPayloadAll.length; i += 50) {
-        const ordersPayload = ordersPayloadAll.slice(i, i + 50);
+      const batches: Array<typeof ordersPayloadAll> = [];
+      for (let i = 0; i < ordersPayloadAll.length; i += 30) {
+        batches.push(ordersPayloadAll.slice(i, i + 30));
+      }
 
+      const fetchBatch = async (ordersPayload: typeof ordersPayloadAll) => {
         const resp = await fetch(baseUrl, {
           method: "POST",
           headers: {
@@ -1916,7 +1943,15 @@ export async function syncMerchizeCostsFromApi(params: {
         if (payload.success === false) {
           throw new Error(`Merchize API: ${asStr(payload.message) || "request failed"}`);
         }
-        pushUniqueOrders(extractOrdersArray(payload));
+        return extractOrdersArray(payload);
+      };
+
+      // Run up to 3 Merchize API batch requests in parallel so large months complete well within timeout
+      for (let i = 0; i < batches.length; i += 3) {
+        const results = await Promise.all(batches.slice(i, i + 3).map(fetchBatch));
+        for (const list of results) {
+          pushUniqueOrders(list);
+        }
       }
 
       for (const mo of fetchedOrders) {

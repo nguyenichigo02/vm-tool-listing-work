@@ -247,9 +247,17 @@ export default function FulfillmentHubClient({
       if (r.merged?.mergedOrders > 0) {
         parts.push(`Gộp ${r.merged.mergedOrders} đơn tách`);
       }
+      const warnings: string[] = [];
+      if (r.inkhubError) warnings.push(`InkHub: ${r.inkhubError}`);
+      if (r.ckfError) warnings.push(`CKF: ${r.ckfError}`);
+      if (r.merchizeError) warnings.push(`Merchize: ${r.merchizeError}`);
+
       toast.success(
         `Đã tự động đối soát (${r.totalItemsUpdated} dòng cập nhật): ${parts.join(" · ") || "Không có thay đổi mới"}.`,
       );
+      if (warnings.length > 0) {
+        toast.error(`Cảnh báo lỗi nguồn sync: ${warnings.join(" | ")}`);
+      }
       await loadOrders();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi đối soát tự động");
