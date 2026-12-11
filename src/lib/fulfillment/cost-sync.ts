@@ -755,6 +755,10 @@ export async function syncInkhubLiveToFfm(params: {
       let itemsUpdated = 0;
       let costsUpdated = 0;
       let missingItemFlagged = 0;
+      // Track items matched by main NORMAL orders in Pass 1 (with their main tracking)
+      // so Pass 2 split orders (e.g. 19831287.38818 on #TM38944) never collide with
+      // or overwrite an item already fulfilled by the main order when another open item exists.
+      const pass1MainTrackingByItemId = new Map<string, string>();
       const splitCandidates: Array<{
         mappedStore: string | null;
         primaryCode: string;
@@ -867,6 +871,9 @@ export async function syncInkhubLiveToFfm(params: {
             for (const item of ffmOrder.items) {
               if (!matchedIds.has(item.id)) continue;
               if (item.status === FfmItemStatus.CANCELLED) continue;
+              if (ffmOrder.orderKind === FfmOrderKind.NORMAL && !isManualDotOrder) {
+                pass1MainTrackingByItemId.set(item.id, tracking);
+              }
 
               const isReclaimed = reclaimedIds.has(item.id);
               const hasExistingCost = item.totalCost !== null && Number(item.totalCost) > 0;
@@ -1099,32 +1106,82 @@ export async function syncInkhubLiveToFfm(params: {
         >();
         const splitMockupByItemId = new Map<string, string>();
 
+        const openItemsOnParent = parentOrder.items.filter(
+          (fi) =>
+            isOpenSplitTargetItem(fi) &&
+            !pass1MainTrackingByItemId.has(fi.id) &&
+            !(
+              fi.factoryCode &&
+              factory &&
+              fi.factoryCode !== factory.code &&
+              NON_INKHUB_FACTORIES.has(fi.factoryCode)
+            ),
+        );
+
+        // If a previous sync wrongly tagged `Order ID: <split>` onto an item that Pass 1
+        // JUST matched to the main order (e.g. #TM38944 Row 5) while an open item (Row 6)
+        // is still waiting, relocate the split order to the open item and clean the stale tag!
+        const staleTaggedItemsToClean: Array<(typeof parentOrder.items)[number]> = [];
+
         for (let idx = 0; idx < inkItems.length; idx++) {
           const inkIt = inkItems[idx];
           const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
+          const inkSkuNorm = normText(inkSkuRaw);
           const lineCost = normalizedCosts.lines[idx];
           const mockupUrl = extractInkhubItemMockup(inkIt);
 
-          const openMatch =
-            parentOrder.items.find(
+          const eligibleOpen = (fi: (typeof parentOrder.items)[number]) => {
+            if (matchedParentItemIds.has(fi.id)) return false;
+            if (pass1MainTrackingByItemId.has(fi.id)) return false;
+            if (!isOpenSplitTargetItem(fi)) return false;
+            if (
+              fi.factoryCode &&
+              factory &&
+              fi.factoryCode !== factory.code &&
+              NON_INKHUB_FACTORIES.has(fi.factoryCode)
+            ) {
+              return false;
+            }
+            return true;
+          };
+
+          // 1. Existing tag on an item NOT claimed by Pass 1 main order
+          let openMatch = parentOrder.items.find(
+            (fi) =>
+              !matchedParentItemIds.has(fi.id) &&
+              !pass1MainTrackingByItemId.has(fi.id) &&
+              fi.status !== FfmItemStatus.CANCELLED &&
+              Boolean(fi.factoryNote?.includes(splitNoteTag)),
+          );
+
+          // 2. Exact SKU or Color + Size match on an open item
+          if (!openMatch) {
+            openMatch = parentOrder.items.find(
+              (fi) => eligibleOpen(fi) && doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
+            );
+          }
+
+          // 3. Color-only match on an open item (handles customer size change on split order, e.g. S -> 2XL)
+          if (!openMatch && inkSkuNorm) {
+            openMatch = parentOrder.items.find(
+              (fi) => eligibleOpen(fi) && Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)),
+            );
+          }
+
+          // 4. Single-open-item fallback when the remaining open count matches the split order item count
+          if (!openMatch && openItemsOnParent.length === inkItems.length) {
+            openMatch = parentOrder.items.find((fi) => eligibleOpen(fi));
+          }
+
+          // 5. Last resort: existing tag even if also in Pass 1 (only when NO open items remain)
+          if (!openMatch && openItemsOnParent.length === 0) {
+            openMatch = parentOrder.items.find(
               (fi) =>
                 !matchedParentItemIds.has(fi.id) &&
                 fi.status !== FfmItemStatus.CANCELLED &&
                 Boolean(fi.factoryNote?.includes(splitNoteTag)),
-            ) ??
-            parentOrder.items.find((fi) => {
-              if (matchedParentItemIds.has(fi.id)) return false;
-              if (!isOpenSplitTargetItem(fi)) return false;
-              if (
-                fi.factoryCode &&
-                factory &&
-                fi.factoryCode !== factory.code &&
-                NON_INKHUB_FACTORIES.has(fi.factoryCode)
-              ) {
-                return false;
-              }
-              return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
-            });
+            );
+          }
 
           if (openMatch) {
             matchedParentItemIds.add(openMatch.id);
@@ -1138,6 +1195,42 @@ export async function syncInkhubLiveToFfm(params: {
                 total: centsToDollars(lineCost.totalCents),
               });
             }
+          }
+        }
+
+        // Clean any stale `Order ID: <cand.primaryCode>` tag from Pass-1-matched items when
+        // Pass 2 successfully relocated this split order onto the real open item(s).
+        if (matchedParentItemIds.size > 0) {
+          for (const fi of parentOrder.items) {
+            if (
+              !matchedParentItemIds.has(fi.id) &&
+              pass1MainTrackingByItemId.has(fi.id) &&
+              fi.factoryNote?.includes(splitNoteTag)
+            ) {
+              staleTaggedItemsToClean.push(fi);
+            }
+          }
+          for (const stale of staleTaggedItemsToClean) {
+            const escaped = splitNoteTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const cleaned = (stale.factoryNote ?? "")
+              .replace(new RegExp(`(?:^|\\s*\\|\\s*)${escaped}(?=\\s*\\||$)`, "g"), "")
+              .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+              .replace(/\s*\|\s*\|\s*/g, " | ")
+              .trim();
+            const mainTracking = pass1MainTrackingByItemId.get(stale.id) || null;
+            await prisma.ffmOrderItem.update({
+              where: { id: stale.id },
+              data: {
+                factoryNote: cleaned || null,
+                ...(mainTracking && stale.trackingNumber !== mainTracking
+                  ? { trackingNumber: mainTracking }
+                  : {}),
+                updatedBy: params.userId,
+                version: { increment: 1 },
+              },
+            });
+            stale.factoryNote = cleaned || null;
+            if (mainTracking) stale.trackingNumber = mainTracking;
           }
         }
 
