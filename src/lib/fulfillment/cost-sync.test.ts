@@ -3,7 +3,13 @@ import {
   doesInkhubSkuMatchFfmItem,
   extractInkhubOrderCodes,
   extractInkhubRecipient,
+  extractMerchizeOrderCosts,
+  extractMerchizeOrderIdentifiers,
+  extractMerchizeRecipient,
+  extractMerchizeTracking,
   isInkhubOrderFulfilledStatus,
+  isMerchizeOrderCancelled,
+  isMerchizeOrderFulfilled,
   isSameRecipientForSplitOrder,
 } from "./cost-sync";
 
@@ -91,5 +97,69 @@ describe("split-order matching (e.g. #TM39231 + 19831287.38989)", () => {
         size: "L",
       }),
     ).toBe(false);
+  });
+});
+
+describe("Merchize direct order matching (e.g. #RK-42996-44453 | #TM39329*)", () => {
+  it("extracts Merchize code and normalizes external_number stripping # and trailing *", () => {
+    const ids = extractMerchizeOrderIdentifiers({
+      code: "RK-42996-44453",
+      external_number: "#TM39329*",
+    });
+    expect(ids.merchizeCode).toBe("RK-42996-44453");
+    expect(ids.matchCodes).toEqual(["TM39329", "RK-42996-44453"]);
+  });
+
+  it("extracts nested billing summary costs and tracking from fulfillments", () => {
+    const mo = {
+      code: "RK-42996-44453",
+      external_number: "#TM39329*",
+      status: "open",
+      financial_status: "paid",
+      fulfillment_status: "fulfilled",
+      billing_summary: {
+        total_fulfillment_cost: 38.97,
+        total_base_cost: 23.45,
+        total_shipping_cost: 14.23,
+        total_import_tax: 0.4,
+        total_shipping_peak_season_surcharge: 0.9,
+      },
+      fulfillments: [
+        {
+          code: "RK-42996-44453-F1",
+          tracking_info: { number: "9200190415641404056780" },
+        },
+      ],
+    };
+
+    expect(extractMerchizeOrderCosts(mo)).toEqual({
+      base: 23.45,
+      shipping: 14.23,
+      total: 38.97,
+    });
+    expect(extractMerchizeTracking(mo)).toBe("9200190415641404056780");
+    expect(isMerchizeOrderFulfilled(mo)).toBe(true);
+    expect(isMerchizeOrderCancelled(mo)).toBe(false);
+  });
+
+  it("matches Merchize direct order to parent Shopify order by recipient fallback", () => {
+    const rec = extractMerchizeRecipient({
+      shipping_address: {
+        full_name: "Paula Perry",
+        address1: "10525 Lipan Trail",
+        city: "Fort Worth",
+        province: "TX",
+        zip: "76108",
+        phone: "+1 817-980-3976",
+      },
+    });
+    expect(
+      isSameRecipientForSplitOrder(rec, {
+        customerName: "Paula Perry",
+        zip: "76108",
+        phone: "8179803976",
+        address1: "10525 Lipan Trail",
+      }),
+    ).toBe(true);
   });
 });

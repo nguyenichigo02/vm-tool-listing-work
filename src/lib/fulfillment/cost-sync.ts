@@ -1018,6 +1018,223 @@ export async function syncCkfCostsFromSheet(params: {
  * 3. Sync Merchize orders & costs from both Merchize Google Sheet (Whole Order tab)
  *    and Merchize Direct API (if token is configured).
  */
+export interface MerchizeOrderIdentifiers {
+  merchizeCode: string;
+  matchCodes: string[];
+}
+
+function normalizeMerchizeRefCode(raw: string): string {
+  return normalizeOrderCode(raw.replace(/\*+$/g, "").trim());
+}
+
+/**
+ * Extracts Merchize's own order code (e.g. "RK-42996-44453") AND all normalized
+ * reference/external order codes (e.g. "#TM39329*" -> "TM39329") so direct
+ * Merchize orders match their parent Shopify order in FFM Master.
+ */
+export function extractMerchizeOrderIdentifiers(mo: JsonRecord): MerchizeOrderIdentifiers {
+  const meta = asRec(mo.metadata);
+  const merchizeCode = asStr(mo.code ?? mo.order_number ?? mo.order_code);
+  const rawCandidates = [
+    mo.external_number,
+    mo.external_id,
+    mo.identifier,
+    mo.reference_code,
+    mo.shopify_order_name,
+    meta.external_number,
+    meta.order_name,
+    meta.label,
+    mo.order_number,
+    mo.code,
+    mo.order_code,
+    mo.name,
+  ];
+  const seen = new Set<string>();
+  const matchCodes: string[] = [];
+  for (const c of rawCandidates) {
+    const raw = asStr(c);
+    if (!raw) continue;
+    // Handle combined labels like "#RK-42996-44453 | #TM39329*"
+    for (const part of raw.split("|")) {
+      const norm = normalizeMerchizeRefCode(part);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        matchCodes.push(norm);
+      }
+    }
+  }
+  return { merchizeCode, matchCodes };
+}
+
+export function extractMerchizeOrderCosts(mo: JsonRecord): {
+  base: number | null;
+  shipping: number | null;
+  total: number | null;
+} {
+  const billing = asRec(mo.billing_summary ?? mo.cost_summary ?? mo.invoice);
+  const fcObj =
+    mo.fulfillment_cost && typeof mo.fulfillment_cost === "object"
+      ? asRec(mo.fulfillment_cost)
+      : {};
+
+  const totalRaw =
+    mo.total_fulfillment_cost ??
+    billing.total_fulfillment_cost ??
+    billing.total ??
+    fcObj.total ??
+    (typeof mo.fulfillment_cost === "number" || typeof mo.fulfillment_cost === "string"
+      ? mo.fulfillment_cost
+      : null) ??
+    mo.total_cost ??
+    mo.total_price ??
+    mo.total;
+
+  const baseRaw =
+    mo.total_base_cost ??
+    billing.total_base_cost ??
+    billing.base_cost ??
+    fcObj.base_cost ??
+    mo.base_cost ??
+    mo.subtotal;
+
+  const shippingRaw =
+    mo.total_shipping_cost ??
+    billing.total_shipping_cost ??
+    billing.shipping_cost ??
+    fcObj.shipping_cost ??
+    mo.shipping_cost ??
+    mo.shipping_fee;
+
+  const taxRaw =
+    mo.total_import_tax ??
+    billing.total_import_tax ??
+    billing.import_tax ??
+    mo.import_tax ??
+    fcObj.tax;
+  const surchargeRaw =
+    mo.total_shipping_peak_season_surcharge ??
+    billing.total_shipping_peak_season_surcharge ??
+    billing.peak_season_surcharge ??
+    mo.peak_season_surcharge;
+
+  const base = parseMoney(baseRaw as string | number | null);
+  const shipping = parseMoney(shippingRaw as string | number | null);
+  const tax = parseMoney(taxRaw as string | number | null) ?? 0;
+  const surcharge = parseMoney(surchargeRaw as string | number | null) ?? 0;
+
+  let total = parseMoney(totalRaw as string | number | null);
+  if ((total === null || total <= 0) && (base !== null || shipping !== null)) {
+    total = Math.round(((base ?? 0) + (shipping ?? 0) + tax + surcharge) * 100) / 100;
+  }
+
+  const resolvedBase =
+    base ??
+    (total !== null && shipping !== null
+      ? Math.max(0, Math.round((total - shipping - tax - surcharge) * 100) / 100)
+      : null);
+
+  return { base: resolvedBase, shipping, total };
+}
+
+export function extractMerchizeTracking(mo: JsonRecord): string {
+  const direct = asStr(mo.tracking_number ?? mo.tracking_code ?? mo.tracking);
+  if (direct) return direct;
+
+  const lists = [mo.fulfillments, mo.packages, mo.shipments];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const rec = asRec(entry);
+      const info = asRec(rec.tracking_info ?? rec.tracking);
+      const num = asStr(
+        rec.tracking_number ??
+          rec.tracking_code ??
+          rec.trackingNumber ??
+          info.number ??
+          info.tracking_number ??
+          info.code,
+      );
+      if (num) return num;
+    }
+  }
+  return "";
+}
+
+export function extractMerchizeRecipient(mo: JsonRecord): InkhubRecipientInfo {
+  const addr = asRec(mo.shipping_address ?? mo.shipping_info ?? mo.buyer ?? mo.customer);
+  const firstName = asStr(addr.first_name ?? addr.firstName ?? mo.first_name);
+  const lastName = asStr(addr.last_name ?? addr.lastName ?? mo.last_name);
+  const fullName =
+    asStr(addr.full_name ?? addr.name ?? mo.shipping_name ?? mo.buyer_name ?? mo.customer_name) ||
+    `${firstName} ${lastName}`.trim();
+  const zipRaw = asStr(addr.zip ?? addr.postal_code ?? addr.zip_code ?? mo.zip);
+  const phoneRaw = asStr(addr.phone ?? addr.phone_number ?? mo.phone);
+  const address1Raw = asStr(addr.address1 ?? addr.address_1 ?? addr.address ?? mo.address1);
+
+  return {
+    customerName: normText(fullName),
+    zip5: normalizeZip5(zipRaw),
+    phoneDigits: digitsOnly(phoneRaw),
+    address1: normText(address1Raw),
+  };
+}
+
+export function isMerchizeOrderCancelled(mo: JsonRecord): boolean {
+  const s1 = normText(asStr(mo.status));
+  const s2 = normText(asStr(mo.fulfillment_status));
+  const cancelled = new Set(["cancelled", "canceled", "refunded", "void", "voided"]);
+  return cancelled.has(s1) || cancelled.has(s2);
+}
+
+export function isMerchizeOrderFulfilled(mo: JsonRecord): boolean {
+  if (isMerchizeOrderCancelled(mo)) return false;
+  const doneSet = new Set([
+    "fulfilled",
+    "pushed",
+    "in_production",
+    "in-production",
+    "in production",
+    "printing",
+    "shipped",
+    "delivered",
+    "complete",
+    "completed",
+    "partially_fulfilled",
+    "partial",
+    "paid",
+  ]);
+  const s1 = normText(asStr(mo.fulfillment_status));
+  const s2 = normText(asStr(mo.status));
+  const s3 = normText(asStr(mo.financial_status));
+  if (doneSet.has(s1) || doneSet.has(s2) || s3 === "paid") return true;
+  if (extractMerchizeTracking(mo)) return true;
+  if (Array.isArray(mo.fulfillments) && mo.fulfillments.length > 0) return true;
+  const costs = extractMerchizeOrderCosts(mo);
+  return Boolean(costs.total && costs.total > 0);
+}
+
+function splitCentsEvenly(totalDollars: number, count: number): number[] {
+  if (count <= 1) return [Math.round(totalDollars * 100) / 100];
+  const totalCents = Math.round(totalDollars * 100);
+  const baseCents = Math.floor(totalCents / count);
+  const remainder = totalCents - baseCents * count;
+  return Array.from({ length: count }, (_, idx) => (baseCents + (idx < remainder ? 1 : 0)) / 100);
+}
+
+function monthDateBounds(orderMonth: string): { fromIso: string; toIso: string } {
+  const [yStr, mStr] = orderMonth.split("-");
+  const y = Number(yStr) || new Date().getUTCFullYear();
+  const m = Number(mStr) || new Date().getUTCMonth() + 1;
+  const from = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0) - 3 * 24 * 60 * 60 * 1000);
+  const to = new Date(Date.UTC(y, m, 1, 0, 0, 0) + 3 * 24 * 60 * 60 * 1000);
+  return { fromIso: from.toISOString(), toIso: to.toISOString() };
+}
+
+/**
+ * 3. Sync Merchize Direct API orders & costs (for orders fulfilled directly on Merchize,
+ *    not via InkHub — e.g. "#RK-42996-44453 | #TM39329*").
+ *    Also reconciles orders present on Merchize Whole Order sheet tabs.
+ */
 export async function syncMerchizeCostsFromApi(params: {
   tenantId: string;
   userId: string;
@@ -1130,7 +1347,9 @@ export async function syncMerchizeCostsFromApi(params: {
         "https://bo-group-1-2.merchize.com/bo-api/order/external/orders/list"
       ).replace(/\/$/, "");
 
-      // Find MERCHIZE items missing cost AND unassigned NEW items in target month
+      // Find candidate items in target month:
+      // - MERCHIZE items missing cost or tracking or not yet TRACKING_UPDATED
+      // - Unassigned NEW/ROUTED/PENDING items (direct Merchize orders like #TM39329)
       const candidates = await prisma.ffmOrderItem.findMany({
         where: {
           tenantId: params.tenantId,
@@ -1138,7 +1357,11 @@ export async function syncMerchizeCostsFromApi(params: {
           OR: [
             { factoryCode: "MERCHIZE", totalCost: null },
             { factoryCode: "MERCHIZE", totalCost: 0 },
-            { factoryCode: null, status: { in: [FfmItemStatus.NEW, FfmItemStatus.PENDING] } },
+            { factoryCode: "MERCHIZE", trackingNumber: null },
+            {
+              factoryCode: null,
+              status: { in: [FfmItemStatus.NEW, FfmItemStatus.ROUTED, FfmItemStatus.PENDING] },
+            },
           ],
           order: {
             tenantId: params.tenantId,
@@ -1147,6 +1370,7 @@ export async function syncMerchizeCostsFromApi(params: {
           },
         },
         include: { order: true },
+        orderBy: [{ lineIndex: "asc" }],
       });
 
       if (candidates.length === 0) {
@@ -1154,19 +1378,54 @@ export async function syncMerchizeCostsFromApi(params: {
       }
 
       const byOrderCode = new Map<string, typeof candidates>();
+      const ordersById = new Map<
+        string,
+        { order: (typeof candidates)[number]["order"]; items: typeof candidates }
+      >();
       for (const item of candidates) {
         const key = item.order.orderCodeNorm;
         const list = byOrderCode.get(key) ?? [];
         list.push(item);
         byOrderCode.set(key, list);
+
+        const existing = ordersById.get(item.order.id);
+        if (existing) {
+          existing.items.push(item);
+        } else {
+          ordersById.set(item.order.id, { order: item.order, items: [item] });
+        }
       }
 
       const orderCodes = [...byOrderCode.keys()];
       queriedOrders = orderCodes.length;
 
-      // Query in chunks of 50
-      for (let i = 0; i < orderCodes.length; i += 50) {
-        const chunk = orderCodes.slice(i, i + 50);
+      const extractOrdersArray = (payload: JsonRecord): JsonRecord[] => {
+        const dataRec = asRec(payload.data);
+        if (Array.isArray(dataRec.orders)) return dataRec.orders as JsonRecord[];
+        if (Array.isArray(dataRec.items)) return dataRec.items as JsonRecord[];
+        if (Array.isArray(payload.orders)) return payload.orders as JsonRecord[];
+        if (Array.isArray(payload.data)) return payload.data as JsonRecord[];
+        return [];
+      };
+
+      // Fetch Merchize orders by date range (catches direct/manual orders whose Merchize
+      // code is RK-xxxxx while Shopify order #TM39329 is in external_number or recipient)
+      const fetchedOrders: JsonRecord[] = [];
+      const seenMerchizeKey = new Set<string>();
+      const pushUniqueOrders = (list: JsonRecord[]) => {
+        for (const mo of list) {
+          const idKey =
+            asStr(mo.id ?? mo._id ?? mo.code ?? mo.external_number) ||
+            JSON.stringify(mo).slice(0, 80);
+          if (seenMerchizeKey.has(idKey)) continue;
+          seenMerchizeKey.add(idKey);
+          fetchedOrders.push(mo);
+        }
+      };
+
+      const { fromIso, toIso } = monthDateBounds(params.orderMonth);
+      let dateRangeWorked = false;
+      for (let page = 1; page <= 15; page++) {
         const resp = await fetch(baseUrl, {
           method: "POST",
           headers: {
@@ -1175,99 +1434,182 @@ export async function syncMerchizeCostsFromApi(params: {
             Accept: "application/json",
           },
           body: JSON.stringify({
-            codes: chunk,
             limit: 100,
+            page,
+            offset: (page - 1) * 100,
+            created_from: fromIso,
+            created_to: toIso,
+            from_date: fromIso,
+            to_date: toIso,
           }),
         });
 
         if (!resp.ok) {
+          if (page === 1) break;
           const text = await resp.text();
           throw new Error(`Merchize API lỗi (${resp.status}): ${text.slice(0, 200)}`);
         }
 
         const payload = asRec(await resp.json());
-        const dataRec = asRec(payload.data);
-        const ordersList = (
-          Array.isArray(dataRec.orders)
-            ? dataRec.orders
-            : Array.isArray(payload.orders)
-              ? payload.orders
-              : Array.isArray(payload.data)
-                ? payload.data
-                : []
-        ) as JsonRecord[];
+        const list = extractOrdersArray(payload);
+        dateRangeWorked = true;
+        pushUniqueOrders(list);
+        if (list.length < 100) break;
+      }
 
-        for (const mo of ordersList) {
-          const codeNorm = normalizeOrderCode(
-            asStr(mo.code ?? mo.external_number ?? mo.order_code ?? mo.name),
-          );
-          const items = byOrderCode.get(codeNorm);
-          if (!items || items.length === 0) continue;
+      // Fallback: query explicitly by orderCodes / external_numbers in chunks of 50
+      if (!dateRangeWorked || fetchedOrders.length === 0) {
+        for (let i = 0; i < orderCodes.length; i += 50) {
+          const chunk = orderCodes.slice(i, i + 50);
+          const hashChunk = chunk.map((c) => `#${c}`);
+          const resp = await fetch(baseUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              codes: chunk,
+              external_numbers: [...chunk, ...hashChunk],
+              limit: 100,
+            }),
+          });
 
-          const total = parseMoney(
-            (mo.fulfillment_cost ?? mo.total_cost ?? mo.total_price ?? mo.total) as
-              | string
-              | number
-              | null,
-          );
-          const shipping = parseMoney(
-            (mo.shipping_cost ?? mo.shipping_fee) as string | number | null,
-          );
-          const base =
-            parseMoney((mo.base_cost ?? mo.subtotal) as string | number | null) ??
-            (total !== null && shipping !== null
-              ? Math.max(0, Math.round((total - shipping) * 100) / 100)
-              : null);
-          const tracking = asStr(mo.tracking_number ?? mo.tracking_code ?? mo.tracking);
-
-          const hasCost = total !== null && total > 0;
-          const perTotal = hasCost ? Math.round((total / items.length) * 100) / 100 : null;
-          const perBase = base !== null ? Math.round((base / items.length) * 100) / 100 : null;
-          const perShip =
-            shipping !== null ? Math.round((shipping / items.length) * 100) / 100 : null;
-
-          for (const item of items) {
-            const shouldSetFactory = Boolean(merchizeFactory && !item.factoryCode);
-            const shouldSetTracking = Boolean(tracking && !item.trackingNumber);
-            const nextStatus =
-              tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
-                ? FfmItemStatus.TRACKING_UPDATED
-                : item.status === FfmItemStatus.NEW ||
-                    item.status === FfmItemStatus.ROUTED ||
-                    item.status === FfmItemStatus.PENDING
-                  ? FfmItemStatus.FF_DONE
-                  : item.status;
-            const shouldSetStatus = nextStatus !== item.status;
-            const shouldSetCost = Boolean(perTotal !== null && item.costSource !== "MANUAL");
-
-            if (!shouldSetFactory && !shouldSetStatus && !shouldSetTracking && !shouldSetCost) {
-              continue;
-            }
-
-            await prisma.ffmOrderItem.update({
-              where: { id: item.id },
-              data: {
-                ...(shouldSetFactory && merchizeFactory
-                  ? { factoryId: merchizeFactory.id, factoryCode: merchizeFactory.code }
-                  : {}),
-                ...(shouldSetStatus ? { status: nextStatus } : {}),
-                ...(shouldSetTracking ? { trackingNumber: tracking } : {}),
-                ...(shouldSetCost && perTotal !== null
-                  ? {
-                      baseCost: perBase,
-                      shippingCost: perShip,
-                      totalCost: perTotal,
-                      costSource: "MERCHIZE_API",
-                      costUpdatedAt: new Date(),
-                    }
-                  : {}),
-                updatedBy: params.userId,
-                version: { increment: 1 },
-              },
-            });
-            itemsUpdated += 1;
-            if (shouldSetCost) costsUpdated += 1;
+          if (!resp.ok) {
+            const text = await resp.text();
+            throw new Error(`Merchize API lỗi (${resp.status}): ${text.slice(0, 200)}`);
           }
+
+          const payload = asRec(await resp.json());
+          pushUniqueOrders(extractOrdersArray(payload));
+        }
+      }
+
+      for (const mo of fetchedOrders) {
+        if (isMerchizeOrderCancelled(mo)) continue;
+
+        const { merchizeCode, matchCodes } = extractMerchizeOrderIdentifiers(mo);
+
+        // Tier 1: Match by external_number / reference / code (e.g. "#TM39329*" -> "TM39329")
+        let matchedItems: typeof candidates | undefined;
+        for (const c of matchCodes) {
+          const found = byOrderCode.get(c);
+          if (found && found.length > 0) {
+            matchedItems = found;
+            break;
+          }
+        }
+
+        // Tier 2: Fallback match by recipient name + zip5 / phone / address1
+        if (!matchedItems) {
+          const recipient = extractMerchizeRecipient(mo);
+          if (recipient.customerName) {
+            for (const entry of ordersById.values()) {
+              if (
+                isSameRecipientForSplitOrder(recipient, {
+                  customerName: entry.order.customerName,
+                  zip: entry.order.zip,
+                  phone: entry.order.phone,
+                  address1: entry.order.address1,
+                })
+              ) {
+                matchedItems = entry.items;
+                break;
+              }
+            }
+          }
+        }
+
+        if (!matchedItems || matchedItems.length === 0) continue;
+
+        const costs = extractMerchizeOrderCosts(mo);
+        const tracking = extractMerchizeTracking(mo);
+        const isDone = isMerchizeOrderFulfilled(mo);
+        const parentCodeNorm = matchedItems[0].order.orderCodeNorm;
+        const cleanMerchizeId =
+          merchizeCode && normalizeMerchizeRefCode(merchizeCode) !== parentCodeNorm
+            ? merchizeCode.replace(/^#/, "")
+            : "";
+        const orderIdTag = cleanMerchizeId ? `Order ID: ${cleanMerchizeId}` : "";
+
+        const hasCost = costs.total !== null && costs.total > 0;
+        const perTotals =
+          hasCost && costs.total !== null ? splitCentsEvenly(costs.total, matchedItems.length) : [];
+        const perBases =
+          costs.base !== null ? splitCentsEvenly(costs.base, matchedItems.length) : [];
+        const perShips =
+          costs.shipping !== null ? splitCentsEvenly(costs.shipping, matchedItems.length) : [];
+
+        for (let idx = 0; idx < matchedItems.length; idx++) {
+          const item = matchedItems[idx];
+          const perTotal = hasCost ? (perTotals[idx] ?? null) : null;
+          const perBase = costs.base !== null ? (perBases[idx] ?? null) : null;
+          const perShip = costs.shipping !== null ? (perShips[idx] ?? null) : null;
+
+          const shouldSetFactory = Boolean(merchizeFactory && !item.factoryCode);
+          const shouldSetTracking = Boolean(tracking && !item.trackingNumber);
+          const nextStatus =
+            tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
+              ? FfmItemStatus.TRACKING_UPDATED
+              : isDone &&
+                  (item.status === FfmItemStatus.NEW ||
+                    item.status === FfmItemStatus.ROUTED ||
+                    item.status === FfmItemStatus.PENDING)
+                ? FfmItemStatus.FF_DONE
+                : shouldSetFactory && item.status === FfmItemStatus.NEW
+                  ? FfmItemStatus.ROUTED
+                  : item.status;
+          const shouldSetStatus = nextStatus !== item.status;
+          const shouldSetCost = Boolean(perTotal !== null && item.costSource !== "MANUAL");
+
+          const existingNote = item.factoryNote ?? "";
+          const shouldSetNote = Boolean(orderIdTag && !existingNote.includes(orderIdTag));
+          const nextNote = shouldSetNote
+            ? existingNote
+              ? `${orderIdTag} | ${existingNote}`
+              : orderIdTag
+            : existingNote;
+          const shouldClearIssue =
+            item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC ||
+            (shouldSetCost && item.issueTag === FfmIssueTag.MISSING_COST);
+
+          if (
+            !shouldSetFactory &&
+            !shouldSetStatus &&
+            !shouldSetTracking &&
+            !shouldSetCost &&
+            !shouldSetNote &&
+            !shouldClearIssue
+          ) {
+            continue;
+          }
+
+          await prisma.ffmOrderItem.update({
+            where: { id: item.id },
+            data: {
+              ...(shouldSetFactory && merchizeFactory
+                ? { factoryId: merchizeFactory.id, factoryCode: merchizeFactory.code }
+                : {}),
+              ...(shouldSetStatus ? { status: nextStatus } : {}),
+              ...(shouldSetTracking ? { trackingNumber: tracking } : {}),
+              ...(shouldSetCost && perTotal !== null
+                ? {
+                    baseCost: perBase,
+                    shippingCost: perShip,
+                    totalCost: perTotal,
+                    costSource: "MERCHIZE_API",
+                    costUpdatedAt: new Date(),
+                  }
+                : {}),
+              ...(shouldSetNote ? { factoryNote: nextNote } : {}),
+              ...(shouldClearIssue ? { issueTag: null } : {}),
+              updatedBy: params.userId,
+              version: { increment: 1 },
+            },
+          });
+          itemsUpdated += 1;
+          if (shouldSetCost) costsUpdated += 1;
         }
       }
 
