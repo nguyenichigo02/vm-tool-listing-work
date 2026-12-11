@@ -303,6 +303,7 @@ export default function AutoQueueClient() {
     Record<string, Record<string, string[]>>
   >({});
   const [catalogSearch, setCatalogSearch] = useState("");
+  const [queueSortOrder, setQueueSortOrder] = useState<"sheet" | "newest">("sheet");
   const [catalogFilter, setCatalogFilter] = useState<"hot30d" | "missing" | "single" | "all">(
     "missing",
   );
@@ -727,7 +728,7 @@ export default function AutoQueueClient() {
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
+    const list = items.filter((item) => {
       if (statusFilter === "READY_DRAFT" && item.status !== "READY_DRAFT") return false;
       if (statusFilter === "NEEDS_FIX" && item.status !== "FLAGGED" && item.status !== "BLOCKED")
         return false;
@@ -749,7 +750,8 @@ export default function AutoQueueClient() {
       }
       return true;
     });
-  }, [items, search, statusFilter, reviewTemplateFilter]);
+    return queueSortOrder === "sheet" ? [...list].reverse() : list;
+  }, [items, search, statusFilter, reviewTemplateFilter, queueSortOrder]);
 
   const selectedReadyIds = useMemo(
     () => selectedReadyItems.map((r) => r.id),
@@ -1917,6 +1919,16 @@ export default function AutoQueueClient() {
                   ))}
                 </div>
               )}
+              <button
+                type="button"
+                onClick={() => setQueueSortOrder((prev) => (prev === "sheet" ? "newest" : "sheet"))}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--bg-tertiary)]"
+                title="Đảo thứ tự hiển thị (áp dụng luôn cho Chọn vừa đủ Quota & Chọn nhanh 3/5/10)"
+              >
+                <span>
+                  {queueSortOrder === "sheet" ? "↕ Thứ tự Sheet (1 → N)" : "↕ Mới nhất trước (N → 1)"}
+                </span>
+              </button>
               <button
                 type="button"
                 disabled={readyItems.length === 0}
