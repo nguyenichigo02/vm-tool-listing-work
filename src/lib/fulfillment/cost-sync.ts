@@ -1934,6 +1934,13 @@ export async function syncMerchizeCostsFromApi(params: {
             `Merchize từ chối token (HTTP ${resp.status}) — token có thể đã hết hạn, vui lòng dán Access Token mới trong tab Cấu hình.`,
           );
         }
+        if (resp.status === 404) {
+          const text = await resp.text();
+          if (/not\s*found/i.test(text) && !/Cannot POST/i.test(text)) {
+            return [];
+          }
+          throw new Error(`Merchize API lỗi (404): ${text.slice(0, 200)}`);
+        }
         if (!resp.ok) {
           const text = await resp.text();
           throw new Error(`Merchize API lỗi (${resp.status}): ${text.slice(0, 200)}`);
@@ -1941,7 +1948,13 @@ export async function syncMerchizeCostsFromApi(params: {
 
         const payload = asRec(await resp.json());
         if (payload.success === false) {
-          throw new Error(`Merchize API: ${asStr(payload.message) || "request failed"}`);
+          const msg = asStr(payload.message);
+          // Merchize returns `{ success: false, message: "NOT FOUND" }` whenever a batch
+          // happens to contain 0 orders on Merchize (e.g. Beeful-only orders). Treat as empty!
+          if (/not\s*found/i.test(msg)) {
+            return [];
+          }
+          throw new Error(`Merchize API: ${msg || "request failed"}`);
         }
         return extractOrdersArray(payload);
       };
