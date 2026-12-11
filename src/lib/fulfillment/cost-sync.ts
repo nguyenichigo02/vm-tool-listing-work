@@ -64,6 +64,71 @@ export function isInkhubOrderFulfilledStatus(statusRaw: string): boolean {
  * Printify/Manual orders (e.g. `26361138.6259`) may store the Printify ID in `orderCode`
  * or `externalId` while `shopOrderLabel` holds `#MCxxxx` (or vice versa).
  */
+export interface AllocatedItemCost {
+  base: number | null;
+  ship: number | null;
+  total: number | null;
+}
+
+/**
+ * Ensures the sum of per-item costs allocated to matched FFM items equals the
+ * full InkHub order total (`normalizedCosts.totalCents`).
+ * Prevents dropping cost when InkHub has more line items than FFM (e.g. replacement
+ * orders like `19831287.38403` with 3 InkHub shirts on 1 FFM line, or bundles)
+ * or when order-level shipping/tax wasn't included in per-line costs.
+ */
+export function reconcileInkhubLineCosts(params: {
+  matchedIds: string[];
+  inkItemCount: number;
+  lineCostByItemId: Map<string, AllocatedItemCost>;
+  orderTotalCents: number | null;
+  orderFulfillmentCents: number | null;
+  orderShippingCents: number | null;
+}): void {
+  const {
+    matchedIds,
+    inkItemCount,
+    lineCostByItemId,
+    orderTotalCents,
+    orderFulfillmentCents,
+    orderShippingCents,
+  } = params;
+  if (orderTotalCents === null || orderTotalCents <= 0 || matchedIds.length === 0) return;
+
+  let allocatedCents = 0;
+  for (const id of matchedIds) {
+    const c = lineCostByItemId.get(id);
+    if (c && c.total !== null) {
+      allocatedCents += Math.round(c.total * 100);
+    }
+  }
+
+  const needsFullOrderAllocation =
+    lineCostByItemId.size === 0 ||
+    inkItemCount > matchedIds.length ||
+    Math.abs(allocatedCents - orderTotalCents) >= 2;
+
+  if (!needsFullOrderAllocation) return;
+
+  const totals = splitCentsEvenly(orderTotalCents / 100, matchedIds.length);
+  const bases =
+    orderFulfillmentCents !== null
+      ? splitCentsEvenly(orderFulfillmentCents / 100, matchedIds.length)
+      : [];
+  const ships =
+    orderShippingCents !== null
+      ? splitCentsEvenly(orderShippingCents / 100, matchedIds.length)
+      : [];
+
+  for (let i = 0; i < matchedIds.length; i++) {
+    lineCostByItemId.set(matchedIds[i], {
+      base: orderFulfillmentCents !== null ? (bases[i] ?? null) : null,
+      ship: orderShippingCents !== null ? (ships[i] ?? null) : null,
+      total: totals[i] ?? null,
+    });
+  }
+}
+
 export function extractInkhubOrderCodes(raw: JsonRecord): string[] {
   const meta = asRec(raw.metadata);
   const candidates = [
@@ -463,26 +528,16 @@ export async function syncInkhubLiveToFfm(params: {
               }
             }
 
-            // If order-level cost exists but per-line cost wasn't populated, distribute evenly across matched items
-            if (
-              lineCostByItemId.size === 0 &&
-              normalizedCosts.totalCents !== null &&
-              matchedIds.size > 0
-            ) {
-              const count = matchedIds.size;
-              const perTotal = Math.round(normalizedCosts.totalCents / count) / 100;
-              const perBase =
-                normalizedCosts.fulfillmentCents !== null
-                  ? Math.round(normalizedCosts.fulfillmentCents / count) / 100
-                  : null;
-              const perShip =
-                normalizedCosts.shippingCents !== null
-                  ? Math.round(normalizedCosts.shippingCents / count) / 100
-                  : null;
-              for (const id of matchedIds) {
-                lineCostByItemId.set(id, { base: perBase, ship: perShip, total: perTotal });
-              }
-            }
+            // Always reconcile allocated item costs against the full InkHub order total
+            // so replacement/bundle orders (e.g. 3 InkHub items on 1 FFM row) never drop cost.
+            reconcileInkhubLineCosts({
+              matchedIds: [...matchedIds],
+              inkItemCount: inkItems.length,
+              lineCostByItemId,
+              orderTotalCents: normalizedCosts.totalCents,
+              orderFulfillmentCents: normalizedCosts.fulfillmentCents,
+              orderShippingCents: normalizedCosts.shippingCents,
+            });
 
             for (const item of ffmOrder.items) {
               if (!matchedIds.has(item.id)) continue;
@@ -751,21 +806,14 @@ export async function syncInkhubLiveToFfm(params: {
 
         if (matchedParentItemIds.size === 0) continue;
 
-        if (splitCostByItemId.size === 0 && normalizedCosts.totalCents !== null) {
-          const count = matchedParentItemIds.size;
-          const perTotal = Math.round(normalizedCosts.totalCents / count) / 100;
-          const perBase =
-            normalizedCosts.fulfillmentCents !== null
-              ? Math.round(normalizedCosts.fulfillmentCents / count) / 100
-              : null;
-          const perShip =
-            normalizedCosts.shippingCents !== null
-              ? Math.round(normalizedCosts.shippingCents / count) / 100
-              : null;
-          for (const id of matchedParentItemIds) {
-            splitCostByItemId.set(id, { base: perBase, ship: perShip, total: perTotal });
-          }
-        }
+        reconcileInkhubLineCosts({
+          matchedIds: [...matchedParentItemIds],
+          inkItemCount: inkItems.length,
+          lineCostByItemId: splitCostByItemId,
+          orderTotalCents: normalizedCosts.totalCents,
+          orderFulfillmentCents: normalizedCosts.fulfillmentCents,
+          orderShippingCents: normalizedCosts.shippingCents,
+        });
 
         for (const item of parentOrder.items) {
           if (!matchedParentItemIds.has(item.id)) continue;
