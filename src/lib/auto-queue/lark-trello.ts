@@ -608,18 +608,14 @@ export async function fetchTrelloCardImageAttachments(params: {
       `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url,date`,
       { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
     ),
-    params.onlyDark
-      ? Promise.resolve(null)
-      : fetch(
-          `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}?fields=desc`,
-          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
-        ).catch(() => null),
-    params.onlyDark
-      ? Promise.resolve(null)
-      : fetch(
-          `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/actions?filter=commentCard&limit=20`,
-          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
-        ).catch(() => null),
+    fetch(
+      `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}?fields=desc`,
+      { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
+    ).catch(() => null),
+    fetch(
+      `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/actions?filter=commentCard&limit=20`,
+      { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
+    ).catch(() => null),
   ]);
   if (!attRes.ok) {
     throw new Error(`Trello attachments fetch failed (${attRes.status}) for card ${params.shortLink}`);

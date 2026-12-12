@@ -448,12 +448,14 @@ export async function POST(request: Request) {
               let darkBuffer = darkAtt.buffer;
               let darkMime = darkAtt.mimeType;
               if (dWidth !== DEFAULT_PRINT_WIDTH || dHeight !== DEFAULT_PRINT_HEIGHT) {
+                const darkFlow = exists.flowType === "AI_UPSCALE" ? "AI_UPSCALE" : "STANDARD";
                 const darkScaled = await upscaleDesignToPrintSize({
                   inputBuffer: darkAtt.buffer,
                   targetWidth: DEFAULT_PRINT_WIDTH,
                   targetHeight: DEFAULT_PRINT_HEIGHT,
                   targetDpi: DEFAULT_PRINT_DPI,
                   autoTrim: config.autoTrimWhitespace,
+                  topOffsetRatio: getTopOffsetRatioForFlow(darkFlow),
                 });
                 darkBuffer = darkScaled.buffer;
                 darkMime = "image/png";
