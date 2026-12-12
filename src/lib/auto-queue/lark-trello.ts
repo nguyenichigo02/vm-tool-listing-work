@@ -72,7 +72,8 @@ export function buildTshirtTitle(ideaTitle: string): string {
 }
 
 export function isDarkVariantFileName(name: string): boolean {
-  return /ver[\s_-]*t[oố]i|\bdark\b|\bt[oố]i\b/i.test(name);
+  const normalized = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return /ver[\s_-]*toi|\bdark\b|\btoi\b/i.test(normalized);
 }
 
 function normalizeForMatch(value: string): string {
