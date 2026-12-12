@@ -52,7 +52,17 @@ pnpm install --frozen-lockfile
 pnpm db:generate
 
 if [ "${SKIP_MIGRATIONS:-0}" != "1" ]; then
-  pnpm db:migrate:deploy
+  for attempt in $(seq 1 10); do
+    if pnpm db:migrate:deploy; then
+      break
+    fi
+    if [ "$attempt" -eq 10 ]; then
+      echo "prisma migrate deploy failed after 10 attempts" >&2
+      exit 1
+    fi
+    echo "Database not ready (attempt $attempt/10), retrying in 5s..."
+    sleep 5
+  done
 fi
 
 if [ "$SKIP_NEXT_BUILD" = "1" ]; then
