@@ -414,22 +414,31 @@ export async function POST(request: Request) {
 
         // Backfill missing ver_toi (darkDesignId) on already-imported unapproved items
         const existingShortLink = parseTrelloShortLink(row.linkDesign);
+        const directDriveRefs = !existingShortLink
+          ? extractGoogleDriveRefs([row.linkDesign, row.note, row.storeTitleNote])
+          : [];
         if (
           exists.status !== "APPROVED" &&
           !exists.darkDesignId &&
-          existingShortLink &&
-          trelloKey &&
-          trelloToken
+          ((existingShortLink && trelloKey && trelloToken) || directDriveRefs.length > 0)
         ) {
           try {
-            const atts = await fetchTrelloCardImageAttachments({
-              shortLink: existingShortLink,
-              apiKey: trelloKey,
-              token: trelloToken,
-              ideaTitle: row.ideaTitle,
-              extraDriveTexts: [row.linkDesign, row.note, row.storeTitleNote],
-              onlyDark: true,
-            });
+            const atts =
+              existingShortLink && trelloKey && trelloToken
+                ? await fetchTrelloCardImageAttachments({
+                    shortLink: existingShortLink,
+                    apiKey: trelloKey,
+                    token: trelloToken,
+                    ideaTitle: row.ideaTitle,
+                    extraDriveTexts: [row.linkDesign, row.note, row.storeTitleNote],
+                    onlyDark: true,
+                  })
+                : (
+                    await fetchGoogleDriveTransparentPngs({
+                      refs: directDriveRefs,
+                      ideaTitle: row.ideaTitle,
+                    })
+                  ).images.filter((a) => a.isDark);
             const darkAtt = atts.find((a) => a.isDark);
             if (darkAtt) {
               const dMeta = await sharp(darkAtt.buffer, { limitInputPixels: false }).metadata();
@@ -478,11 +487,17 @@ export async function POST(request: Request) {
                   data: { name: `${row.ideaTitle}_ver sang` },
                 });
               }
+              const ex = row.excludedColors.map((c) => c.toLowerCase());
+              const unlockedColors =
+                ex.length > 0
+                  ? defaultColorNames.filter((c) => !ex.includes(c.toLowerCase()))
+                  : defaultColorNames;
+              const nextColors = unlockedColors.length > 0 ? unlockedColors : exists.selectedColors;
               const rePreflight = evaluatePreflightGates({
                 title: exists.title,
                 dpi: exists.design.dpi,
                 minDpi: config.minDpi,
-                selectedColors: exists.selectedColors,
+                selectedColors: nextColors,
                 colorToneMap: toneMap,
                 hasDarkPair: true,
                 trademarkBlacklist: config.trademarkBlacklist,
@@ -496,6 +511,7 @@ export async function POST(request: Request) {
                 where: { id: exists.id },
                 data: {
                   darkDesignId: darkDesignRow.id,
+                  selectedColors: nextColors,
                   status: rePreflight.status,
                   gates: rePreflight.gates as unknown as object,
                   issueType: rePreflight.issueType,
