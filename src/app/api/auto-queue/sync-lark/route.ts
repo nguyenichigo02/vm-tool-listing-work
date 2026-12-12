@@ -487,7 +487,7 @@ export async function POST(request: Request) {
                   data: { name: `${row.ideaTitle}_ver sang` },
                 });
               }
-              const ex = row.excludedColors.map((c) => c.toLowerCase());
+              const ex = parseExcludedColorsFromNote(row.note, row.storeTitleNote);
               const unlockedColors =
                 ex.length > 0
                   ? defaultColorNames.filter((c) => !ex.includes(c.toLowerCase()))
