@@ -12,7 +12,10 @@ export interface FactoryAliasTarget {
 }
 
 export const SKIP_SHOPIFY_ITEM_RE = /insurance|delivery guarantee|shipping protection|^tips?$/i;
-export const CKF_TITLE_END_RE = /(blouse|quilted tote bag|quilt|dress|bedding set)$/i;
+export const CKF_TITLE_END_RE =
+  /(blouse|quilted tote bag|quilt|dress|bedding set|long sleeve v-neck|tunic)$/i;
+const CKF_AOP_34_TEE_RE = /3\/4 sleeve t-shirt$/i;
+const PRINTIFY_NUMERIC_SKU_RE = /^\d{10,}/;
 export const MERCHIZE_KIND_RE =
   /(ornament|suncatcher)s?(\s*-?\s*(ver(sion)?\.?\s*\d+|option\s*[\w.]+|style\s*[\w.]+|\([^)]*\)))?$/i;
 export const PERSONALIZED_RE = /personali[sz]ed|custom name/i;
@@ -56,9 +59,23 @@ export function isSkipShopifyItem(title: string | null | undefined): boolean {
   return SKIP_SHOPIFY_ITEM_RE.test(String(title ?? "").trim());
 }
 
-export function isCkfAutoTitle(title: string | null | undefined): boolean {
+export function isPrintifyNumericSku(sku: string | null | undefined): boolean {
+  return PRINTIFY_NUMERIC_SKU_RE.test(String(sku ?? "").trim());
+}
+
+export function isCkfAutoTitle(
+  title: string | null | undefined,
+  opts?: { sku?: string | null; color?: string | null },
+): boolean {
   const parsed = parseItemTitle(title ?? "");
-  return CKF_TITLE_END_RE.test(parsed.parsedTitle);
+  if (CKF_TITLE_END_RE.test(parsed.parsedTitle)) return true;
+  if (CKF_AOP_34_TEE_RE.test(parsed.parsedTitle)) {
+    const sku = opts?.sku?.trim() || "";
+    const color = (opts?.color ?? parsed.color ?? "").trim();
+    const isVerOrEmptyColor = !color || /\b(ver|dark|light)\b/i.test(color);
+    return !sku && isVerOrEmptyColor;
+  }
+  return false;
 }
 
 export function detectMerchizeKind(

@@ -1939,8 +1939,9 @@ export function extractMerchizeOrderIdentifiers(mo: JsonRecord): MerchizeOrderId
         seen.add(norm);
         matchCodes.push(norm);
       }
-      // Also emit base Shopify code when Merchize external_number has a suffix like "TM38421RE" or "TM38421-1"
-      const suffixed = norm.match(/^([A-Z]{2,}\d{3,})(?:RE\d*|-\d+)$/i);
+      // Also emit base Shopify code when Merchize external_number has a replacement/reship suffix
+      // like "TM38481r", "TM38421re*", "TM38481rs", "TM38481-1", "31965r", "TLL3109r"
+      const suffixed = norm.match(/^([A-Z]*\d{3,})(?:R(?:E|S)?\d*|-(?:R(?:E|S)?|\d+))$/i);
       if (suffixed) {
         const baseNorm = suffixed[1].toUpperCase();
         if (baseNorm && !seen.has(baseNorm)) {
@@ -2082,10 +2083,19 @@ export function extractMerchizeRecipient(mo: JsonRecord): InkhubRecipientInfo {
 }
 
 export function isMerchizeOrderCancelled(mo: JsonRecord): boolean {
-  const s1 = normText(asStr(mo.status));
-  const s2 = normText(asStr(mo.fulfillment_status));
-  const cancelled = new Set(["cancelled", "canceled", "refunded", "void", "voided"]);
-  return cancelled.has(s1) || cancelled.has(s2);
+  const fcObj =
+    mo.fulfillment_cost && typeof mo.fulfillment_cost === "object"
+      ? asRec(mo.fulfillment_cost)
+      : {};
+  const statuses = [
+    normText(asStr(mo.status)),
+    normText(asStr(mo.fulfillment_status)),
+    normText(asStr(mo.financial_status)),
+    normText(asStr(fcObj.status)),
+  ];
+  return statuses.some((s) =>
+    /(?:^|[\s_-])(cancel(?:led|ed|ing)?|refund(?:ed|ing)?|void(?:ed)?)(?:$|[\s_-])/i.test(s),
+  );
 }
 
 export function isMerchizeOrderFulfilled(mo: JsonRecord): boolean {
@@ -2396,13 +2406,19 @@ export async function syncMerchizeCostsFromApi(params: {
         } else {
           pushPayload("", k);
           pushPayload("", `#${k}`);
-          // Only query `re` / `re*` reship/split variants for orders that actually have
-          // uncosted Merchize or Merchize-specialty items (e.g. #TM38421 -> #TM38421re*)
+          // Query replacement/reship/split variants (`r`, `re`, `re*`, `rs`, `-1`) for orders
+          // with uncosted Merchize or Merchize-specialty items (e.g. TM38481r, #TM38421re*, TLL3109r)
           if (hasUncostedMerchizeOrSpecialty) {
+            pushPayload("", `${k}r`);
+            pushPayload("", `#${k}r`);
             pushPayload("", `${k}re`);
             pushPayload("", `#${k}re`);
             pushPayload("", `${k}re*`);
             pushPayload("", `#${k}re*`);
+            pushPayload("", `${k}rs`);
+            pushPayload("", `#${k}rs`);
+            pushPayload("", `${k}-1`);
+            pushPayload("", `#${k}-1`);
           }
         }
         // Also query any Merchize order code explicitly noted on the order's items (e.g. Order ID: RK-68893-77575)
@@ -2489,9 +2505,42 @@ export async function syncMerchizeCostsFromApi(params: {
         pushUniqueOrders(list);
       }
 
+      // Separate active vs cancelled Merchize orders (e.g. RG-99322-98774 "Canceled production"
+      // replaced by RQ-35364-25257 "TM38481r" Shipping) so cancelled Order IDs are stripped cleanly
+      // and orders without a replacement are surfaced clearly.
+      const cancelledMerchizeOrders: JsonRecord[] = [];
+      const activeMerchizeOrders: JsonRecord[] = [];
+      const cancelledMerchizeCodes = new Set<string>();
       for (const mo of fetchedOrders) {
-        if (isMerchizeOrderCancelled(mo)) continue;
+        if (isMerchizeOrderCancelled(mo)) {
+          cancelledMerchizeOrders.push(mo);
+          const { merchizeCode } = extractMerchizeOrderIdentifiers(mo);
+          if (merchizeCode) cancelledMerchizeCodes.add(merchizeCode.toUpperCase());
+        } else {
+          activeMerchizeOrders.push(mo);
+        }
+      }
 
+      const stripCancelledMerchizeTags = (note: string): string => {
+        let out = note
+          .replace(/(?:^|\s*\|\s*)Đơn Merchize [A-Z0-9-]+ đã bị Cancel[^|]*(?=\s*\||$)/gi, "")
+          .trim();
+        for (const cc of cancelledMerchizeCodes) {
+          const esc = cc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          out = out.replace(
+            new RegExp(`(?:^|\\s*\\|\\s*)Order ID:\\s*${esc}(?=\\s*\\||$)`, "gi"),
+            "",
+          );
+        }
+        return out
+          .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+          .replace(/\s*\|\s*\|\s*/g, " | ")
+          .trim();
+      };
+
+      const ordersMatchedByActiveMerchize = new Set<string>();
+
+      for (const mo of activeMerchizeOrders) {
         const { merchizeCode, matchCodes } = extractMerchizeOrderIdentifiers(mo);
 
         // Tier 1: Match by external_number / reference / code (e.g. "#TM39329*" -> "TM39329")
@@ -2534,6 +2583,7 @@ export async function syncMerchizeCostsFromApi(params: {
           merchizeCode,
         });
         if (targetItems.length === 0) continue;
+        ordersMatchedByActiveMerchize.add(targetOrder.id);
 
         const costs = extractMerchizeOrderCosts(mo);
         const tracking = extractMerchizeTracking(mo);
@@ -2583,7 +2633,9 @@ export async function syncMerchizeCostsFromApi(params: {
           );
 
           const existingNote = item.factoryNote ?? "";
-          const cleanedBaseNote = stripMissingItemSyncNote(existingNote) ?? "";
+          const cleanedBaseNote = stripCancelledMerchizeTags(
+            stripMissingItemSyncNote(existingNote) ?? "",
+          );
           // Only stamp Order ID tag if this Merchize invoice actually carries cost or tracking
           const shouldAddOrderIdTag = Boolean(
             orderIdTag && (hasCost || tracking) && !cleanedBaseNote.includes(orderIdTag),
@@ -2647,6 +2699,59 @@ export async function syncMerchizeCostsFromApi(params: {
             item.costSource = "MERCHIZE_API";
           }
           if (shouldSetNote) item.factoryNote = nextNote;
+        }
+      }
+
+      // Handle cancelled Merchize orders that have NO active replacement order yet:
+      // strip the cancelled Order ID, revert uncosted/untracked FF_DONE back to ROUTED,
+      // and leave a clear note so the operator sees it needs a replacement order.
+      for (const mo of cancelledMerchizeOrders) {
+        const { merchizeCode, matchCodes } = extractMerchizeOrderIdentifiers(mo);
+        const cancelCode = merchizeCode ? merchizeCode.replace(/^#/, "").toUpperCase() : "";
+        let matchedItems: typeof candidates | undefined;
+        for (const c of matchCodes) {
+          const found = byOrderCode.get(c);
+          if (found && found.length > 0) {
+            matchedItems = found;
+            break;
+          }
+        }
+        if (!matchedItems || matchedItems.length === 0) continue;
+        const targetOrder = matchedItems[0].order;
+        if (ordersMatchedByActiveMerchize.has(targetOrder.id)) continue;
+
+        const cancelTag = cancelCode ? `Order ID: ${cancelCode}` : "";
+        const cancelNote = cancelCode
+          ? `Đơn Merchize ${cancelCode} đã bị Cancel — chưa có đơn replace`
+          : "Đơn Merchize đã bị Cancel — chưa có đơn replace";
+
+        for (const item of matchedItems) {
+          if (item.factoryCode !== "MERCHIZE") continue;
+          const hasValidCost = item.totalCost !== null && Number(item.totalCost) > 0;
+          const hasCancelTag = Boolean(cancelTag && item.factoryNote?.includes(cancelTag));
+          if (hasValidCost && item.trackingNumber && !hasCancelTag) continue;
+
+          const cleanedNote = stripCancelledMerchizeTags(
+            stripMissingItemSyncNote(item.factoryNote) ?? "",
+          );
+          const nextNote = cleanedNote ? `${cancelNote} | ${cleanedNote}` : cancelNote;
+          const shouldRevertStatus =
+            item.status === FfmItemStatus.FF_DONE && !hasValidCost && !item.trackingNumber;
+          const shouldUpdateNote = nextNote !== (item.factoryNote ?? "");
+          if (!shouldRevertStatus && !shouldUpdateNote) continue;
+
+          await prisma.ffmOrderItem.update({
+            where: { id: item.id },
+            data: {
+              ...(shouldRevertStatus ? { status: FfmItemStatus.ROUTED } : {}),
+              factoryNote: nextNote,
+              updatedBy: params.userId,
+              version: { increment: 1 },
+            },
+          });
+          if (shouldRevertStatus) item.status = FfmItemStatus.ROUTED;
+          item.factoryNote = nextNote;
+          itemsUpdated += 1;
         }
       }
 

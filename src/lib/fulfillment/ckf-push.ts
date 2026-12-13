@@ -2,7 +2,14 @@ import { FfmBatchStatus, FfmBatchType, FfmItemStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { ensureFulfillmentDefaults, getTenantSheetsContext } from "./bootstrap";
 import { withFulfillmentLock } from "./lock";
-import { inchToCkfSize, normalizeOrderCode, normText, resolveItemSize } from "./normalize";
+import {
+  inchToCkfSize,
+  isCkfAutoTitle,
+  isPrintifyNumericSku,
+  normalizeOrderCode,
+  normText,
+  resolveItemSize,
+} from "./normalize";
 
 export interface CkfPreviewRow {
   itemId: string;
@@ -212,7 +219,7 @@ export async function previewCkfPush(params: {
   const candidateItems = await prisma.ffmOrderItem.findMany({
     where: {
       tenantId: params.tenantId,
-      factoryCode: "CKF",
+      OR: [{ factoryCode: "CKF" }, { factoryCode: null }],
       status: { in: [FfmItemStatus.NEW, FfmItemStatus.ROUTED] },
       order: {
         tenantId: params.tenantId,
@@ -226,8 +233,21 @@ export async function previewCkfPush(params: {
 
   const rows: CkfPreviewRow[] = [];
   for (const item of candidateItems) {
-    const ordNorm = normalizeOrderCode(item.order.orderCode);
     const titleNorm = normText(item.parsedTitle || item.itemTitle);
+    // Include explicitly routed CKF items PLUS unassigned non-Printify items that match
+    // CKF product patterns (e.g. Blouse, Long Sleeve V-neck, AOP 3/4 Sleeve T-shirt, Tunic)
+    // OR whose product title already exists in CKF Sheet history.
+    if (item.factoryCode !== "CKF") {
+      if (isPrintifyNumericSku(item.sku)) continue;
+      const matchesCkfPattern = isCkfAutoTitle(item.itemTitle, {
+        sku: item.sku,
+        color: item.color,
+      });
+      const matchesCkfHistory = history.byTitle.has(titleNorm);
+      if (!matchesCkfPattern && !matchesCkfHistory) continue;
+    }
+
+    const ordNorm = normalizeOrderCode(item.order.orderCode);
     const ckfSize = inchToCkfSize(resolveItemSize(item));
     const sizeNorm = normText(ckfSize);
     const colorNorm = normText(item.color);
@@ -351,12 +371,18 @@ export async function commitCkfPush(params: {
 
     await client.appendRows(cred.ckfSheetId, `'${cfg.ckfTabName}'!A:AB`, sheetRows);
 
+    const ckfFactory = await prisma.ffmFactory.findUnique({
+      where: { tenantId_code: { tenantId: params.tenantId, code: "CKF" } },
+      select: { id: true, code: true },
+    });
+
     const now = new Date();
     for (const r of finalRows) {
       const ov = params.overrides?.[r.itemId];
       await prisma.ffmOrderItem.update({
         where: { id: r.itemId },
         data: {
+          ...(ckfFactory ? { factoryId: ckfFactory.id, factoryCode: ckfFactory.code } : {}),
           status: FfmItemStatus.FF_DONE,
           productType: ov?.productType ?? (r.productType || null),
           frontDesignUrl: ov?.designLink ?? (r.designLink || null),

@@ -7,7 +7,11 @@ import {
   lookupCkfHistory,
 } from "./ckf-push";
 import { GoogleSheetsClient, parseColumnARange } from "./google-sheets";
-import { buildMerchizeHistoryIndex, cleanPersonalizeText } from "./merchize-push";
+import {
+  buildMerchizeHistoryIndex,
+  buildMerchizeSheetRow,
+  cleanPersonalizeText,
+} from "./merchize-push";
 
 describe("parseColumnARange", () => {
   it("parses quoted and unquoted Column-A ranges for CKF, Merchize, and Custom tabs", () => {
@@ -238,5 +242,40 @@ describe("CKF history auto-learning with Col R (Color / Version)", () => {
 
     expect(history.existingKeys.has("TM39003|winter frost blouse|2xl|ver 1")).toBe(true);
     expect(history.existingKeys.has("TM39003|winter frost blouse|2xl|ver 2")).toBe(false);
+  });
+});
+
+describe("buildMerchizeSheetRow", () => {
+  it("copies designFront into designBack (Col C & D) and sets Col M color to 'Multi color'", () => {
+    const row = buildMerchizeSheetRow({
+      itemId: "i1",
+      orderId: "o1",
+      orderNumber: "TM39364",
+      title: "Personalized Quilting Snowman Ornament",
+      productKind: "Ornament",
+      personalized: true,
+      size: '4" x 4"',
+      merchizeSku: "ACORVNCS2000DA59",
+      merchizeType: "Printed & Cut-out Acrylic Ornaments",
+      quantity: 1,
+      designFront: "https://drive.google.com/design-123",
+      mockupFront: "https://cdn.shopify.com/mockup-123.jpg",
+      customerName: "Lisa Weaver",
+      address1: "110 Rosehill Drive",
+      address2: "",
+      city: "Bellefonte",
+      state: "PA",
+      country: "US",
+      phone: "",
+      email: "weaver@example.com",
+      postalCode: "16823",
+      action: "PUSH_BATCH",
+      reason: "Ghi sang tab TM",
+    });
+
+    expect(row[0]).toBe("https://cdn.shopify.com/mockup-123.jpg"); // A: mockUpFront
+    expect(row[2]).toBe("https://drive.google.com/design-123"); // C: designFront
+    expect(row[3]).toBe("https://drive.google.com/design-123"); // D: designBack === designFront
+    expect(row[12]).toBe("Multi color"); // M: color
   });
 });

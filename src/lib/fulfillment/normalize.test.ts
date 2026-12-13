@@ -48,6 +48,19 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
     expect(isSkipShopifyItem("Patchwork Celebration Blouse - Navy / 2XL")).toBe(false);
 
     expect(isCkfAutoTitle("Patchwork Celebration Blouse - Navy / 2XL")).toBe(true);
+    expect(isCkfAutoTitle("Patchwork Celebration Long Sleeve V-neck - L")).toBe(true);
+    expect(
+      isCkfAutoTitle("Patchwork Celebration 3/4 Sleeve T-shirt - M", {
+        sku: null,
+        color: null,
+      }),
+    ).toBe(true);
+    expect(
+      isCkfAutoTitle("Appliqué Garden 3/4 Sleeve T-shirt - White / Navy / L", {
+        sku: "67124994520985311235",
+        color: "White / Navy",
+      }),
+    ).toBe(false);
     expect(isCkfAutoTitle("Winter Village Stroll Quilted Tote Bag - 18x14")).toBe(true);
     expect(isCkfAutoTitle("Books Pilates Coffee T-shirt - Black / M")).toBe(false);
 
