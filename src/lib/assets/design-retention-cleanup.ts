@@ -27,7 +27,7 @@ import {
 } from "./retention-policy";
 import { assertSafeExistingPath, unlinkSafeStorageKey } from "./retention-storage";
 
-const DEFAULT_MAX_DESIGNS_PER_RUN = 25;
+const DEFAULT_MAX_DESIGNS_PER_RUN = 50;
 const MAX_REMOTE_IMAGE_BYTES = 15 * 1024 * 1024;
 const LEASE_MS = 10 * 60 * 1000;
 
