@@ -88,6 +88,96 @@ export function buildCkfSheetRow(
   return row;
 }
 
+export interface CkfHistoryEntry {
+  type: string;
+  design: string;
+  mockup: string;
+}
+
+export interface CkfHistoryIndex {
+  existingKeys: Set<string>;
+  byTitleColorSize: Map<string, CkfHistoryEntry>;
+  byTitleColor: Map<string, CkfHistoryEntry>;
+  byTitle: Map<string, CkfHistoryEntry>;
+}
+
+function mergeCkfHistory(
+  prev: CkfHistoryEntry | undefined,
+  next: CkfHistoryEntry,
+): CkfHistoryEntry {
+  return {
+    type: next.type || prev?.type || "",
+    design: next.design || prev?.design || "",
+    mockup: next.mockup || prev?.mockup || "",
+  };
+}
+
+/**
+ * Indexes CKF history rows (`A2:AB`) including Col R (`row[17]` = Color / Version such as
+ * `Dark Ver`, `Ver 1`, `Ver 2`, `Pink`) so multi-version products never cross-contaminate
+ * design/mockup links across versions.
+ */
+export function buildCkfHistoryIndex(ckfValues: string[][]): CkfHistoryIndex {
+  const existingKeys = new Set<string>();
+  const byTitleColorSize = new Map<string, CkfHistoryEntry>();
+  const byTitleColor = new Map<string, CkfHistoryEntry>();
+  const byTitle = new Map<string, CkfHistoryEntry>();
+
+  for (const row of ckfValues) {
+    const ord = normalizeOrderCode(row[3]); // D = Order Number
+    const type = (row[15] ?? "").trim(); // P = Product type
+    const size = normText(row[16]); // Q = Size
+    const color = normText(row[17]); // R = Color / Version (e.g. Dark Ver, Ver 2)
+    const title = normText(row[19]); // T = Item Name
+    const design = (row[26] ?? "").trim(); // AA = Design link
+    const mockup = (row[27] ?? "").trim(); // AB = Mockup link
+
+    if (ord && title) {
+      existingKeys.add(`${ord}|${title}|${size}|${color}`);
+    }
+    if (title && (type || design || mockup)) {
+      const entry: CkfHistoryEntry = { type, design, mockup };
+      const tcsKey = `${title}|${color}|${size}`;
+      const tcKey = `${title}|${color}`;
+      byTitleColorSize.set(tcsKey, mergeCkfHistory(byTitleColorSize.get(tcsKey), entry));
+      byTitleColor.set(tcKey, mergeCkfHistory(byTitleColor.get(tcKey), entry));
+      byTitle.set(title, mergeCkfHistory(byTitle.get(title), entry));
+    }
+  }
+
+  return { existingKeys, byTitleColorSize, byTitleColor, byTitle };
+}
+
+/**
+ * Looks up learned CKF `type` / `design` / `mockup` strictly respecting Col R (`color`/version).
+ * When an item specifies a color/version (e.g. `Dark Ver`, `Ver 2`), NEVER falls back to another
+ * version's design/mockup link — only inherits `productType` so missing new versions are flagged.
+ */
+export function lookupCkfHistory(
+  index: CkfHistoryIndex,
+  titleNorm: string,
+  colorNorm: string,
+  sizeNorm: string,
+): CkfHistoryEntry {
+  const exact = index.byTitleColorSize.get(`${titleNorm}|${colorNorm}|${sizeNorm}`);
+  const byColor = index.byTitleColor.get(`${titleNorm}|${colorNorm}`);
+  const anyTitle = index.byTitle.get(titleNorm);
+
+  if (colorNorm) {
+    return {
+      type: exact?.type || byColor?.type || anyTitle?.type || "",
+      design: exact?.design || byColor?.design || "",
+      mockup: exact?.mockup || byColor?.mockup || "",
+    };
+  }
+
+  return {
+    type: exact?.type || byColor?.type || anyTitle?.type || "",
+    design: exact?.design || byColor?.design || anyTitle?.design || "",
+    mockup: exact?.mockup || byColor?.mockup || anyTitle?.mockup || "",
+  };
+}
+
 export async function previewCkfPush(params: {
   tenantId: string;
   userId: string;
@@ -112,29 +202,9 @@ export async function previewCkfPush(params: {
 
   const { client, cred } = await getTenantSheetsContext(params.tenantId);
 
-  // Read CKF history tab to deduplicate & auto-learn Product type / Design / Mockup
+  // Read CKF history tab to deduplicate & auto-learn Product type / Design / Mockup (including Col R Color/Ver)
   const ckfValues = await client.readRange(cred.ckfSheetId, `'${cfg.ckfTabName}'!A2:AB`);
-  const existingKeys = new Set<string>();
-  const historyExact = new Map<string, { type: string; design: string; mockup: string }>();
-  const historyByTitle = new Map<string, { type: string; design: string; mockup: string }>();
-
-  for (const row of ckfValues) {
-    const ord = normalizeOrderCode(row[3]); // D = Order Number
-    const type = (row[15] ?? "").trim(); // P = Product type
-    const size = normText(row[16]); // Q = Size
-    const title = normText(row[19]); // T = Item Name
-    const design = (row[26] ?? "").trim(); // AA = Design link
-    const mockup = (row[27] ?? "").trim(); // AB = Mockup link
-
-    if (ord && title) {
-      existingKeys.add(`${ord}|${title}|${size}`);
-    }
-    if (title && (type || design || mockup)) {
-      const entry = { type, design, mockup };
-      historyExact.set(`${title}|${size}`, entry);
-      historyByTitle.set(title, entry);
-    }
-  }
+  const history = buildCkfHistoryIndex(ckfValues);
 
   const scanDays = params.scanDays ?? 7;
   const since = scanDays > 0 ? new Date(Date.now() - scanDays * 24 * 60 * 60 * 1000) : undefined;
@@ -160,13 +230,14 @@ export async function previewCkfPush(params: {
     const titleNorm = normText(item.parsedTitle || item.itemTitle);
     const ckfSize = inchToCkfSize(resolveItemSize(item));
     const sizeNorm = normText(ckfSize);
-    const dupKey = `${ordNorm}|${titleNorm}|${sizeNorm}`;
-    const alreadyExists = existingKeys.has(dupKey);
+    const colorNorm = normText(item.color);
+    const dupKey = `${ordNorm}|${titleNorm}|${sizeNorm}|${colorNorm}`;
+    const alreadyExists = history.existingKeys.has(dupKey);
 
-    const learned = historyExact.get(`${titleNorm}|${sizeNorm}`) ?? historyByTitle.get(titleNorm);
-    const productType = item.productType || learned?.type || guessCkfProductType(item.parsedTitle);
-    const designLink = item.frontDesignUrl || learned?.design || "";
-    const mockupLink = item.mockupFrontUrl || learned?.mockup || "";
+    const learned = lookupCkfHistory(history, titleNorm, colorNorm, sizeNorm);
+    const productType = item.productType || learned.type || guessCkfProductType(item.parsedTitle);
+    const designLink = item.frontDesignUrl || learned.design || "";
+    const mockupLink = item.mockupFrontUrl || learned.mockup || "";
 
     rows.push({
       itemId: item.id,

@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildCkfSheetRow, type CkfPreviewRow, guessCkfProductType } from "./ckf-push";
+import {
+  buildCkfHistoryIndex,
+  buildCkfSheetRow,
+  type CkfPreviewRow,
+  guessCkfProductType,
+  lookupCkfHistory,
+} from "./ckf-push";
 import { GoogleSheetsClient, parseColumnARange } from "./google-sheets";
-import { cleanPersonalizeText } from "./merchize-push";
+import { buildMerchizeHistoryIndex, cleanPersonalizeText } from "./merchize-push";
 
 describe("parseColumnARange", () => {
   it("parses quoted and unquoted Column-A ranges for CKF, Merchize, and Custom tabs", () => {
@@ -102,5 +108,135 @@ describe("cleanPersonalizeText for Sheet Custom Merchize", () => {
     expect(cleanPersonalizeText("custom-text: Carol | custom-text-2: 2026")).toBe("Carol | 2026");
     expect(cleanPersonalizeText("Lisa")).toBe("Lisa");
     expect(cleanPersonalizeText(null)).toBe("");
+  });
+});
+
+describe("buildMerchizeHistoryIndex for Whole Order auto-learning", () => {
+  it("learns designFront and mockUpFront by title+size and title fallback without erasing existing links", () => {
+    const header = [
+      "mockUpFront",
+      "mockUpBack",
+      "designFront",
+      "designBack",
+      "designSleeve",
+      "designHood",
+      "type",
+      "title",
+      "sku",
+      "merchizeSku",
+      "PrintingMethod",
+      "size",
+    ];
+    const rows = [
+      header,
+      [
+        "https://cdn.shopify.com/nature-mockup.jpg",
+        "",
+        "https://drive.google.com/nature-design",
+        "",
+        "",
+        "",
+        "Custom Shape Water Ripple Acrylic Suncatcher",
+        "Nature Block Suncatcher",
+        "",
+        "CWRAVN000000EA01",
+        "",
+        '10" x 10"',
+      ],
+      [
+        "",
+        "",
+        "https://drive.google.com/nature-design-v2",
+        "",
+        "",
+        "",
+        "Custom Shape Water Ripple Acrylic Suncatcher",
+        "Nature Block Suncatcher",
+        "",
+        "CWRAVN000000EA45",
+        "",
+        '5" x 5"',
+      ],
+    ];
+
+    const idx = buildMerchizeHistoryIndex(rows);
+    expect(idx.byTitleSize.get("nature block suncatcher|10x10")).toEqual({
+      designFront: "https://drive.google.com/nature-design",
+      mockupFront: "https://cdn.shopify.com/nature-mockup.jpg",
+    });
+    expect(idx.byTitle.get("nature block suncatcher")).toEqual({
+      designFront: "https://drive.google.com/nature-design-v2",
+      mockupFront: "https://cdn.shopify.com/nature-mockup.jpg",
+    });
+  });
+});
+
+describe("CKF history auto-learning with Col R (Color / Version)", () => {
+  const makeCkfRow = (params: {
+    order: string;
+    type: string;
+    size: string;
+    color: string;
+    title: string;
+    design: string;
+    mockup: string;
+  }) => {
+    const r = new Array<string>(28).fill("");
+    r[3] = params.order;
+    r[15] = params.type;
+    r[16] = params.size;
+    r[17] = params.color;
+    r[19] = params.title;
+    r[26] = params.design;
+    r[27] = params.mockup;
+    return r;
+  };
+
+  it("matches exact version design/mockup and never steals another version's design link", () => {
+    const history = buildCkfHistoryIndex([
+      makeCkfRow({
+        order: "#TM39001",
+        type: "SMF",
+        size: "L",
+        color: "Light Ver",
+        title: "Patchwork Quilt Block Blouse",
+        design: "https://drive.google.com/light-design",
+        mockup: "https://drive.google.com/light-mockup",
+      }),
+      makeCkfRow({
+        order: "#TM39002",
+        type: "SMF",
+        size: "XL",
+        color: "Dark Ver",
+        title: "Patchwork Quilt Block Blouse",
+        design: "https://drive.google.com/dark-design",
+        mockup: "https://drive.google.com/dark-mockup",
+      }),
+      makeCkfRow({
+        order: "#TM39003",
+        type: "SMF",
+        size: "2XL",
+        color: "Ver 1",
+        title: "Winter Frost Blouse",
+        design: "https://drive.google.com/frost-ver1-design",
+        mockup: "https://drive.google.com/frost-ver1-mockup",
+      }),
+    ]);
+
+    expect(lookupCkfHistory(history, "patchwork quilt block blouse", "dark ver", "2xl")).toEqual({
+      type: "SMF",
+      design: "https://drive.google.com/dark-design",
+      mockup: "https://drive.google.com/dark-mockup",
+    });
+
+    // Ver 2 is NOT in history yet -> must NOT copy Ver 1's design/mockup!
+    expect(lookupCkfHistory(history, "winter frost blouse", "ver 2", "2xl")).toEqual({
+      type: "SMF",
+      design: "",
+      mockup: "",
+    });
+
+    expect(history.existingKeys.has("TM39003|winter frost blouse|2xl|ver 1")).toBe(true);
+    expect(history.existingKeys.has("TM39003|winter frost blouse|2xl|ver 2")).toBe(false);
   });
 });
