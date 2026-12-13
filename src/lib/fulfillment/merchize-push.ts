@@ -54,6 +54,67 @@ function formatOrderForMerchize(orderCode: string, orderHash: boolean): string {
   return orderHash ? `#${clean}` : clean;
 }
 
+function formatSheetZip(zip: string): string {
+  const trimmed = zip.trim();
+  if (/^0\d+$/.test(trimmed)) return `'${trimmed}`;
+  return trimmed;
+}
+
+export interface MerchizeHistoryEntry {
+  designFront: string;
+  mockupFront: string;
+}
+
+/**
+ * Indexes `mockUpFront` & `designFront` from Whole Order / Batch history rows
+ * by `title|sizeKey` (exact) and `title` (fallback) so non-personalized Merchize
+ * items automatically inherit their design & mockup links.
+ */
+export function buildMerchizeHistoryIndex(rows: string[][]): {
+  byTitleSize: Map<string, MerchizeHistoryEntry>;
+  byTitle: Map<string, MerchizeHistoryEntry>;
+} {
+  const byTitleSize = new Map<string, MerchizeHistoryEntry>();
+  const byTitle = new Map<string, MerchizeHistoryEntry>();
+  if (rows.length < 2) return { byTitleSize, byTitle };
+
+  const header = rows[0] ?? [];
+  const findCol = (needle: string, fallback: number) => {
+    const idx = header.findIndex((h) => normText(h) === needle);
+    return idx >= 0 ? idx : fallback;
+  };
+  const mockupCol = findCol("mockupfront", 0);
+  const designCol = findCol("designfront", 2);
+  const titleCol = findCol("title", 7);
+  const sizeCol = findCol("size", 11);
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const title = normText(r[titleCol]);
+    if (!title) continue;
+    const designFront = (r[designCol] ?? "").trim();
+    const mockupFront = (r[mockupCol] ?? "").trim();
+    if (!designFront && !mockupFront) continue;
+
+    const sizeKey = normalizeSizeKey(r[sizeCol]);
+    if (sizeKey) {
+      const exactKey = `${title}|${sizeKey}`;
+      const prev = byTitleSize.get(exactKey);
+      byTitleSize.set(exactKey, {
+        designFront: designFront || prev?.designFront || "",
+        mockupFront: mockupFront || prev?.mockupFront || "",
+      });
+    }
+    const prevTitle = byTitle.get(title);
+    byTitle.set(title, {
+      designFront: designFront || prevTitle?.designFront || "",
+      mockupFront: mockupFront || prevTitle?.mockupFront || "",
+    });
+  }
+
+  return { byTitleSize, byTitle };
+}
+
 const PERSONALIZE_PREFIX_RE =
   /^(?:custom[\s_-]*text(?:[\s_-]*\d+)?|custom[\s_-]*name(?:[\s_-]*\d+)?|personali[sz](?:ed|ation)(?:[\s_-]*(?:name|text))?|your[\s_-]*name(?:[\s_-]*\d+)?|name(?:[\s_-]*\d+)?|text(?:[\s_-]*\d+)?)\s*:\s*/i;
 
@@ -308,6 +369,10 @@ export async function previewMerchizePush(params: {
       .filter(Boolean),
   );
 
+  // Auto-learn designFront & mockUpFront from Whole Order history (plus Batch tab as fallback)
+  const wholeHistory = buildMerchizeHistoryIndex(wholeValues);
+  const batchHistory = buildMerchizeHistoryIndex(batchValues);
+
   // 2) Read Designer's Sheet Custom via adapter
   const readyDesigns = new Map<string, string>();
   if (cfg.customTabName) {
@@ -379,15 +444,38 @@ export async function previewMerchizePush(params: {
       }
     }
 
+    const titleNorm = normText(item.parsedTitle);
+    const exactHistKey = sizeKey ? `${titleNorm}|${sizeKey}` : "";
+    const learnedWhole =
+      (exactHistKey ? wholeHistory.byTitleSize.get(exactHistKey) : undefined) ??
+      wholeHistory.byTitle.get(titleNorm);
+    const learnedBatch =
+      (exactHistKey ? batchHistory.byTitleSize.get(exactHistKey) : undefined) ??
+      batchHistory.byTitle.get(titleNorm);
+
     const cleanedPersonalize = normText(cleanPersonalizeText(item.personalizeText));
-    const designFront =
-      item.frontDesignUrl ||
-      readyDesigns.get(`${ordNorm}|${normText(item.parsedTitle)}`) ||
-      (cleanedPersonalize ? readyDesigns.get(`${ordNorm}|${cleanedPersonalize}`) : undefined) ||
+    const designFront = personalized
+      ? item.frontDesignUrl ||
+        readyDesigns.get(`${ordNorm}|${titleNorm}`) ||
+        (cleanedPersonalize ? readyDesigns.get(`${ordNorm}|${cleanedPersonalize}`) : undefined) ||
+        ""
+      : item.frontDesignUrl ||
+        learnedWhole?.designFront ||
+        learnedBatch?.designFront ||
+        readyDesigns.get(`${ordNorm}|${titleNorm}`) ||
+        "";
+
+    const mockupFront =
+      item.mockupFrontUrl ||
+      learnedWhole?.mockupFront ||
+      learnedBatch?.mockupFront ||
+      item.imageUrl ||
       "";
 
     let action: MerchizePreviewRow["action"] = "PUSH_BATCH";
-    let reason = `Ghi sang tab ${cfg.merchizeBatchTab}`;
+    let reason = designFront
+      ? `Ghi sang tab ${cfg.merchizeBatchTab}`
+      : `Ghi sang tab ${cfg.merchizeBatchTab} (chưa có sẵn link Design trong Whole Order)`;
 
     if (wholeOrders.has(ordNorm)) {
       action = "SKIP_IN_WHOLE";
@@ -415,7 +503,7 @@ export async function previewMerchizePush(params: {
       merchizeType,
       quantity: item.quantity,
       designFront,
-      mockupFront: item.mockupFrontUrl ?? "",
+      mockupFront,
       customerName: item.order.customerName,
       address1: item.order.address1,
       address2: item.order.address2 ?? "",
@@ -532,7 +620,7 @@ export async function commitMerchizePush(params: {
           country: r.country,
           phone: r.phone,
           email: r.email,
-          postalCode: r.postalCode,
+          postalCode: formatSheetZip(r.postalCode),
           tax: "",
           thankcard: "",
           brandkitA5clothes: "",
@@ -553,6 +641,7 @@ export async function commitMerchizePush(params: {
             factoryCode: "MERCHIZE",
             status: FfmItemStatus.ROUTED,
             frontDesignUrl: r.designFront || undefined,
+            mockupFrontUrl: r.mockupFront || undefined,
             pushedFactoryAt: now,
             pushedBy: params.userId,
             updatedBy: params.userId,
