@@ -706,3 +706,33 @@ describe("extractInkhubRecipient with InkHub v2 top-level addressTo", () => {
     ).toBe(true);
   });
 });
+
+describe("Merchize cancelled & replacement order detection across all stores", () => {
+  it("detects 'Canceled production' and other cancel/refund statuses in isMerchizeOrderCancelled", () => {
+    expect(isMerchizeOrderCancelled({ status: "Canceled production" })).toBe(true);
+    expect(isMerchizeOrderCancelled({ fulfillment_status: "canceled_production" })).toBe(true);
+    expect(isMerchizeOrderCancelled({ status: "Cancelled" })).toBe(true);
+    expect(isMerchizeOrderCancelled({ status: "Shipping" })).toBe(false);
+  });
+
+  it("maps replacement suffixes (r, rs, re, -1) across TM, TLL, and numeric YM order codes", () => {
+    const tmReplace = extractMerchizeOrderIdentifiers({
+      code: "RQ-35364-25257",
+      external_number: "TM38481r",
+    });
+    expect(tmReplace.merchizeCode).toBe("RQ-35364-25257");
+    expect(tmReplace.matchCodes).toContain("TM38481");
+
+    const ymReplace = extractMerchizeOrderIdentifiers({
+      code: "RQ-11111-22222",
+      external_number: "#31965r",
+    });
+    expect(ymReplace.matchCodes).toContain("31965");
+
+    const tllReplace = extractMerchizeOrderIdentifiers({
+      code: "RQ-33333-44444",
+      external_number: "TLL3109rs",
+    });
+    expect(tllReplace.matchCodes).toContain("TLL3109");
+  });
+});

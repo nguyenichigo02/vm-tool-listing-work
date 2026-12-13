@@ -564,6 +564,42 @@ export async function previewMerchizePush(params: {
   };
 }
 
+export function buildMerchizeSheetRow(r: MerchizePreviewRow): Array<string | number> {
+  const map: Record<(typeof MERCHIZE_HEADERS)[number], string | number> = {
+    mockUpFront: r.mockupFront,
+    mockUpBack: "",
+    designFront: r.designFront,
+    designBack: r.designFront,
+    designSleeve: "",
+    designHood: "",
+    type: r.merchizeType,
+    title: r.title,
+    sku: "",
+    merchizeSku: r.merchizeSku,
+    PrintingMethod: "",
+    size: r.size,
+    color: "Multi color",
+    orderNumber: r.orderNumber,
+    quantity: r.quantity,
+    tag: "",
+    name: r.customerName,
+    address1: r.address1,
+    address2: r.address2,
+    city: r.city,
+    state: r.state,
+    country: r.country,
+    phone: r.phone,
+    email: r.email,
+    postalCode: formatSheetZip(r.postalCode),
+    tax: "",
+    thankcard: "",
+    brandkitA5clothes: "",
+    brandkitA5: "",
+    brandkitA6: "",
+  };
+  return MERCHIZE_HEADERS.map((h) => map[h]);
+}
+
 export async function commitMerchizePush(params: {
   tenantId: string;
   userId: string;
@@ -594,41 +630,7 @@ export async function commitMerchizePush(params: {
     );
 
     if (rows.length > 0) {
-      const sheetRows = rows.map((r) => {
-        const map: Record<(typeof MERCHIZE_HEADERS)[number], string | number> = {
-          mockUpFront: r.mockupFront,
-          mockUpBack: "",
-          designFront: r.designFront,
-          designBack: "",
-          designSleeve: "",
-          designHood: "",
-          type: r.merchizeType,
-          title: r.title,
-          sku: "",
-          merchizeSku: r.merchizeSku,
-          PrintingMethod: "",
-          size: r.size,
-          color: "",
-          orderNumber: r.orderNumber,
-          quantity: r.quantity,
-          tag: "",
-          name: r.customerName,
-          address1: r.address1,
-          address2: r.address2,
-          city: r.city,
-          state: r.state,
-          country: r.country,
-          phone: r.phone,
-          email: r.email,
-          postalCode: formatSheetZip(r.postalCode),
-          tax: "",
-          thankcard: "",
-          brandkitA5clothes: "",
-          brandkitA5: "",
-          brandkitA6: "",
-        };
-        return MERCHIZE_HEADERS.map((h) => map[h]);
-      });
+      const sheetRows = rows.map(buildMerchizeSheetRow);
 
       await client.appendRows(cred.merchizeSheetId, `'${cfg.merchizeBatchTab}'!A:AD`, sheetRows);
 
