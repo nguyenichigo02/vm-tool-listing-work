@@ -53,6 +53,23 @@ function formatOrderForMerchize(orderCode: string, orderHash: boolean): string {
   return orderHash ? `#${clean}` : clean;
 }
 
+const PERSONALIZE_PREFIX_RE =
+  /^(?:custom[\s_-]*text(?:[\s_-]*\d+)?|custom[\s_-]*name(?:[\s_-]*\d+)?|personali[sz](?:ed|ation)(?:[\s_-]*(?:name|text))?|your[\s_-]*name(?:[\s_-]*\d+)?|name(?:[\s_-]*\d+)?|text(?:[\s_-]*\d+)?)\s*:\s*/i;
+
+/**
+ * Strips Shopify line-item property labels such as `"custom-text: Lisa"` -> `"Lisa"`
+ * so Sheet Custom Col F matches Designer entries and deduplication never pushes duplicates.
+ */
+export function cleanPersonalizeText(raw: string | null | undefined): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed
+    .split(/\s*[|\n;]+\s*/)
+    .map((part) => part.trim().replace(PERSONALIZE_PREFIX_RE, "").trim())
+    .filter(Boolean)
+    .join(" | ");
+}
+
 export async function previewCustomPush(params: {
   tenantId: string;
   userId: string;
@@ -78,7 +95,17 @@ export async function previewCustomPush(params: {
   const adapter = new GoogleSheetCustomAdapter(client, cred.customSheetId);
   const existingEntries = await adapter.readEntries(cfg.customTabName);
   const existingKeys = new Set(
-    existingEntries.map((e) => `${e.orderCode}|${normText(e.title)}|${normText(e.customText)}`),
+    existingEntries.map(
+      (e) => `${e.orderCode}|${normText(e.title)}|${normText(cleanPersonalizeText(e.customText))}`,
+    ),
+  );
+  const existingOrderCustomSizeKeys = new Set(
+    existingEntries
+      .filter((e) => e.customText)
+      .map(
+        (e) =>
+          `${e.orderCode}|${normText(cleanPersonalizeText(e.customText))}|${normalizeSizeKey(e.size)}`,
+      ),
   );
 
   const scanDays = params.scanDays ?? 7;
@@ -101,8 +128,11 @@ export async function previewCustomPush(params: {
 
     const personalized = isPersonalizedItem(item.itemTitle, item.personalizeText);
     const ordNorm = normalizeOrderCode(item.order.orderCode);
-    const customText = item.personalizeText?.trim() || "";
+    const customText = cleanPersonalizeText(item.personalizeText);
     const key = `${ordNorm}|${normText(item.parsedTitle)}|${normText(customText)}`;
+    const altKey = customText
+      ? `${ordNorm}|${normText(customText)}|${normalizeSizeKey(item.size)}`
+      : "";
 
     if (!personalized) {
       rows.push({
@@ -117,7 +147,7 @@ export async function previewCustomPush(params: {
       continue;
     }
 
-    if (existingKeys.has(key)) {
+    if (existingKeys.has(key) || (altKey && existingOrderCustomSizeKeys.has(altKey))) {
       rows.push({
         itemId: item.id,
         orderCode: ordNorm,
@@ -249,8 +279,8 @@ export async function previewMerchizePush(params: {
 
   // 1) Read Whole Order tab (already fulfilled orders) & Batch tab (already staged)
   const [wholeValues, batchValues, skuRules] = await Promise.all([
-    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeWholeTab}'!A1:P5000`),
-    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeBatchTab}'!A1:P2000`),
+    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeWholeTab}'!A1:P`),
+    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeBatchTab}'!A1:P`),
     prisma.ffmMerchizeSkuRule.findMany({
       where: { tenantId: params.tenantId, storeCode },
     }),
@@ -282,9 +312,12 @@ export async function previewMerchizePush(params: {
     const adapter = new GoogleSheetCustomAdapter(client, cred.customSheetId);
     const entries = await adapter.readEntries(cfg.customTabName);
     for (const e of entries) {
-      if (e.status === "to check" && e.designLink) {
+      if ((e.status === "to check" || e.status === "done") && e.designLink) {
         readyDesigns.set(`${e.orderCode}|${normText(e.title)}`, e.designLink);
-        readyDesigns.set(`${e.orderCode}|${normText(e.customText)}`, e.designLink);
+        const cleanedCustom = normText(cleanPersonalizeText(e.customText));
+        if (cleanedCustom) {
+          readyDesigns.set(`${e.orderCode}|${cleanedCustom}`, e.designLink);
+        }
       }
     }
   }
@@ -343,10 +376,11 @@ export async function previewMerchizePush(params: {
       }
     }
 
+    const cleanedPersonalize = normText(cleanPersonalizeText(item.personalizeText));
     const designFront =
       item.frontDesignUrl ||
       readyDesigns.get(`${ordNorm}|${normText(item.parsedTitle)}`) ||
-      readyDesigns.get(`${ordNorm}|${normText(item.personalizeText)}`) ||
+      (cleanedPersonalize ? readyDesigns.get(`${ordNorm}|${cleanedPersonalize}`) : undefined) ||
       "";
 
     let action: MerchizePreviewRow["action"] = "PUSH_BATCH";
