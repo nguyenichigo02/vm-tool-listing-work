@@ -19,7 +19,7 @@ export const PERSONALIZED_RE = /personali[sz]ed|custom name/i;
 export const YANWEN_UL_RE = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
 export const RESHIP_ORDER_RE = /(\d(r|re|rs)|-(\d{1,2}|rs|re))$/i;
 export const SIZE_TOKEN_RE =
-  /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|\d+(?:\.\d+)?\s*[xX]\s*\d+(?:\.\d+)?(?:\s*(?:in|inch|inches|"))?|one size)$/i;
+  /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|\d+(?:\.\d+)?\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*\d+(?:\.\d+)?(?:\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*\d+(?:\.\d+)?)?(?:\s*(?:in|inch|inches|"|''))?|one size)$/i;
 
 export function normText(input: string | null | undefined): string {
   return String(input ?? "")
@@ -179,11 +179,31 @@ export function normalizeSizeKey(size: string | null | undefined): string {
 export function inchToCkfSize(size: string | null | undefined): string {
   const s = String(size ?? "").trim();
   if (!s) return "";
-  const m = s.match(/(\d+)\s*[xX×]\s*(\d+)/);
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*(\d+(?:\.\d+)?)/i);
   if (!m) return s;
   const w = Number(m[1]);
   const h = Number(m[2]);
   return `${w}x${h}`;
+}
+
+/**
+ * Resolves an item's effective size, self-healing older DB rows where inch dimensions
+ * like `4" x 4"` were previously stored in `color` instead of `size`.
+ */
+export function resolveItemSize(item: {
+  size: string | null | undefined;
+  color?: string | null | undefined;
+  itemTitle?: string | null | undefined;
+}): string {
+  const direct = String(item.size ?? "").trim();
+  if (direct) return direct;
+  const colorRaw = String(item.color ?? "").trim();
+  if (colorRaw && SIZE_TOKEN_RE.test(colorRaw)) return colorRaw;
+  if (item.itemTitle) {
+    const parsed = parseItemTitle(item.itemTitle);
+    if (parsed.size) return parsed.size;
+  }
+  return "";
 }
 
 export function isColorMatch(a: string | null | undefined, b: string | null | undefined): boolean {

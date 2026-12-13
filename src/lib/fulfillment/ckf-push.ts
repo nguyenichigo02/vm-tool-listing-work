@@ -2,7 +2,7 @@ import { FfmBatchStatus, FfmBatchType, FfmItemStatus } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { ensureFulfillmentDefaults, getTenantSheetsContext } from "./bootstrap";
 import { withFulfillmentLock } from "./lock";
-import { inchToCkfSize, normalizeOrderCode, normText } from "./normalize";
+import { inchToCkfSize, normalizeOrderCode, normText, resolveItemSize } from "./normalize";
 
 export interface CkfPreviewRow {
   itemId: string;
@@ -158,7 +158,7 @@ export async function previewCkfPush(params: {
   for (const item of candidateItems) {
     const ordNorm = normalizeOrderCode(item.order.orderCode);
     const titleNorm = normText(item.parsedTitle || item.itemTitle);
-    const ckfSize = inchToCkfSize(item.size);
+    const ckfSize = inchToCkfSize(resolveItemSize(item));
     const sizeNorm = normText(ckfSize);
     const dupKey = `${ordNorm}|${titleNorm}|${sizeNorm}`;
     const alreadyExists = existingKeys.has(dupKey);

@@ -10,6 +10,7 @@ import {
   normalizeOrderCode,
   normalizeSizeKey,
   normText,
+  resolveItemSize,
 } from "./normalize";
 
 export interface CustomPreviewRow {
@@ -129,9 +130,10 @@ export async function previewCustomPush(params: {
     const personalized = isPersonalizedItem(item.itemTitle, item.personalizeText);
     const ordNorm = normalizeOrderCode(item.order.orderCode);
     const customText = cleanPersonalizeText(item.personalizeText);
+    const effectiveSize = resolveItemSize(item);
     const key = `${ordNorm}|${normText(item.parsedTitle)}|${normText(customText)}`;
     const altKey = customText
-      ? `${ordNorm}|${normText(customText)}|${normalizeSizeKey(item.size)}`
+      ? `${ordNorm}|${normText(customText)}|${normalizeSizeKey(effectiveSize)}`
       : "";
 
     if (!personalized) {
@@ -140,7 +142,7 @@ export async function previewCustomPush(params: {
         orderCode: ordNorm,
         title: item.parsedTitle,
         customText,
-        size: item.size ?? "",
+        size: effectiveSize,
         action: "SKIP_NON_PERSONALIZED",
         reason: "Không personalized (design có sẵn, bước 2 tự đẩy)",
       });
@@ -153,7 +155,7 @@ export async function previewCustomPush(params: {
         orderCode: ordNorm,
         title: item.parsedTitle,
         customText,
-        size: item.size ?? "",
+        size: effectiveSize,
         action: "SKIP_EXISTS",
         reason: "Đã có trên Sheet Custom",
       });
@@ -165,7 +167,7 @@ export async function previewCustomPush(params: {
       orderCode: ordNorm,
       title: item.parsedTitle,
       customText,
-      size: item.size ?? "",
+      size: effectiveSize,
       action: "PUSH_CUSTOM",
       reason: "Sẽ ghi sang Sheet Custom cho Designer",
     });
@@ -347,7 +349,8 @@ export async function previewMerchizePush(params: {
 
     const ordNorm = normalizeOrderCode(item.order.orderCode);
     const personalized = isPersonalizedItem(item.itemTitle, item.personalizeText);
-    const sizeKey = normalizeSizeKey(item.size);
+    const effectiveSize = resolveItemSize(item);
+    const sizeKey = normalizeSizeKey(effectiveSize);
     const orderNumber = formatOrderForMerchize(item.order.orderCode, cfg.orderHash);
 
     let merchizeSku = "";
@@ -355,7 +358,7 @@ export async function previewMerchizePush(params: {
       kind === "Suncatcher"
         ? "Custom Shape Water Ripple Acrylic Suncatcher"
         : "Printed & Cut-out Acrylic Ornaments";
-    let displaySize = item.size ?? "";
+    let displaySize = effectiveSize;
 
     // BirderyTees one-size rule (3.5x3.5 -> One size)
     if (oneSize?.sizes?.includes(sizeKey) && oneSize.sku) {

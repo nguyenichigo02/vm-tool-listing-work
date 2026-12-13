@@ -6,8 +6,10 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
+  Search,
   Send,
   Upload,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -724,20 +726,30 @@ export function TrackingTab() {
   const [queue, setQueue] = useState<TrackingQueueRow[]>([]);
   const [storeFilter, setStoreFilter] = useState("");
   const [stateFilter, setStateFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [pasteText, setPasteText] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearchQuery(searchInput.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   const loadTracking = useCallback(async () => {
     const params = new URLSearchParams();
     if (storeFilter) params.set("storeCode", storeFilter);
     if (stateFilter) params.set("state", stateFilter);
+    if (searchQuery) params.set("search", searchQuery);
     const res = await fetch(`/api/fulfillment/tracking?${params.toString()}`);
     if (res.ok) {
       const data = await res.json();
       setSummary(data.summary);
       setQueue(data.queue ?? []);
     }
-  }, [storeFilter, stateFilter]);
+  }, [storeFilter, stateFilter, searchQuery]);
 
   useEffect(() => {
     void loadTracking();
@@ -932,7 +944,30 @@ export function TrackingTab() {
 
       {/* Queue Filter + Table */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] overflow-hidden">
-        <div className="p-3 border-b border-[var(--border)] flex flex-wrap gap-2">
+        <div className="p-3 border-b border-[var(--border)] flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[220px] max-w-sm">
+            <Search className="w-3.5 h-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Tìm mã đơn, Yanwen No, Last-mile, sản phẩm..."
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] pl-8 pr-7 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+            />
+            {searchInput ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("");
+                  setSearchQuery("");
+                }}
+                aria-label="Xóa từ khóa tìm kiếm"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : null}
+          </div>
           <select
             value={storeFilter}
             onChange={(e) => setStoreFilter(e.target.value)}
@@ -955,6 +990,9 @@ export function TrackingTab() {
             <option value="DONE">DONE</option>
             <option value="SKIPPED">SKIPPED</option>
           </select>
+          <span className="ml-auto text-[11px] text-[var(--text-secondary)]">
+            {queue.length} dòng
+          </span>
         </div>
         <div className="overflow-x-auto max-h-96">
           <table className="w-full text-xs">
