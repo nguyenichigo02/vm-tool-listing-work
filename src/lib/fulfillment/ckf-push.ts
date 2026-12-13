@@ -33,13 +33,59 @@ function formatUsDate(d: Date): string {
   return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
 }
 
-function guessCkfProductType(title: string): string {
+export function guessCkfProductType(title: string): string {
   const t = normText(title);
   if (t.includes("tote bag")) return "QUILTED-TOTE";
   if (t.includes("bedding")) return "BEDDING";
+  if (t.includes("blouse")) return "SMF";
   if (t.includes("quilt")) return "QUILT";
   if (t.includes("dress")) return "DRESS";
   return "";
+}
+
+function formatSheetZip(zip: string): string {
+  const trimmed = zip.trim();
+  if (/^0\d+$/.test(trimmed)) return `'${trimmed}`;
+  return trimmed;
+}
+
+/**
+ * Builds a 28-column CKF row (A..AB) anchored at Column A (index 0).
+ */
+export function buildCkfSheetRow(
+  r: CkfPreviewRow,
+  override?: {
+    productType?: string;
+    designLink?: string;
+    mockupLink?: string;
+    customerNote?: string;
+  },
+): Array<string | number> {
+  const productType = override?.productType ?? r.productType;
+  const designLink = override?.designLink ?? r.designLink;
+  const mockupLink = override?.mockupLink ?? r.mockupLink;
+  const note = override?.customerNote ?? r.customerNote;
+
+  const row = new Array<string | number>(28).fill("");
+  row[2] = r.orderDateLabel; // C: Order date
+  row[3] = r.orderCode; // D: Order Number
+  row[8] = r.customerName; // I: Full Name
+  row[9] = r.address1; // J: Shipping Address 1
+  row[10] = r.address2; // K: Shipping Address 2
+  row[11] = r.city; // L: City
+  row[12] = r.stateCode; // M: State Code
+  row[13] = r.countryCode; // N: Country Code
+  row[14] = formatSheetZip(r.zip); // O: Postcode
+  row[15] = productType; // P: Product type
+  row[16] = r.size; // Q: Size
+  row[17] = r.color; // R: Color
+  row[18] = note; // S: Customer NOTE
+  row[19] = r.parsedTitle; // T: Item Name
+  row[20] = r.quantity; // U: Quantity
+  row[25] = "Yanwen Express"; // Z: Shipping Method
+  row[26] = designLink; // AA: Design link
+  row[27] = mockupLink; // AB: Mockup link
+  return row;
 }
 
 export async function previewCkfPush(params: {
@@ -67,7 +113,7 @@ export async function previewCkfPush(params: {
   const { client, cred } = await getTenantSheetsContext(params.tenantId);
 
   // Read CKF history tab to deduplicate & auto-learn Product type / Design / Mockup
-  const ckfValues = await client.readRange(cred.ckfSheetId, `'${cfg.ckfTabName}'!A2:AB5000`);
+  const ckfValues = await client.readRange(cred.ckfSheetId, `'${cfg.ckfTabName}'!A2:AB`);
   const existingKeys = new Set<string>();
   const historyExact = new Map<string, { type: string; design: string; mockup: string }>();
   const historyByTitle = new Map<string, { type: string; design: string; mockup: string }>();
@@ -230,34 +276,7 @@ export async function commitCkfPush(params: {
     }
 
     // Build 28-column CKF rows (A..AB) matching CKF_Push.gs CKF.COL
-    const sheetRows = finalRows.map((r) => {
-      const ov = params.overrides?.[r.itemId];
-      const productType = ov?.productType ?? r.productType;
-      const designLink = ov?.designLink ?? r.designLink;
-      const mockupLink = ov?.mockupLink ?? r.mockupLink;
-      const note = ov?.customerNote ?? r.customerNote;
-
-      const row = new Array<string | number>(28).fill("");
-      row[2] = r.orderDateLabel; // C: Order date
-      row[3] = r.orderCode; // D: Order Number
-      row[8] = r.customerName; // I: Full Name
-      row[9] = r.address1; // J: Shipping Address 1
-      row[10] = r.address2; // K: Shipping Address 2
-      row[11] = r.city; // L: City
-      row[12] = r.stateCode; // M: State Code
-      row[13] = r.countryCode; // N: Country Code
-      row[14] = r.zip; // O: Postcode
-      row[15] = productType; // P: Product type
-      row[16] = r.size; // Q: Size
-      row[17] = r.color; // R: Color
-      row[18] = note; // S: Customer NOTE
-      row[19] = r.parsedTitle; // T: Item Name
-      row[20] = r.quantity; // U: Quantity
-      row[25] = "Yanwen Express"; // Z: Shipping Method
-      row[26] = designLink; // AA: Design link
-      row[27] = mockupLink; // AB: Mockup link
-      return row;
-    });
+    const sheetRows = finalRows.map((r) => buildCkfSheetRow(r, params.overrides?.[r.itemId]));
 
     await client.appendRows(cred.ckfSheetId, `'${cfg.ckfTabName}'!A:AB`, sheetRows);
 

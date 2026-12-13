@@ -86,6 +86,19 @@ async function getAccessToken(sa: GoogleServiceAccount): Promise<string> {
   return data.access_token;
 }
 
+export function parseColumnARange(range: string): { tabName: string; endCol: string } | null {
+  const m = range.trim().match(/^'?([^'!]+)'?!A:([A-Z]+)$/i);
+  if (!m) return null;
+  return {
+    tabName: m[1].replace(/''/g, "'"),
+    endCol: m[2].toUpperCase(),
+  };
+}
+
+function escapeSheetTab(tabName: string): string {
+  return `'${tabName.replace(/'/g, "''")}'`;
+}
+
 export class GoogleSheetsClient {
   constructor(private readonly sa: GoogleServiceAccount) {}
 
@@ -133,11 +146,63 @@ export class GoogleSheetsClient {
     return (data.values ?? []).map((row) => row.map((cell) => String(cell ?? "")));
   }
 
+  async ensureRowCapacity(
+    spreadsheetId: string,
+    tabName: string,
+    neededRowCount: number,
+  ): Promise<void> {
+    const meta = await this.getSpreadsheetMeta(spreadsheetId);
+    const sheet = meta.sheets.find((s) => s.title === tabName);
+    if (!sheet || sheet.rowCount >= neededRowCount) return;
+
+    const addRows = neededRowCount - sheet.rowCount + 200;
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
+    await this.request(url, {
+      method: "POST",
+      body: JSON.stringify({
+        requests: [
+          {
+            appendDimension: {
+              sheetId: sheet.sheetId,
+              dimension: "ROWS",
+              length: addRows,
+            },
+          },
+        ],
+      }),
+    });
+  }
+
+  /**
+   * Appends rows anchored strictly at Column A when `range` is `'Tab'!A:<END_COL>`.
+   * Avoids Google Sheets `values:append` table-detection bug where a divider row with
+   * empty leading columns (e.g. `/12` in Col F on CKF sheets) shifts appended rows right.
+   */
   async appendRows(
     spreadsheetId: string,
     range: string,
     rows: Array<Array<string | number | boolean>>,
   ): Promise<{ updatedRows: number; updatedRange: string }> {
+    if (rows.length === 0) {
+      return { updatedRows: 0, updatedRange: range };
+    }
+
+    const colARange = parseColumnARange(range);
+    if (colARange) {
+      const { tabName, endCol } = colARange;
+      const escapedTab = escapeSheetTab(tabName);
+      const existing = await this.readRange(spreadsheetId, `${escapedTab}!A:${endCol}`);
+      const startRow = existing.length + 1;
+      const endRow = startRow + rows.length - 1;
+      await this.ensureRowCapacity(spreadsheetId, tabName, endRow);
+      const targetRange = `${escapedTab}!A${startRow}:${endCol}${endRow}`;
+      const res = await this.updateRange(spreadsheetId, targetRange, rows);
+      return {
+        updatedRows: res.updatedRows,
+        updatedRange: targetRange,
+      };
+    }
+
     const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
     const data = await this.request<{
       updates?: { updatedRows?: number; updatedRange?: string };

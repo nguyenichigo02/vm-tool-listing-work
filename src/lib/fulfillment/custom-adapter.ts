@@ -40,7 +40,7 @@ export class GoogleSheetCustomAdapter implements CustomDesignAdapter {
   ) {}
 
   async readEntries(tabName: string): Promise<CustomDesignEntry[]> {
-    const values = await this.client.readRange(this.customSheetId, `'${tabName}'!A2:H5000`);
+    const values = await this.client.readRange(this.customSheetId, `'${tabName}'!A2:H`);
     const entries: CustomDesignEntry[] = [];
     for (const row of values) {
       const orderCode = normalizeOrderCode(row[2]);
