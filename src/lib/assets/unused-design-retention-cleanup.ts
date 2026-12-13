@@ -43,6 +43,7 @@ async function hasDesignReferences(db: Db, designId: string): Promise<boolean> {
     db.designUsage.count({ where: { designId } }),
     // Listing.designId is not a Prisma relation; checking usages alone is insufficient.
     db.listing.count({ where: { designId } }),
+    db.autoQueueItem.count({ where: { OR: [{ designId }, { darkDesignId: designId }] } }),
   ]);
   return counts.some((count) => count > 0);
 }
@@ -261,6 +262,8 @@ export async function runUnusedDesignRetention(input: {
           draftDesigns: { none: {} },
           mockupJobs: { none: {} },
           usages: { none: {} },
+          autoQueueItems: { none: {} },
+          autoQueueDarkItems: { none: {} },
         },
         { assetRetentionState: "PURGING", assetPurge: { is: { track: "unused" } } },
       ],

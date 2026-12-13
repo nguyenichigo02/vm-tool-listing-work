@@ -4,6 +4,7 @@ import {
   getAbandonedPurgeBlockReason,
   getExpectedPrintifyArtworkIds,
   getRetentionBlockReason,
+  isAutoQueueDesignAssetKey,
   isDesignUploadAssetKey,
   isMockupJobOwnedByDesign,
   isRetentionOwnedAssetKey,
@@ -114,6 +115,16 @@ describe("listing asset retention policy", () => {
     expect(isRetentionOwnedAssetKey("originals/design-1.png", "design-1")).toBe(true);
     expect(isRetentionOwnedAssetKey("previews/design-1.webp", "design-1")).toBe(true);
     expect(isRetentionOwnedAssetKey("custom-mockups/renders/job-1/image.webp", "design-1")).toBe(
+      true,
+    );
+    expect(isAutoQueueDesignAssetKey("designs/lark-png/rec1_123.png")).toBe(true);
+    expect(isAutoQueueDesignAssetKey("designs/upscaled/design-1_4200x4800.png")).toBe(true);
+    expect(isAutoQueueDesignAssetKey("designs/drive-ai/file1_4200x4800.png")).toBe(true);
+    expect(isAutoQueueDesignAssetKey("designs/lark/rec1.png")).toBe(true);
+    expect(isAutoQueueDesignAssetKey("designs/other/rec1.png")).toBe(false);
+    expect(isAutoQueueDesignAssetKey("designs/upscaled/sub/rec1.png")).toBe(false);
+    expect(isRetentionOwnedAssetKey("designs/lark-png/rec1_123.png", "design-1")).toBe(true);
+    expect(isRetentionOwnedAssetKey("designs/upscaled/design-1_4200x4800.png", "design-1")).toBe(
       true,
     );
     expect(isRetentionOwnedAssetKey("templates/shared/mockup.webp", "design-1")).toBe(false);

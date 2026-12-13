@@ -230,6 +230,13 @@ export function isSafeStorageKey(value: string): boolean {
   return true;
 }
 
+export function isAutoQueueDesignAssetKey(key: string): boolean {
+  return (
+    isSafeStorageKey(key) &&
+    /^designs\/(?:lark|lark-png|upscaled|drive-ai)\/[^/]+$/i.test(key)
+  );
+}
+
 export function isRetentionOwnedAssetKey(key: string, designId: string): boolean {
   if (!isSafeStorageKey(key)) return false;
   const normalizedDesignFile =
@@ -240,7 +247,13 @@ export function isRetentionOwnedAssetKey(key: string, designId: string): boolean
     isDesignUploadAssetKey(key, designId, "preview");
   const customRender = key.startsWith("custom-mockups/renders/");
   const legacyComposite = /^mockups\/composite_[^/]+\.png$/i.test(key);
-  return normalizedDesignFile || Boolean(designUpload) || customRender || legacyComposite;
+  return (
+    normalizedDesignFile ||
+    Boolean(designUpload) ||
+    isAutoQueueDesignAssetKey(key) ||
+    customRender ||
+    legacyComposite
+  );
 }
 
 export function isDesignUploadAssetKey(

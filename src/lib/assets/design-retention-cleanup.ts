@@ -16,6 +16,7 @@ import {
   getAbandonedPurgeBlockReason,
   getExpectedPrintifyArtworkIds,
   getRetentionBlockReason,
+  isAutoQueueDesignAssetKey,
   isDesignUploadAssetKey,
   isMockupJobOwnedByDesign,
   isRetentionOwnedAssetKey,
@@ -590,10 +591,17 @@ async function collectSourceKeys(
   const imageById = new Map(jobs.flatMap((job) => job.images).map((image) => [image.id, image]));
   const keys = new Set<string>();
 
-  if (!isDesignUploadAssetKey(design.storagePath, design.id, "original")) {
+  if (
+    !isDesignUploadAssetKey(design.storagePath, design.id, "original") &&
+    !isAutoQueueDesignAssetKey(design.storagePath)
+  ) {
     throw new Error("UNCLASSIFIED_DESIGN_ASSET");
   }
-  if (design.previewPath && !isDesignUploadAssetKey(design.previewPath, design.id, "preview")) {
+  if (
+    design.previewPath &&
+    !isDesignUploadAssetKey(design.previewPath, design.id, "preview") &&
+    !isAutoQueueDesignAssetKey(design.previewPath)
+  ) {
     throw new Error("UNCLASSIFIED_DESIGN_ASSET");
   }
   keys.add(design.storagePath);

@@ -1,4 +1,5 @@
 import {
+  isAutoQueueDesignAssetKey,
   isSafeStorageKey,
   type RetentionListingSnapshot,
   type RetentionMockupJobSnapshot,
@@ -107,6 +108,7 @@ export function classifyWizardRetention(input: {
 
 // Design ownership comes from database relations, not the historical upload filename.
 export function isWizardDesignUploadKey(key: string, kind: "original" | "preview"): boolean {
+  if (isAutoQueueDesignAssetKey(key)) return true;
   return (
     isSafeStorageKey(key) &&
     key.split("/").length === 2 &&
