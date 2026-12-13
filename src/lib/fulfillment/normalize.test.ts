@@ -16,6 +16,7 @@ import {
   parseItemTitle,
   parseYanwenPasteText,
   resolveFactory,
+  resolveItemSize,
 } from "./normalize";
 
 describe("Fulfillment Hub normalization & standardization rules", () => {
@@ -67,6 +68,20 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
       color: "Heather Navy",
       size: "2XL",
     });
+
+    expect(parseItemTitle('Personalized Cat On The Fabric Ornament - 4" x 4"')).toEqual({
+      parsedTitle: "Personalized Cat On The Fabric Ornament",
+      color: null,
+      size: '4" x 4"',
+    });
+
+    expect(
+      resolveItemSize({
+        size: null,
+        color: '4" x 4"',
+        itemTitle: 'Personalized Cat On The Fabric Ornament - 4" x 4"',
+      }),
+    ).toBe('4" x 4"');
 
     expect(normalizeSizeKey("4.5 x 4.5 inch")).toBe("4.5x4.5");
     expect(normalizeSizeKey("10 X 10")).toBe("10x10");

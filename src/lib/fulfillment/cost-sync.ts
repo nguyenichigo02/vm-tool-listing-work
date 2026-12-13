@@ -2272,8 +2272,9 @@ export async function syncMerchizeCostsFromApi(params: {
       const baseUrl = resolveMerchizeOrdersListUrl(cred.merchizeApiUrl);
 
       // Find candidate items in target month:
-      // - MERCHIZE items missing cost/tracking OR previously synced via MERCHIZE_API (for self-healing re-split)
+      // - MERCHIZE items still missing cost or tracking
       // - Unassigned items (NEW/ROUTED/PENDING or even TRACKING_UPDATED when still missing cost, e.g. #TM38421)
+      // Avoid re-querying already-completed MERCHIZE_API items (with both cost & tracking) to respect Merchize rate limits.
       const candidates = await prisma.ffmOrderItem.findMany({
         where: {
           tenantId: params.tenantId,
@@ -2282,7 +2283,6 @@ export async function syncMerchizeCostsFromApi(params: {
             { factoryCode: "MERCHIZE", totalCost: null },
             { factoryCode: "MERCHIZE", totalCost: 0 },
             { factoryCode: "MERCHIZE", trackingNumber: null },
-            { factoryCode: "MERCHIZE", costSource: "MERCHIZE_API" },
             { factoryCode: null, totalCost: null },
             { factoryCode: null, totalCost: 0 },
             {
@@ -2415,57 +2415,78 @@ export async function syncMerchizeCostsFromApi(params: {
       }
 
       const batches: Array<typeof ordersPayloadAll> = [];
-      for (let i = 0; i < ordersPayloadAll.length; i += 30) {
-        batches.push(ordersPayloadAll.slice(i, i + 30));
+      for (let i = 0; i < ordersPayloadAll.length; i += 50) {
+        batches.push(ordersPayloadAll.slice(i, i + 50));
       }
 
-      const fetchBatch = async (ordersPayload: typeof ordersPayloadAll) => {
-        const resp = await fetch(baseUrl, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({ orders: ordersPayload }),
-        });
+      const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-        if (resp.status === 401 || resp.status === 403) {
-          throw new Error(
-            `Merchize từ chối token (HTTP ${resp.status}) — token có thể đã hết hạn, vui lòng dán Access Token mới trong tab Cấu hình.`,
-          );
-        }
-        if (resp.status === 404) {
-          const text = await resp.text();
-          if (/not\s*found/i.test(text) && !/Cannot POST/i.test(text)) {
-            return [];
-          }
-          throw new Error(`Merchize API lỗi (404): ${text.slice(0, 200)}`);
-        }
-        if (!resp.ok) {
-          const text = await resp.text();
-          throw new Error(`Merchize API lỗi (${resp.status}): ${text.slice(0, 200)}`);
-        }
+      const fetchBatch = async (ordersPayload: typeof ordersPayloadAll): Promise<JsonRecord[]> => {
+        const maxAttempts = 4;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          const resp = await fetch(baseUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({ orders: ordersPayload }),
+          });
 
-        const payload = asRec(await resp.json());
-        if (payload.success === false) {
-          const msg = asStr(payload.message);
-          // Merchize returns `{ success: false, message: "NOT FOUND" }` whenever a batch
-          // happens to contain 0 orders on Merchize (e.g. Beeful-only orders). Treat as empty!
-          if (/not\s*found/i.test(msg)) {
-            return [];
+          if (resp.status === 401 || resp.status === 403) {
+            throw new Error(
+              `Merchize từ chối token (HTTP ${resp.status}) — token có thể đã hết hạn, vui lòng dán Access Token mới trong tab Cấu hình.`,
+            );
           }
-          throw new Error(`Merchize API: ${msg || "request failed"}`);
+          if (resp.status === 404) {
+            const text = await resp.text();
+            if (/not\s*found/i.test(text) && !/Cannot POST/i.test(text)) {
+              return [];
+            }
+            throw new Error(`Merchize API lỗi (404): ${text.slice(0, 200)}`);
+          }
+          if (
+            (resp.status === 429 ||
+              resp.status === 502 ||
+              resp.status === 503 ||
+              resp.status === 504) &&
+            attempt < maxAttempts
+          ) {
+            const retryAfterSec = Number(resp.headers.get("retry-after"));
+            const backoffMs =
+              Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                ? Math.min(15_000, retryAfterSec * 1000)
+                : Math.min(10_000, 1500 * 2 ** (attempt - 1));
+            await sleepMs(backoffMs);
+            continue;
+          }
+          if (!resp.ok) {
+            const text = await resp.text();
+            throw new Error(`Merchize API lỗi (${resp.status}): ${text.slice(0, 200)}`);
+          }
+
+          const payload = asRec(await resp.json());
+          if (payload.success === false) {
+            const msg = asStr(payload.message);
+            // Merchize returns `{ success: false, message: "NOT FOUND" }` whenever a batch
+            // happens to contain 0 orders on Merchize (e.g. Beeful-only orders). Treat as empty!
+            if (/not\s*found/i.test(msg)) {
+              return [];
+            }
+            throw new Error(`Merchize API: ${msg || "request failed"}`);
+          }
+          return extractOrdersArray(payload);
         }
-        return extractOrdersArray(payload);
+        return [];
       };
 
-      // Run up to 3 Merchize API batch requests in parallel so large months complete well within timeout
-      for (let i = 0; i < batches.length; i += 3) {
-        const results = await Promise.all(batches.slice(i, i + 3).map(fetchBatch));
-        for (const list of results) {
-          pushUniqueOrders(list);
-        }
+      // Run Merchize API batches sequentially with gentle pacing (300ms) so Merchize
+      // never trips HTTP 429 rate limits during manual or 30-minute auto-sync.
+      for (let i = 0; i < batches.length; i++) {
+        if (i > 0) await sleepMs(300);
+        const list = await fetchBatch(batches[i]);
+        pushUniqueOrders(list);
       }
 
       for (const mo of fetchedOrders) {
