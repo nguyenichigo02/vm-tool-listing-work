@@ -111,22 +111,30 @@ export async function GET(request: Request) {
 
   // Hide child orders whose active items are ALL merged into another parent order
   // (e.g. #TM39575 merged into #TM39572); their items are folded directly inside the parent card.
+  // IMPORTANT: Do NOT use Prisma `items: { every: { OR: [..., { factoryNote: { contains: ... } }] } }`
+  // because PostgreSQL three-valued logic evaluates `NOT (FALSE OR NULL)` as `NULL` (not `TRUE`),
+  // which makes `every` match every brand-new order whose items have `factoryNote IS NULL` and hides them!
   const notFullyMergedChildWhere: Prisma.FfmOrderWhereInput = {
-    NOT: {
-      AND: [
-        { items: { some: { status: { not: FfmItemStatus.CANCELLED } } } },
-        {
-          items: {
-            every: {
-              OR: [
-                { status: FfmItemStatus.CANCELLED },
-                { factoryNote: { contains: "Gộp vào:", mode: "insensitive" } },
-              ],
-            },
+    OR: [
+      { items: { none: { status: { not: FfmItemStatus.CANCELLED } } } },
+      {
+        items: {
+          some: {
+            status: { not: FfmItemStatus.CANCELLED },
+            factoryNote: null,
           },
         },
-      ],
-    },
+      },
+      {
+        items: {
+          some: {
+            status: { not: FfmItemStatus.CANCELLED },
+            factoryNote: { not: null },
+            NOT: { factoryNote: { contains: "Gộp vào:", mode: "insensitive" } },
+          },
+        },
+      },
+    ],
   };
 
   // If the user searches for a merged child order (e.g. "TM39575"), resolve its parent
