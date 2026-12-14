@@ -3,11 +3,13 @@ import { prisma } from "@/lib/db";
 import { ensureFulfillmentDefaults, getTenantSheetsContext } from "./bootstrap";
 import { withFulfillmentLock } from "./lock";
 import {
+  classifyTrackingCarrier,
   extractOrderNumberInt,
   isReshipOrderCode,
+  normalizeLastMileNumber,
   normalizeOrderCode,
   normText,
-  parseYanwenPasteText,
+  parseYanwenPasteDetailed,
   YANWEN_UL_RE,
 } from "./normalize";
 import { getFfmShopifyClient } from "./shopify";
@@ -59,7 +61,7 @@ export async function syncTrackingFromSupplier(params: {
         ? extractOrderNumberInt(store.trackingStartAfterOrder)
         : 0;
 
-      // Group items by key = Store|Order|YanwenNo
+      // Group items by key = Store|Order|TrackingNo (Yanwen UL or direct US last-mile)
       const grouped = new Map<
         string,
         {
@@ -67,6 +69,7 @@ export async function syncTrackingFromSupplier(params: {
           orderNumberInt: number;
           processingDate: Date | null;
           yanwenNo: string;
+          directLastMile: string;
           items: string[];
           isCancelled: boolean;
         }
@@ -75,21 +78,25 @@ export async function syncTrackingFromSupplier(params: {
       for (const row of values) {
         const procDate = parseUsDateSafe(row[0] ?? "");
         const orderCode = (row[3] ?? "").trim();
-        const yanwenNo = (row[4] ?? "").trim().toUpperCase();
+        const rawTracking = (row[4] ?? "").trim().toUpperCase();
         const status = normText(row[5]);
         const itemName = (row[19] ?? "").trim();
 
-        if (!orderCode || !YANWEN_UL_RE.test(yanwenNo)) continue;
+        const isYanwenUl = YANWEN_UL_RE.test(rawTracking);
+        const directLastMile = isYanwenUl ? "" : normalizeLastMileNumber(rawTracking);
+        if (!orderCode || (!isYanwenUl && !directLastMile)) continue;
         if (startDate && procDate && procDate < startDate) continue;
         const ordNum = extractOrderNumberInt(orderCode);
         if (startAfterNum > 0 && ordNum > 0 && ordNum <= startAfterNum) continue;
 
-        const key = `${store.code}|${orderCode}|${yanwenNo}`;
+        const trackingKeyCode = isYanwenUl ? rawTracking : directLastMile;
+        const key = `${store.code}|${orderCode}|${trackingKeyCode}`;
         const cur = grouped.get(key) ?? {
           orderCode,
           orderNumberInt: ordNum,
           processingDate: procDate,
-          yanwenNo,
+          yanwenNo: trackingKeyCode,
+          directLastMile,
           items: [],
           isCancelled: false,
         };
@@ -116,6 +123,22 @@ export async function syncTrackingFromSupplier(params: {
           skipped += 1;
           continue;
         }
+        const isReship = isReshipOrderCode(entry.orderCode);
+        const directClassified = entry.directLastMile
+          ? classifyTrackingCarrier(entry.directLastMile)
+          : null;
+        const initialState = entry.isCancelled
+          ? FfmTrackingState.SKIPPED
+          : isReship
+            ? FfmTrackingState.REVIEW
+            : directClassified
+              ? FfmTrackingState.READY
+              : FfmTrackingState.WAITING;
+        const initialNote = entry.isCancelled
+          ? "Supplier sheet marked refund/return/cancel"
+          : isReship
+            ? "Reship order number (suffix) — confirm which Shopify order to update"
+            : null;
         await prisma.ffmTrackingQueue.create({
           data: {
             tenantId: params.tenantId,
@@ -126,8 +149,16 @@ export async function syncTrackingFromSupplier(params: {
             processingDate: entry.processingDate,
             yanwenNo: entry.yanwenNo,
             itemsSummary: entry.items.join(" ; "),
-            state: entry.isCancelled ? FfmTrackingState.SKIPPED : FfmTrackingState.WAITING,
-            note: entry.isCancelled ? "Supplier sheet marked refund/return/cancel" : null,
+            ...(directClassified
+              ? {
+                  lastMileCarrier: directClassified.carrier,
+                  lastMileNo: directClassified.lastMileNo,
+                  trackingUrl: directClassified.trackingUrl || null,
+                  trackingStatus: "In Transit",
+                }
+              : {}),
+            state: initialState,
+            note: initialNote,
           },
         });
         added += 1;
@@ -159,12 +190,13 @@ export async function applyYanwenPaste(params: {
   readyCount: number;
   reviewCount: number;
 }> {
-  const parsed = parseYanwenPasteText(params.rawText);
-  if (parsed.length === 0) {
+  const blocks = parseYanwenPasteDetailed(params.rawText);
+  if (blocks.length === 0) {
     return { parsedCount: 0, updatedCount: 0, readyCount: 0, reviewCount: 0 };
   }
 
-  const byYanwen = new Map(parsed.map((p) => [p.yanwenNo, p]));
+  const parsedWithLastMile = blocks.filter((b) => Boolean(b.lastMileNo));
+  const byYanwen = new Map(blocks.map((p) => [p.yanwenNo, p]));
   const rows = await prisma.ffmTrackingQueue.findMany({
     where: {
       tenantId: params.tenantId,
@@ -182,16 +214,33 @@ export async function applyYanwenPaste(params: {
     const hit = byYanwen.get(row.yanwenNo);
     if (!hit) continue;
 
+    if (!hit.lastMileNo) {
+      if (hit.status) {
+        await prisma.ffmTrackingQueue.update({
+          where: { id: row.id },
+          data: {
+            trackingStatus: hit.status,
+            lastCheckAt: now,
+          },
+        });
+        updatedCount += 1;
+      }
+      continue;
+    }
+
     const isReship = isReshipOrderCode(row.orderCode);
     const nextState = isReship ? FfmTrackingState.REVIEW : FfmTrackingState.READY;
+    const isStaleMissingNote = !row.note || /Thiếu mã last-mile|Yanwen status/i.test(row.note);
     const nextNote = isReship
       ? "Reship order number (suffix) — confirm which Shopify order to update"
-      : row.note;
+      : isStaleMissingNote
+        ? null
+        : row.note;
 
     await prisma.ffmTrackingQueue.update({
       where: { id: row.id },
       data: {
-        trackingStatus: hit.status,
+        trackingStatus: hit.status || "In Transit",
         lastMileCarrier: hit.carrier,
         lastMileNo: hit.lastMileNo,
         trackingUrl: hit.trackingUrl || null,
@@ -213,11 +262,11 @@ export async function applyYanwenPaste(params: {
       module: "TRACKING_SYNC",
       level: "INFO",
       resultCode: "YANWEN_PASTE",
-      message: `Đọc kết quả Yanwen: nhận diện ${parsed.length} mã, cập nhật ${updatedCount} dòng (${readyCount} READY, ${reviewCount} REVIEW).`,
+      message: `Đọc kết quả Yanwen: nhận diện ${parsedWithLastMile.length}/${blocks.length} mã có US tracking, cập nhật ${updatedCount} dòng (${readyCount} READY, ${reviewCount} REVIEW).`,
     },
   });
 
-  return { parsedCount: parsed.length, updatedCount, readyCount, reviewCount };
+  return { parsedCount: parsedWithLastMile.length, updatedCount, readyCount, reviewCount };
 }
 
 export async function getTrackingSummary(tenantId: string) {
@@ -283,6 +332,9 @@ export async function getTrackingSummary(tenantId: string) {
 
     if (r.state === FfmTrackingState.REVIEW) {
       needManual.push(r);
+      if (!r.lastMileNo && YANWEN_UL_RE.test(r.yanwenNo) && !needLookupNums.includes(r.yanwenNo)) {
+        needLookupNums.push(r.yanwenNo);
+      }
     }
 
     if (r.state === FfmTrackingState.WAITING) {
@@ -292,7 +344,7 @@ export async function getTrackingSummary(tenantId: string) {
       const isLate = days >= stuckDays;
       if (isLate) s.lateWaiting += 1;
       waitingNoUs.push({ ...r, daysSinceProcessing: days, isLate });
-      if (!r.lastMileNo && !needLookupNums.includes(r.yanwenNo)) {
+      if (!r.lastMileNo && YANWEN_UL_RE.test(r.yanwenNo) && !needLookupNums.includes(r.yanwenNo)) {
         needLookupNums.push(r.yanwenNo);
       }
     }
@@ -401,7 +453,7 @@ export async function pushApprovedTrackingToShopify(params: {
       where: {
         tenantId: params.tenantId,
         approved: true,
-        state: FfmTrackingState.READY,
+        state: { in: [FfmTrackingState.READY, FfmTrackingState.REVIEW] },
         ...(storeFilter ? { storeCode: storeFilter } : {}),
       },
       orderBy: { orderNumberInt: "asc" },
