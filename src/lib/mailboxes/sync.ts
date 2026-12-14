@@ -1345,6 +1345,10 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
                 rtTicketId: conversation?.rtTicketId,
                 direction,
                 gmailInternalDate: message.internalDate,
+                fromName: message.fromName ?? null,
+                fromEmail: message.fromEmail ?? null,
+                toName: message.toName ?? null,
+                toEmail: message.toEmail ?? null,
                 body: message.body,
                 contentType: message.contentType,
               },
@@ -1378,21 +1382,44 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
                 conversationId: conversation.id,
                 rtTicketId: conversation.rtTicketId,
                 rtTransactionId: link.rtTransactionId,
+                fromName: message.fromName ?? link.fromName ?? null,
+                fromEmail: message.fromEmail ?? link.fromEmail ?? null,
+                toName: message.toName ?? link.toName ?? null,
+                toEmail: message.toEmail ?? link.toEmail ?? null,
                 body: message.body,
                 contentType: message.contentType,
               },
             });
           } else {
             const direction = messageIsOutbound ? "OUTBOUND" : "INBOUND";
+            const participantData = {
+              ...(message.fromName && !link.fromName ? { fromName: message.fromName } : {}),
+              ...(message.fromEmail && !link.fromEmail ? { fromEmail: message.fromEmail } : {}),
+              ...(message.toName && !link.toName ? { toName: message.toName } : {}),
+              ...(message.toEmail && !link.toEmail ? { toEmail: message.toEmail } : {}),
+            };
             if (link.direction !== direction && direction === "OUTBOUND") {
               link = await tx.gmailMessageLink.update({
                 where: { id: link.id },
-                data: { direction, body: message.body, contentType: message.contentType },
+                data: {
+                  direction,
+                  ...participantData,
+                  body: message.body,
+                  contentType: message.contentType,
+                },
               });
-            } else if (message.body || message.contentType) {
+            } else if (
+              message.body ||
+              message.contentType ||
+              Object.keys(participantData).length > 0
+            ) {
               link = await tx.gmailMessageLink.update({
                 where: { id: link.id },
-                data: { body: message.body, contentType: message.contentType },
+                data: {
+                  ...participantData,
+                  ...(message.body ? { body: message.body } : {}),
+                  ...(message.contentType ? { contentType: message.contentType } : {}),
+                },
               });
             }
           }
