@@ -2393,7 +2393,7 @@ export function isMerchizeInvoiceDuplicateOfInkhub(params: {
         it.status !== FfmItemStatus.CANCELLED &&
         it.factoryCode !== null &&
         it.factoryCode !== "MERCHIZE" &&
-        it.costSource === "INKHUB" &&
+        !NON_INKHUB_FACTORIES.has(it.factoryCode) &&
         it.totalCost !== null &&
         it.totalCost !== undefined &&
         Number(it.totalCost) > 0,
@@ -2784,9 +2784,8 @@ export async function syncMerchizeCostsFromApi(params: {
           tenantId: params.tenantId,
           status: { not: FfmItemStatus.CANCELLED },
           OR: [
-            { factoryCode: "MERCHIZE", totalCost: null },
-            { factoryCode: "MERCHIZE", totalCost: 0 },
-            { factoryCode: "MERCHIZE", trackingNumber: null },
+            { factoryCode: "MERCHIZE", costSource: null },
+            { factoryCode: "MERCHIZE", costSource: { not: "MANUAL" } },
             { factoryCode: null, totalCost: null },
             { factoryCode: null, totalCost: 0 },
             {
