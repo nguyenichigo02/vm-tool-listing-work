@@ -1016,7 +1016,7 @@ export default function FulfillmentHubClient({
                               <Unlink size={11} /> Gộp vào {mergedIntoCode}
                             </button>
                           ) : (
-                            order.orderKind === "NORMAL" && (
+                            (order.orderKind === "NORMAL" || order.orderKind === "MANUAL") && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1027,7 +1027,11 @@ export default function FulfillmentHubClient({
                                   )
                                 }
                                 className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-violet-400 hover:text-violet-700 dark:hover:text-violet-300 transition"
-                                title="Gộp đơn này vào một đơn cùng địa chỉ khác"
+                                title={
+                                  order.orderKind === "MANUAL"
+                                    ? "Gộp đơn Manual này vào đơn Shopify gốc (tự chuyển cost & xóa card trùng)"
+                                    : "Gộp đơn này vào một đơn cùng địa chỉ khác"
+                                }
                               >
                                 <Link2 size={11} /> Gộp đơn
                               </button>

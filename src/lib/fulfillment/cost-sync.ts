@@ -2039,10 +2039,52 @@ export async function syncInkhubLiveToFfm(params: {
               }
             }
 
+            // Backfill missing customer/address on replacement orders (e.g. #TM39370 "Pay For Replacement Order")
+            if (
+              wasExplicitlyTaggedParent &&
+              (!parentOrder.customerName ||
+                parentOrder.customerName === "Unknown" ||
+                parentOrder.zip === "—" ||
+                !parentOrder.zip)
+            ) {
+              const splitAddr = extractInkhubAddress(cand.raw);
+              if (splitAddr.customerName || splitAddr.zip || splitAddr.address1) {
+                await prisma.ffmOrder.update({
+                  where: { id: parentOrder.id },
+                  data: {
+                    ...(splitAddr.customerName &&
+                    (!parentOrder.customerName || parentOrder.customerName === "Unknown")
+                      ? { customerName: splitAddr.customerName }
+                      : {}),
+                    ...(splitAddr.customerEmail && !parentOrder.customerEmail
+                      ? { customerEmail: splitAddr.customerEmail }
+                      : {}),
+                    ...(splitAddr.phone && !parentOrder.phone ? { phone: splitAddr.phone } : {}),
+                    ...(splitAddr.stateCode && !parentOrder.stateCode
+                      ? { stateCode: splitAddr.stateCode }
+                      : {}),
+                    ...(splitAddr.address1 &&
+                    (!parentOrder.address1 || parentOrder.address1 === "—")
+                      ? { address1: splitAddr.address1 }
+                      : {}),
+                    ...(splitAddr.city && (!parentOrder.city || parentOrder.city === "—")
+                      ? { city: splitAddr.city }
+                      : {}),
+                    ...(splitAddr.zip && (!parentOrder.zip || parentOrder.zip === "—")
+                      ? { zip: splitAddr.zip }
+                      : {}),
+                  },
+                });
+              }
+            }
+
             // If a redundant standalone MANUAL order with this exact split dot-code already exists
-            // in the DB (e.g. from an earlier sync), delete it now that its items are merged onto
-            // the parent NORMAL order to prevent double-costing.
-            if (cand.isManualDotOrder && matchedParentItemIds.size >= inkItems.length) {
+            // in the DB (e.g. `19831287.39305` explicitly tagged onto 1-line `#TM39370`),
+            // delete it now that its full cost is allocated onto the parent NORMAL order.
+            if (
+              cand.isManualDotOrder &&
+              (wasExplicitlyTaggedParent || matchedParentItemIds.size >= inkItems.length)
+            ) {
               const splitNorm = normalizeOrderCode(cand.primaryCode);
               if (splitNorm) {
                 await prisma.ffmOrder.deleteMany({

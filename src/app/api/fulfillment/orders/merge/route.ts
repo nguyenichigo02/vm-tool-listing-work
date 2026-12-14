@@ -1,4 +1,4 @@
-import { FfmItemStatus } from "@prisma/client";
+import { FfmItemStatus, FfmOrderKind } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
       storeCode: sourceOrder.storeCode,
       orderCodeNorm: targetNorm,
     },
-    select: { id: true, orderCode: true, orderCodeNorm: true },
+    include: { items: { orderBy: { lineIndex: "asc" } } },
   });
 
   if (!targetOrder) {
@@ -122,6 +122,163 @@ export async function POST(request: Request) {
       { status: 404 },
     );
   }
+
+  // Case 1: Merging a standalone MANUAL order (e.g. `19831287.39305`, 3 items = $28.92)
+  // directly into a NORMAL Shopify order (e.g. `#TM39370` "Pay For Replacement Order"):
+  // copy factory/status/tracking/total cost + recipient info onto target order, tag `Order ID: ...`,
+  // and delete the redundant standalone MANUAL order to prevent double-costing.
+  if (sourceOrder.orderKind === FfmOrderKind.MANUAL) {
+    const activeSourceItems = sourceOrder.items.filter(
+      (it) => it.status !== FfmItemStatus.CANCELLED,
+    );
+    const activeTargetItems = targetOrder.items.filter(
+      (it) => it.status !== FfmItemStatus.CANCELLED,
+    );
+    if (activeTargetItems.length === 0) {
+      return NextResponse.json(
+        { error: `Đơn đích ${targetOrder.orderCode} không có dòng sản phẩm nào đang hoạt động.` },
+        { status: 400 },
+      );
+    }
+
+    const orderIdTag = `Order ID: ${sourceOrder.orderCode}`;
+    const totalBase = activeSourceItems.reduce((s, it) => s + Number(it.baseCost ?? 0), 0);
+    const totalShip = activeSourceItems.reduce((s, it) => s + Number(it.shippingCost ?? 0), 0);
+    const totalCostSum = activeSourceItems.reduce((s, it) => s + Number(it.totalCost ?? 0), 0);
+    const sourceFactory = activeSourceItems.find((it) => it.factoryId && it.factoryCode);
+    const sourceTracking =
+      activeSourceItems.find((it) => it.trackingNumber)?.trackingNumber ?? null;
+    const sourceImage = activeSourceItems.find((it) => it.imageUrl)?.imageUrl ?? null;
+    const sourceDone = activeSourceItems.some(
+      (it) => it.status === FfmItemStatus.FF_DONE || it.status === FfmItemStatus.TRACKING_UPDATED,
+    );
+
+    const openTargets = activeTargetItems.filter(
+      (it) =>
+        it.status === FfmItemStatus.NEW ||
+        it.status === FfmItemStatus.ROUTED ||
+        it.status === FfmItemStatus.PENDING ||
+        it.status === FfmItemStatus.HAS_ISSUE ||
+        it.totalCost === null ||
+        Number(it.totalCost) <= 0,
+    );
+    const recipientsToUpdate = openTargets.length > 0 ? openTargets : activeTargetItems;
+    const count = recipientsToUpdate.length;
+    const splitEven = (val: number) => {
+      const cents = Math.round(val * 100);
+      const base = Math.floor(cents / count);
+      const rem = cents - base * count;
+      return Array.from({ length: count }, (_, idx) => (base + (idx < rem ? 1 : 0)) / 100);
+    };
+    const perTotals = totalCostSum > 0 ? splitEven(totalCostSum) : [];
+    const perBases = totalBase > 0 ? splitEven(totalBase) : [];
+    const perShips = totalShip > 0 ? splitEven(totalShip) : [];
+
+    await prisma.$transaction(async (tx) => {
+      // Backfill missing recipient/address on target order (e.g. Pay For Replacement Order)
+      const needsAddrBackfill =
+        !targetOrder.customerName ||
+        targetOrder.customerName === "Unknown" ||
+        !targetOrder.zip ||
+        targetOrder.zip === "—";
+      if (needsAddrBackfill && sourceOrder.customerName && sourceOrder.customerName !== "Unknown") {
+        await tx.ffmOrder.update({
+          where: { id: targetOrder.id },
+          data: {
+            ...(!targetOrder.customerName || targetOrder.customerName === "Unknown"
+              ? { customerName: sourceOrder.customerName }
+              : {}),
+            ...(sourceOrder.customerEmail && !targetOrder.customerEmail
+              ? { customerEmail: sourceOrder.customerEmail }
+              : {}),
+            ...(sourceOrder.phone && !targetOrder.phone ? { phone: sourceOrder.phone } : {}),
+            ...(sourceOrder.stateCode && !targetOrder.stateCode
+              ? { stateCode: sourceOrder.stateCode }
+              : {}),
+            ...(sourceOrder.address1 && (!targetOrder.address1 || targetOrder.address1 === "—")
+              ? { address1: sourceOrder.address1 }
+              : {}),
+            ...(sourceOrder.city && (!targetOrder.city || targetOrder.city === "—")
+              ? { city: sourceOrder.city }
+              : {}),
+            ...(sourceOrder.zip && (!targetOrder.zip || targetOrder.zip === "—")
+              ? { zip: sourceOrder.zip }
+              : {}),
+          },
+        });
+      }
+
+      for (let idx = 0; idx < recipientsToUpdate.length; idx++) {
+        const tItem = recipientsToUpdate[idx];
+        const existingNote = (tItem.factoryNote ?? "").trim();
+        const nextNote = existingNote.includes(orderIdTag)
+          ? existingNote
+          : existingNote
+            ? `${orderIdTag} | ${existingNote}`
+            : orderIdTag;
+        const nextStatus = sourceTracking
+          ? FfmItemStatus.TRACKING_UPDATED
+          : sourceDone
+            ? FfmItemStatus.FF_DONE
+            : sourceFactory && tItem.status === FfmItemStatus.NEW
+              ? FfmItemStatus.ROUTED
+              : tItem.status;
+
+        await tx.ffmOrderItem.update({
+          where: { id: tItem.id },
+          data: {
+            ...(sourceFactory?.factoryId && sourceFactory.factoryCode
+              ? { factoryId: sourceFactory.factoryId, factoryCode: sourceFactory.factoryCode }
+              : {}),
+            status: nextStatus,
+            ...(sourceTracking && !tItem.trackingNumber ? { trackingNumber: sourceTracking } : {}),
+            ...(sourceImage && !tItem.imageUrl ? { imageUrl: sourceImage } : {}),
+            ...(totalCostSum > 0 && tItem.costSource !== "MANUAL"
+              ? {
+                  baseCost: perBases[idx] ?? null,
+                  shippingCost: perShips[idx] ?? null,
+                  totalCost: perTotals[idx] ?? null,
+                  costSource: "INKHUB",
+                  costUpdatedAt: new Date(),
+                }
+              : {}),
+            factoryNote: nextNote,
+            issueTag: null,
+            updatedBy: auth.session.userId,
+            version: { increment: 1 },
+          },
+        });
+      }
+
+      await tx.ffmOrder.delete({ where: { id: sourceOrder.id } });
+    });
+
+    await recordFulfillmentAudit({
+      tenantId: auth.session.tenantId,
+      actorUserId: auth.session.userId,
+      action: "ffm.order.manual_merged",
+      resourceType: "ffm_order",
+      resourceId: targetOrder.id,
+      metadata: {
+        sourceOrderCode: sourceOrder.orderCode,
+        targetOrderCode: targetOrder.orderCode,
+        updatedCount: recipientsToUpdate.length,
+        totalCostMerged: Math.round(totalCostSum * 100) / 100,
+      },
+      request,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      action: "merge",
+      sourceOrderCode: sourceOrder.orderCode,
+      targetOrderCode: targetOrder.orderCode,
+      updatedCount: recipientsToUpdate.length,
+      deletedManualSource: true,
+    });
+  }
+
+  // Case 2: Merging a NORMAL Shopify order (e.g. #TM39575) into another NORMAL Shopify order (#TM39572)
 
   const mergedTag = buildMergedIntoTag(targetOrder.orderCode);
   let updatedCount = 0;
