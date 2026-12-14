@@ -969,4 +969,40 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
       ),
     ).toBe(true);
   });
+
+  it("does NOT flip a manually switched ROUTED item (e.g. #TM39399 Beeful -> Printify) back to Beeful", () => {
+    const res = matchInkhubItemsToFfmItems({
+      inkItems: [{ SKU: "3001-DARK GREY HEATHER-L" }, { SKU: "3001-PINK-L" }],
+      ffmItems: [
+        {
+          id: "tm39399-1",
+          sku: "56629207713818829955",
+          color: "Dark Grey Heather",
+          size: "L",
+          parsedTitle: "Quilt at Dawn T-shirt",
+          status: FfmItemStatus.ROUTED,
+          factoryCode: "PRINTIFY",
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+        },
+        {
+          id: "tm39399-2",
+          sku: "26319973510241505805",
+          color: "Pink",
+          size: "L",
+          parsedTitle: "My Kind of Companion T-shirt",
+          status: FfmItemStatus.ROUTED,
+          factoryCode: "PRINTIFY",
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+        },
+      ],
+      inkFactoryCode: "BEEFUL",
+    });
+
+    expect(res.matchedIds).toEqual([]);
+    expect([...res.reclaimedIds]).toEqual([]);
+  });
 });
