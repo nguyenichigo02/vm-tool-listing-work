@@ -6,6 +6,7 @@ import {
   classifyTrackingCarrier,
   extractOrderNumberInt,
   isReshipOrderCode,
+  normAlnum,
   normalizeLastMileNumber,
   normalizeOrderCode,
   normText,
@@ -55,7 +56,24 @@ export async function syncTrackingFromSupplier(params: {
 
     for (const store of stores) {
       if (!store.ckfTabName) continue;
-      const values = await client.readRange(cred.ckfSheetId, `'${store.ckfTabName}'!A2:U15000`);
+      const rawValues = await client.readRange(cred.ckfSheetId, `'${store.ckfTabName}'!A1:Z15000`);
+      if (rawValues.length < 2) continue;
+      const headers = (rawValues[0] ?? []).map((h) =>
+        String(h ?? "")
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, " "),
+      );
+      const colIdx = (name: string, fallback: number): number => {
+        const i = headers.indexOf(name);
+        return i >= 0 ? i : fallback;
+      };
+      const iDate = colIdx("processing date", 0);
+      const iOrder = colIdx("order number", 3);
+      const iTrack = colIdx("tracking number", 4);
+      const iStatus = colIdx("status", 5);
+      const iItem = colIdx("item name", 19);
+      const values = rawValues.slice(1);
       const startDate = store.trackingStartDate ? new Date(store.trackingStartDate) : null;
       const startAfterNum = store.trackingStartAfterOrder
         ? extractOrderNumberInt(store.trackingStartAfterOrder)
@@ -76,11 +94,11 @@ export async function syncTrackingFromSupplier(params: {
       >();
 
       for (const row of values) {
-        const procDate = parseUsDateSafe(row[0] ?? "");
-        const orderCode = (row[3] ?? "").trim();
-        const rawTracking = (row[4] ?? "").trim().toUpperCase();
-        const status = normText(row[5]);
-        const itemName = (row[19] ?? "").trim();
+        const procDate = parseUsDateSafe(row[iDate] ?? "");
+        const orderCode = (row[iOrder] ?? "").trim();
+        const rawTracking = (row[iTrack] ?? "").trim().toUpperCase();
+        const status = normText(row[iStatus]);
+        const itemName = (row[iItem] ?? "").trim();
 
         const isYanwenUl = YANWEN_UL_RE.test(rawTracking);
         const directLastMile = isYanwenUl ? "" : normalizeLastMileNumber(rawTracking);
@@ -109,27 +127,47 @@ export async function syncTrackingFromSupplier(params: {
         grouped.set(key, cur);
       }
 
-      const existingKeys = new Set(
-        (
-          await prisma.ffmTrackingQueue.findMany({
-            where: { tenantId: params.tenantId, storeCode: store.code },
-            select: { key: true },
-          })
-        ).map((r) => r.key),
-      );
+      // Flag orders carrying >1 tracking number (split shipment, matching Mã.gs ulPerOrder)
+      const trackingCountPerOrder = new Map<string, number>();
+      for (const entry of grouped.values()) {
+        const ok = `${store.code}|${normalizeOrderCode(entry.orderCode)}`;
+        trackingCountPerOrder.set(ok, (trackingCountPerOrder.get(ok) ?? 0) + 1);
+      }
+
+      const existingRows = await prisma.ffmTrackingQueue.findMany({
+        where: { tenantId: params.tenantId, storeCode: store.code },
+        select: { id: true, key: true, state: true, itemsSummary: true },
+      });
+      const existingByKey = new Map(existingRows.map((r) => [r.key, r]));
 
       for (const [key, entry] of grouped.entries()) {
-        if (existingKeys.has(key)) {
+        const nextItemsSummary = entry.items.join(" ; ");
+        const ex = existingByKey.get(key);
+        if (ex) {
+          if (
+            ex.state !== FfmTrackingState.DONE &&
+            ex.state !== FfmTrackingState.SKIPPED &&
+            nextItemsSummary &&
+            nextItemsSummary !== ex.itemsSummary
+          ) {
+            await prisma.ffmTrackingQueue.update({
+              where: { id: ex.id },
+              data: { itemsSummary: nextItemsSummary },
+            });
+          }
           skipped += 1;
           continue;
         }
         const isReship = isReshipOrderCode(entry.orderCode);
+        const isSplitShipment =
+          (trackingCountPerOrder.get(`${store.code}|${normalizeOrderCode(entry.orderCode)}`) ?? 0) >
+          1;
         const directClassified = entry.directLastMile
           ? classifyTrackingCarrier(entry.directLastMile)
           : null;
         const initialState = entry.isCancelled
           ? FfmTrackingState.SKIPPED
-          : isReship
+          : isReship || isSplitShipment
             ? FfmTrackingState.REVIEW
             : directClassified
               ? FfmTrackingState.READY
@@ -138,7 +176,9 @@ export async function syncTrackingFromSupplier(params: {
           ? "Supplier sheet marked refund/return/cancel"
           : isReship
             ? "Reship order number (suffix) — confirm which Shopify order to update"
-            : null;
+            : isSplitShipment
+              ? "Order has more than one Yanwen number (split shipment)"
+              : null;
         await prisma.ffmTrackingQueue.create({
           data: {
             tenantId: params.tenantId,
@@ -148,7 +188,7 @@ export async function syncTrackingFromSupplier(params: {
             orderNumberInt: entry.orderNumberInt,
             processingDate: entry.processingDate,
             yanwenNo: entry.yanwenNo,
-            itemsSummary: entry.items.join(" ; "),
+            itemsSummary: nextItemsSummary,
             ...(directClassified
               ? {
                   lastMileCarrier: directClassified.carrier,
@@ -216,26 +256,43 @@ export async function applyYanwenPaste(params: {
 
     if (!hit.lastMileNo) {
       if (hit.status) {
+        const isException = /exception|returned|undelivered|end[_ ]of[_ ]tracking/i.test(
+          hit.status,
+        );
         await prisma.ffmTrackingQueue.update({
           where: { id: row.id },
           data: {
             trackingStatus: hit.status,
+            ...(isException
+              ? {
+                  state: FfmTrackingState.REVIEW,
+                  note: `Yanwen status ${hit.status} and no last-mile number`,
+                }
+              : {}),
             lastCheckAt: now,
           },
         });
         updatedCount += 1;
+        if (isException) reviewCount += 1;
       }
       continue;
     }
 
     const isReship = isReshipOrderCode(row.orderCode);
-    const nextState = isReship ? FfmTrackingState.REVIEW : FfmTrackingState.READY;
-    const isStaleMissingNote = !row.note || /Thiếu mã last-mile|Yanwen status/i.test(row.note);
+    const keepSplitReview =
+      row.state === FfmTrackingState.REVIEW &&
+      Boolean(row.note && /split shipment|more than one Yanwen/i.test(row.note));
+    const nextState =
+      isReship || keepSplitReview ? FfmTrackingState.REVIEW : FfmTrackingState.READY;
+    const isStaleMissingNote =
+      !row.note || /Thiếu mã last-mile|Yanwen status|Đơn giao 1 phần/i.test(row.note);
     const nextNote = isReship
       ? "Reship order number (suffix) — confirm which Shopify order to update"
-      : isStaleMissingNote
-        ? null
-        : row.note;
+      : keepSplitReview
+        ? row.note
+        : isStaleMissingNote
+          ? null
+          : row.note;
 
     await prisma.ffmTrackingQueue.update({
       where: { id: row.id },
@@ -379,7 +436,12 @@ interface ShopifyOrderLookupResponse {
     nodes: Array<{
       id: string;
       name: string;
+      cancelledAt: string | null;
       displayFulfillmentStatus: string;
+      fulfillments: Array<{
+        status: string;
+        trackingInfo: Array<{ number: string | null }>;
+      }>;
       fulfillmentOrders: {
         nodes: Array<{
           id: string;
@@ -388,6 +450,7 @@ interface ShopifyOrderLookupResponse {
             nodes: Array<{
               id: string;
               remainingQuantity: number;
+              lineItem: { title: string } | null;
             }>;
           };
         }>;
@@ -409,13 +472,22 @@ query FindOrderForTracking($query: String!) {
     nodes {
       id
       name
+      cancelledAt
       displayFulfillmentStatus
-      fulfillmentOrders(first: 10) {
+      fulfillments(first: 20) {
+        status
+        trackingInfo { number }
+      }
+      fulfillmentOrders(first: 15) {
         nodes {
           id
           status
           lineItems(first: 50) {
-            nodes { id remainingQuantity }
+            nodes {
+              id
+              remainingQuantity
+              lineItem { title }
+            }
           }
         }
       }
@@ -423,6 +495,16 @@ query FindOrderForTracking($query: String!) {
   }
 }
 `;
+
+function matchSheetItemTitle(sheetNorm: string, shopifyNorm: string): boolean {
+  return Boolean(
+    sheetNorm &&
+      shopifyNorm &&
+      (sheetNorm === shopifyNorm ||
+        sheetNorm.includes(shopifyNorm) ||
+        shopifyNorm.includes(sheetNorm)),
+  );
+}
 
 const FULFILLMENT_CREATE_MUTATION = `
 mutation CreateTrackingFulfillment($fulfillment: FulfillmentInput!) {
@@ -496,6 +578,19 @@ export async function pushApprovedTrackingToShopify(params: {
           continue;
         }
 
+        if (order.cancelledAt) {
+          await prisma.ffmTrackingQueue.update({
+            where: { id: row.id },
+            data: {
+              state: FfmTrackingState.SKIPPED,
+              approved: false,
+              note: "Đơn đã bị hủy (Cancelled) trên Shopify.",
+            },
+          });
+          skipped += 1;
+          continue;
+        }
+
         if (order.displayFulfillmentStatus === "FULFILLED") {
           await prisma.ffmTrackingQueue.update({
             where: { id: row.id },
@@ -509,23 +604,90 @@ export async function pushApprovedTrackingToShopify(params: {
           continue;
         }
 
+        const existingTrackings = new Set(
+          (order.fulfillments ?? [])
+            .filter((f) => f.status !== "CANCELLED" && f.status !== "ERROR")
+            .flatMap((f) => f.trackingInfo ?? [])
+            .map((t) =>
+              String(t.number ?? "")
+                .trim()
+                .toUpperCase(),
+            )
+            .filter(Boolean),
+        );
+        if (existingTrackings.has(row.lastMileNo.trim().toUpperCase())) {
+          await prisma.ffmTrackingQueue.update({
+            where: { id: row.id },
+            data: {
+              state: FfmTrackingState.SKIPPED,
+              approved: false,
+              note: `Tracking ${row.lastMileNo} đã có sẵn trên đơn Shopify.`,
+            },
+          });
+          skipped += 1;
+          continue;
+        }
+
         const openFos = order.fulfillmentOrders.nodes.filter(
           (fo) =>
             (fo.status === "OPEN" || fo.status === "IN_PROGRESS") &&
             fo.lineItems.nodes.some((li) => li.remainingQuantity > 0),
+        );
+        const heldFos = order.fulfillmentOrders.nodes.filter(
+          (fo) => fo.status === "ON_HOLD" || fo.status === "SCHEDULED",
         );
 
         if (openFos.length === 0) {
           await prisma.ffmTrackingQueue.update({
             where: { id: row.id },
             data: {
-              state: FfmTrackingState.SKIPPED,
+              state: heldFos.length > 0 ? FfmTrackingState.REVIEW : FfmTrackingState.SKIPPED,
               approved: false,
-              note: "Không còn fulfillmentOrder nào đang mở.",
+              note:
+                heldFos.length > 0
+                  ? "Unfulfilled items đang ON HOLD / scheduled trên Shopify."
+                  : "Không còn fulfillmentOrder nào đang mở.",
             },
           });
-          skipped += 1;
+          if (heldFos.length > 0) review += 1;
+          else skipped += 1;
           continue;
+        }
+
+        // Ported from Mã.gs `pushOne_`: on READY rows (not manually forced from REVIEW),
+        // verify every open unfulfilled item on Shopify matches an item listed in CKF sheet
+        // so we never accidentally attach CKF's tracking to an unfulfilled Printify/Merchize item.
+        const force = row.state === FfmTrackingState.REVIEW;
+        const sheetItems = (row.itemsSummary ?? "")
+          .split(" ; ")
+          .map((s) => normAlnum(s))
+          .filter(Boolean);
+        const openLines = openFos.flatMap((fo) =>
+          fo.lineItems.nodes
+            .filter((li) => li.remainingQuantity > 0)
+            .map((li) => ({ foId: fo.id, li })),
+        );
+        if (!force && sheetItems.length > 0) {
+          const unmatched = openLines.filter((l) => {
+            const titleNorm = normAlnum(l.li.lineItem?.title);
+            return titleNorm && !sheetItems.some((s) => matchSheetItemTitle(s, titleNorm));
+          });
+          if (unmatched.length > 0) {
+            const names = unmatched
+              .map((u) => u.li.lineItem?.title || u.li.id)
+              .slice(0, 3)
+              .join(", ");
+            await prisma.ffmTrackingQueue.update({
+              where: { id: row.id },
+              data: {
+                state: FfmTrackingState.REVIEW,
+                approved: false,
+                note: `Unfulfilled item không có trong sheet CKF: ${names} — tick Approve để vẫn đẩy.`,
+              },
+            });
+            review += 1;
+            continue;
+          }
         }
 
         const isDelivered = normText(row.trackingStatus).includes("delivered");
@@ -573,14 +735,21 @@ export async function pushApprovedTrackingToShopify(params: {
             approved: false,
             pushedAt: now,
             pushedById: params.userId,
-            note: "Fulfilled",
+            note:
+              order.displayFulfillmentStatus === "PARTIALLY_FULFILLED"
+                ? "Filled Unfulfilled section of partial order"
+                : "Fulfilled",
           },
         });
 
-        // Also update FFM Master items for this order to TRACKING_UPDATED
+        // Update only CKF / unassigned untracked items on FFM Master (never overwrite
+        // another factory's tracking number on mixed orders like #TM38500).
         await prisma.ffmOrderItem.updateMany({
           where: {
             tenantId: params.tenantId,
+            status: { not: FfmItemStatus.CANCELLED },
+            trackingNumber: null,
+            OR: [{ factoryCode: "CKF" }, { factoryCode: null }],
             order: {
               tenantId: params.tenantId,
               storeCode: row.storeCode,
@@ -678,6 +847,7 @@ export async function reconcileTrackingWithShopify(params: {
   checked: number;
   markedDone: number;
   markedSkipped: number;
+  reopened: number;
   stillPending: number;
   errors: string[];
 }> {
@@ -687,23 +857,45 @@ export async function reconcileTrackingWithShopify(params: {
     `${params.tenantId}:tracking_check_shopify:${storeFilter ?? "ALL"}`,
     120_000,
     async () => {
-      const pendingRows = await prisma.ffmTrackingQueue.findMany({
+      // Check pending rows (WAITING / READY / REVIEW) PLUS previously auto-marked DONE rows
+      // ("Đã có tracking trên Shopify...") to self-heal PARTIALLY_FULFILLED orders (e.g. #TM38500
+      // where a Beeful shirt had tracking on Shopify while the CKF Quilted Tote Bag was still Unfulfilled).
+      const candidateRows = await prisma.ffmTrackingQueue.findMany({
         where: {
           tenantId: params.tenantId,
           ...(storeFilter ? { storeCode: storeFilter } : {}),
-          state: {
-            in: [FfmTrackingState.WAITING, FfmTrackingState.READY, FfmTrackingState.REVIEW],
-          },
+          OR: [
+            {
+              state: {
+                in: [FfmTrackingState.WAITING, FfmTrackingState.READY, FfmTrackingState.REVIEW],
+              },
+            },
+            {
+              state: FfmTrackingState.DONE,
+              note: { startsWith: "Đã có tracking trên Shopify" },
+            },
+          ],
         },
         orderBy: [{ storeCode: "asc" }, { orderNumberInt: "desc" }],
       });
 
-      if (pendingRows.length === 0) {
-        return { checked: 0, markedDone: 0, markedSkipped: 0, stillPending: 0, errors: [] };
+      const initialPendingCount = candidateRows.filter(
+        (r) => r.state !== FfmTrackingState.DONE,
+      ).length;
+
+      if (candidateRows.length === 0) {
+        return {
+          checked: 0,
+          markedDone: 0,
+          markedSkipped: 0,
+          reopened: 0,
+          stillPending: 0,
+          errors: [],
+        };
       }
 
-      const byStore = new Map<string, typeof pendingRows>();
-      for (const row of pendingRows) {
+      const byStore = new Map<string, typeof candidateRows>();
+      for (const row of candidateRows) {
         const list = byStore.get(row.storeCode) ?? [];
         list.push(row);
         byStore.set(row.storeCode, list);
@@ -712,6 +904,7 @@ export async function reconcileTrackingWithShopify(params: {
       let checked = 0;
       let markedDone = 0;
       let markedSkipped = 0;
+      let reopened = 0;
       const errors: string[] = [];
       const now = new Date();
 
@@ -777,6 +970,7 @@ export async function reconcileTrackingWithShopify(params: {
 
             if (shOrder.cancelledAt) {
               for (const row of matchedRows) {
+                if (row.state === FfmTrackingState.DONE) continue;
                 await prisma.ffmTrackingQueue.update({
                   where: { id: row.id },
                   data: {
@@ -795,19 +989,59 @@ export async function reconcileTrackingWithShopify(params: {
               (f) => f.status !== "CANCELLED" && f.status !== "ERROR",
             );
             const allTracking = activeFulfillments.flatMap((f) => f.trackingInfo ?? []);
+            const allTrackingNums = new Set(
+              allTracking
+                .map((t) => t.number?.trim().toUpperCase())
+                .filter((n): n is string => Boolean(n)),
+            );
             const firstTracking = allTracking.find((t) => Boolean(t.number?.trim()));
-            const isFulfilled =
-              shOrder.displayFulfillmentStatus === "FULFILLED" || Boolean(firstTracking);
-
-            if (!isFulfilled) {
-              continue;
-            }
-
-            const trackingNumber = firstTracking?.number?.trim() || null;
-            const trackingCompany = firstTracking?.company?.trim() || null;
-            const trackingUrl = firstTracking?.url?.trim() || null;
+            const isFullyFulfilled = shOrder.displayFulfillmentStatus === "FULFILLED";
 
             for (const row of matchedRows) {
+              const rowOwnTrackingOnShopify =
+                Boolean(row.lastMileNo && allTrackingNums.has(row.lastMileNo.toUpperCase())) ||
+                allTrackingNums.has(row.yanwenNo.toUpperCase());
+
+              // Self-heal PARTIALLY_FULFILLED orders (e.g. #TM38500) that were previously
+              // marked DONE only because another item (Beeful shirt) had tracking on Shopify.
+              if (row.state === FfmTrackingState.DONE) {
+                if (!isFullyFulfilled && !allTrackingNums.has(row.yanwenNo.toUpperCase())) {
+                  await prisma.ffmTrackingQueue.update({
+                    where: { id: row.id },
+                    data: {
+                      state: FfmTrackingState.WAITING,
+                      approved: false,
+                      lastMileNo: null,
+                      lastMileCarrier: null,
+                      trackingUrl: null,
+                      pushedAt: null,
+                      trackingStatus: shOrder.displayFulfillmentStatus,
+                      lastCheckAt: now,
+                      note: "Đơn giao 1 phần (Partially Fulfilled) — item CKF chưa có tracking trên Shopify",
+                    },
+                  });
+                  reopened += 1;
+                }
+                continue;
+              }
+
+              // Pending row: ONLY mark DONE when the ENTIRE Shopify order is FULFILLED
+              // OR this specific row's own tracking number is already present on Shopify.
+              if (!isFullyFulfilled && !rowOwnTrackingOnShopify) {
+                continue;
+              }
+
+              const matchedTracking =
+                allTracking.find(
+                  (t) =>
+                    t.number &&
+                    (t.number.trim().toUpperCase() === row.lastMileNo?.toUpperCase() ||
+                      t.number.trim().toUpperCase() === row.yanwenNo.toUpperCase()),
+                ) ?? firstTracking;
+              const trackingNumber = matchedTracking?.number?.trim() || null;
+              const trackingCompany = matchedTracking?.company?.trim() || null;
+              const trackingUrl = matchedTracking?.url?.trim() || null;
+
               await prisma.ffmTrackingQueue.update({
                 where: { id: row.id },
                 data: {
@@ -825,33 +1059,35 @@ export async function reconcileTrackingWithShopify(params: {
                 },
               });
               markedDone += 1;
-            }
 
-            // Also update FFM Master items for this order so status/tracking stay in sync
-            if (trackingNumber) {
-              await prisma.ffmOrderItem.updateMany({
-                where: {
-                  tenantId: params.tenantId,
-                  status: { not: FfmItemStatus.CANCELLED },
-                  order: {
+              // Only update FFM Master items when fully fulfilled (never stamp another factory's
+              // tracking onto unfulfilled CKF items on a partially fulfilled order).
+              if (isFullyFulfilled && trackingNumber) {
+                await prisma.ffmOrderItem.updateMany({
+                  where: {
                     tenantId: params.tenantId,
-                    storeCode,
-                    orderCodeNorm: norm,
+                    status: { not: FfmItemStatus.CANCELLED },
+                    trackingNumber: null,
+                    order: {
+                      tenantId: params.tenantId,
+                      storeCode,
+                      orderCodeNorm: norm,
+                    },
                   },
-                },
-                data: {
-                  status: FfmItemStatus.TRACKING_UPDATED,
-                  trackingNumber,
-                  updatedBy: params.userId,
-                  version: { increment: 1 },
-                },
-              });
+                  data: {
+                    status: FfmItemStatus.TRACKING_UPDATED,
+                    trackingNumber,
+                    updatedBy: params.userId,
+                    version: { increment: 1 },
+                  },
+                });
+              }
             }
           }
         }
       }
 
-      const stillPending = Math.max(0, pendingRows.length - markedDone - markedSkipped);
+      const stillPending = Math.max(0, initialPendingCount - markedDone - markedSkipped + reopened);
 
       await prisma.ffmSyncLog.create({
         data: {
@@ -861,12 +1097,12 @@ export async function reconcileTrackingWithShopify(params: {
           storeCode: storeFilter ?? "ALL",
           level: errors.length > 0 ? "WARN" : "INFO",
           resultCode: "CHECKED_SHOPIFY",
-          message: `Đối soát Tracking trên Shopify: kiểm tra ${checked} dòng → ${markedDone} đã điền tracking/Fulfilled (DONE), ${markedSkipped} đã hủy (SKIPPED), còn lại ${stillPending} chưa điền.`,
-          metaJson: { checked, markedDone, markedSkipped, stillPending, errors },
+          message: `Đối soát Tracking trên Shopify: kiểm tra ${checked} dòng → ${markedDone} đã điền (DONE), ${markedSkipped} đã hủy (SKIPPED), mở lại ${reopened} đơn giao 1 phần, còn lại ${stillPending} chưa điền.`,
+          metaJson: { checked, markedDone, markedSkipped, reopened, stillPending, errors },
         },
       });
 
-      return { checked, markedDone, markedSkipped, stillPending, errors };
+      return { checked, markedDone, markedSkipped, reopened, stillPending, errors };
     },
   );
 }

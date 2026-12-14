@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { recordFulfillmentAudit, requireFulfillmentAccess } from "@/lib/fulfillment/auth";
 import { ensureFulfillmentDefaults } from "@/lib/fulfillment/bootstrap";
+import { extractMergedIntoOrderNorm } from "@/lib/fulfillment/cost-sync";
 import {
   extractOrderNumberInt,
   normalizeOrderCode,
@@ -108,6 +109,68 @@ export async function GET(request: Request) {
       : {}),
   };
 
+  // Hide child orders whose active items are ALL merged into another parent order
+  // (e.g. #TM39575 merged into #TM39572); their items are folded directly inside the parent card.
+  const notFullyMergedChildWhere: Prisma.FfmOrderWhereInput = {
+    NOT: {
+      AND: [
+        { items: { some: { status: { not: FfmItemStatus.CANCELLED } } } },
+        {
+          items: {
+            every: {
+              OR: [
+                { status: FfmItemStatus.CANCELLED },
+                { factoryNote: { contains: "Gộp vào:", mode: "insensitive" } },
+              ],
+            },
+          },
+        },
+      ],
+    },
+  };
+
+  // If the user searches for a merged child order (e.g. "TM39575"), resolve its parent
+  // orderCodeNorm ("TM39572") so the parent card containing the folded item is returned.
+  let mergedSearchParentCodes: string[] = [];
+  if (search) {
+    const matchedMergedChildren = await prisma.ffmOrder.findMany({
+      where: {
+        tenantId: auth.session.tenantId,
+        ...(storeCode ? { storeCode } : {}),
+        items: {
+          some: {
+            factoryNote: { contains: "Gộp vào:", mode: "insensitive" },
+          },
+        },
+        OR: [
+          { orderCode: { contains: search, mode: "insensitive" } },
+          { customerName: { contains: search, mode: "insensitive" } },
+          {
+            items: {
+              some: {
+                OR: [
+                  { itemTitle: { contains: search, mode: "insensitive" } },
+                  { trackingNumber: { contains: search, mode: "insensitive" } },
+                  { factoryNote: { contains: search, mode: "insensitive" } },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      select: { items: { select: { factoryNote: true } } },
+      take: 30,
+    });
+    const parentNormSet = new Set<string>();
+    for (const ch of matchedMergedChildren) {
+      for (const it of ch.items) {
+        const pNorm = extractMergedIntoOrderNorm(it.factoryNote);
+        if (pNorm) parentNormSet.add(pNorm);
+      }
+    }
+    mergedSearchParentCodes = Array.from(parentNormSet);
+  }
+
   const orderWhere: Prisma.FfmOrderWhereInput = {
     tenantId: auth.session.tenantId,
     ...(storeCode ? { storeCode } : {}),
@@ -115,6 +178,7 @@ export async function GET(request: Request) {
     ...(orderKindParam && Object.values(FfmOrderKind).includes(orderKindParam)
       ? { orderKind: orderKindParam }
       : {}),
+    AND: [notFullyMergedChildWhere],
     items: { some: itemMatchWhere },
     ...(search
       ? {
@@ -122,6 +186,9 @@ export async function GET(request: Request) {
             { orderCode: { contains: search, mode: "insensitive" } },
             { manualOrderCode: { contains: search, mode: "insensitive" } },
             { originalOrderCode: { contains: search, mode: "insensitive" } },
+            ...(mergedSearchParentCodes.length > 0
+              ? [{ orderCodeNorm: { in: mergedSearchParentCodes } }]
+              : []),
             { customerName: { contains: search, mode: "insensitive" } },
             { csNote: { contains: search, mode: "insensitive" } },
             {
@@ -296,17 +363,68 @@ export async function GET(request: Request) {
     return true;
   };
 
+  // Load any merged child orders (e.g. #TM39575 -> #TM39572) whose target parent is on this page
+  // so their items fold cleanly into the parent order card with `Order ID: TM39575` badge.
+  const pageStoreCodes = Array.from(new Set(orders.map((o) => o.storeCode)));
+  const pageParentKeys = new Set(orders.map((o) => `${o.storeCode}::${o.orderCodeNorm}`));
+  const mergedChildrenByParentKey = new Map<
+    string,
+    Array<{
+      childOrderId: string;
+      childOrderCode: string;
+      item: (typeof orders)[number]["items"][number];
+    }>
+  >();
+
+  if (pageStoreCodes.length > 0) {
+    const mergedChildren = await prisma.ffmOrder.findMany({
+      where: {
+        tenantId: auth.session.tenantId,
+        storeCode: { in: pageStoreCodes },
+        items: {
+          some: {
+            status: { not: FfmItemStatus.CANCELLED },
+            factoryNote: { contains: "Gộp vào:", mode: "insensitive" },
+          },
+        },
+      },
+      include: orderInclude,
+    });
+
+    for (const child of mergedChildren) {
+      for (const it of child.items) {
+        if (it.status === FfmItemStatus.CANCELLED) continue;
+        const parentNorm = extractMergedIntoOrderNorm(it.factoryNote);
+        if (!parentNorm) continue;
+        const key = `${child.storeCode}::${parentNorm}`;
+        if (!pageParentKeys.has(key)) continue;
+        const list = mergedChildrenByParentKey.get(key) ?? [];
+        list.push({
+          childOrderId: child.id,
+          childOrderCode: child.orderCode,
+          item: it,
+        });
+        mergedChildrenByParentKey.set(key, list);
+      }
+    }
+  }
+
   const enrichedItems = orders.flatMap((ord) => {
-    const siblings = ord.items.filter((s) => s.status !== FfmItemStatus.CANCELLED);
-    const activeQty = siblings.reduce((sum, s) => sum + (s.quantity || 1), 0);
-    const expectedQty = ord.shopifyTotalQty ?? activeQty;
-    const doneQty = siblings
+    const mergedEntries =
+      mergedChildrenByParentKey.get(`${ord.storeCode}::${ord.orderCodeNorm}`) ?? [];
+    const mergedItemsOnly = mergedEntries.map((e) => e.item);
+    const ownActive = ord.items.filter((s) => s.status !== FfmItemStatus.CANCELLED);
+    const allSiblings = [...ownActive, ...mergedItemsOnly];
+    const ownActiveQty = ownActive.reduce((sum, s) => sum + (s.quantity || 1), 0);
+    const mergedQty = mergedItemsOnly.reduce((sum, s) => sum + (s.quantity || 1), 0);
+    const expectedQty = (ord.shopifyTotalQty ?? ownActiveQty) + mergedQty;
+    const doneQty = allSiblings
       .filter(
         (s) => s.status === FfmItemStatus.FF_DONE || s.status === FfmItemStatus.TRACKING_UPDATED,
       )
       .reduce((sum, s) => sum + (s.quantity || 1), 0);
     const orderTotalCost =
-      Math.round(siblings.reduce((sum, s) => sum + Number(s.totalCost ?? 0), 0) * 100) / 100;
+      Math.round(allSiblings.reduce((sum, s) => sum + Number(s.totalCost ?? 0), 0) * 100) / 100;
 
     const orderSummary = {
       id: ord.id,
@@ -327,17 +445,32 @@ export async function GET(request: Request) {
       expectedQty,
       doneQty,
       orderTotalCost,
-      siblingCount: siblings.length,
+      siblingCount: allSiblings.length,
     };
 
-    const visibleItems = ord.items.filter(matchesItemFilter);
-    return visibleItems.map((it) => ({
+    const visibleOwnItems = ord.items.filter(matchesItemFilter).map((it) => ({
       ...it,
       baseCost: it.baseCost !== null ? Number(it.baseCost) : null,
       shippingCost: it.shippingCost !== null ? Number(it.shippingCost) : null,
       totalCost: it.totalCost !== null ? Number(it.totalCost) : null,
+      mergedFromOrderId: null as string | null,
+      mergedFromOrderCode: null as string | null,
       order: orderSummary,
     }));
+
+    const visibleMergedItems = mergedEntries
+      .filter((e) => matchesItemFilter(e.item))
+      .map((e) => ({
+        ...e.item,
+        baseCost: e.item.baseCost !== null ? Number(e.item.baseCost) : null,
+        shippingCost: e.item.shippingCost !== null ? Number(e.item.shippingCost) : null,
+        totalCost: e.item.totalCost !== null ? Number(e.item.totalCost) : null,
+        mergedFromOrderId: e.childOrderId,
+        mergedFromOrderCode: e.childOrderCode,
+        order: orderSummary,
+      }));
+
+    return [...visibleOwnItems, ...visibleMergedItems];
   });
 
   return NextResponse.json({

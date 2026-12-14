@@ -72,6 +72,8 @@ export interface FfmOrderItemDto {
   totalCost: number | null;
   costSource: string | null;
   splitFromItemId: string | null;
+  mergedFromOrderId?: string | null;
+  mergedFromOrderCode?: string | null;
   version: number;
   factory: { id: string; code: string; label: string; colorHex: string } | null;
   order: {
