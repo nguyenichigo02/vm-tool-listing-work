@@ -15,6 +15,7 @@ import {
   isMerchizeOrderFulfilled,
   isOpenSplitTargetItem,
   isSameRecipientForSplitOrder,
+  isSplitOrderDateCompatible,
   matchInkhubItemsToFfmItems,
   matchLeftoverInkhubItemsToSiblingOrders,
   reconcileInkhubLineCosts,
@@ -950,5 +951,22 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
 
     expect(sibMatches).toHaveLength(1);
     expect(sibMatches[0].item.id).toBe("h4");
+  });
+
+  it("isSplitOrderDateCompatible blocks older split order (Nov 25 19831287.37774) from matching future Shopify order (Dec 13 #TM39588)", () => {
+    const splitNov25 = new Date("2026-11-25T11:31:00Z").getTime();
+    const shopifyDec13 = new Date("2026-12-13T12:00:00Z").getTime();
+    const shopifyNov24 = new Date("2026-11-24T18:00:00Z").getTime();
+
+    expect(isSplitOrderDateCompatible(splitNov25, shopifyDec13, 21)).toBe(false);
+    expect(isSplitOrderDateCompatible(splitNov25, shopifyNov24, 21)).toBe(true);
+    // Allow minor timezone skew (-12h)
+    expect(
+      isSplitOrderDateCompatible(
+        new Date("2026-12-13T02:00:00Z").getTime(),
+        new Date("2026-12-13T12:00:00Z").getTime(),
+        21,
+      ),
+    ).toBe(true);
   });
 });
