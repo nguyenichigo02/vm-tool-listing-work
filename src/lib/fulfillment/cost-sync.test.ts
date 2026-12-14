@@ -1047,4 +1047,42 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
       }),
     ).toBe(false);
   });
+
+  it("auto-updates #TM39399 when InkHub itself switches Printer from Beeful ($14.30) to Printify ($27.10) while untracked", () => {
+    const res = matchInkhubItemsToFfmItems({
+      inkItems: [{ SKU: "3001-DARK GREY HEATHER-L" }, { SKU: "3001-PINK-L" }],
+      ffmItems: [
+        {
+          id: "tm39399-1",
+          sku: "56629207713818829955",
+          color: "Dark Grey Heather",
+          size: "L",
+          parsedTitle: "Quilt at Dawn T-shirt",
+          status: FfmItemStatus.FF_DONE,
+          factoryCode: "BEEFUL",
+          costSource: "INKHUB",
+          totalCost: 7.15,
+          trackingNumber: null,
+          imageUrl: null,
+        },
+        {
+          id: "tm39399-2",
+          sku: "26319973510241505805",
+          color: "Pink",
+          size: "L",
+          parsedTitle: "My Kind of Companion T-shirt",
+          status: FfmItemStatus.FF_DONE,
+          factoryCode: "BEEFUL",
+          costSource: "INKHUB",
+          totalCost: 7.15,
+          trackingNumber: null,
+          imageUrl: null,
+        },
+      ],
+      inkFactoryCode: "PRINTIFY",
+    });
+
+    expect(res.matchedIds).toEqual(["tm39399-1", "tm39399-2"]);
+    expect([...res.reclaimedIds]).toEqual(["tm39399-1", "tm39399-2"]);
+  });
 });
