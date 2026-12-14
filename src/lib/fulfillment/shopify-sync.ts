@@ -145,6 +145,8 @@ export async function previewShopifyFfmSync(params: {
   batchId: string;
   storeCode: string;
   lastOrderNumber: number;
+  scannedOrders: number;
+  latestFetchedOrderCode: string | null;
   orderCount: number;
   itemCount: number;
   rows: ShopifySyncPreviewRow[];
@@ -174,7 +176,6 @@ export async function previewShopifyFfmSync(params: {
     latestShopifyOrderDate: latestShopify?.orderDate ?? null,
     fallbackDays: params.fallbackDays,
   });
-  const sinceIso = sinceDate.toISOString();
 
   const existingOrders = await prisma.ffmOrder.findMany({
     where: {
@@ -194,11 +195,17 @@ export async function previewShopifyFfmSync(params: {
     existingOrders.map((o) => o.shopifyOrderId).filter((id): id is string => Boolean(id)),
   );
 
-  const queryStr = `created_at:>='${sinceIso}' -status:cancelled`;
+  // Avoid `created_at:>='...'` search-index predicates in Shopify GraphQL because
+  // Shopify's search index can lag behind on high-volume stores (e.g. TM).
+  // Query `status:any` sorted newest-first directly and stop in code once `createdAt < sinceDate`.
+  const queryStr = "status:any";
   const rows: ShopifySyncPreviewRow[] = [];
   let cursor: string | null = null;
   let pages = 0;
   let consecutiveOld = 0;
+  let scannedOrders = 0;
+  let latestFetchedOrderCode: string | null = null;
+  let reachedSinceCutoff = false;
 
   while (pages < 20) {
     pages += 1;
@@ -208,6 +215,15 @@ export async function previewShopifyFfmSync(params: {
     });
 
     for (const order of data.orders.nodes) {
+      scannedOrders += 1;
+      if (!latestFetchedOrderCode) {
+        latestFetchedOrderCode = order.name;
+      }
+      const createdAt = new Date(order.createdAt);
+      if (Number.isFinite(createdAt.getTime()) && createdAt.getTime() < sinceDate.getTime()) {
+        reachedSinceCutoff = true;
+        break;
+      }
       if (order.cancelledAt || order.test) continue;
       const orderCodeNorm = normalizeOrderCode(order.name);
       const orderNumberInt = extractOrderNumberInt(order.name);
@@ -223,7 +239,6 @@ export async function previewShopifyFfmSync(params: {
       }
       consecutiveOld = 0;
 
-      const createdAt = new Date(order.createdAt);
       const orderMonth = toLosAngelesMonth(createdAt);
       const addr = order.shippingAddress;
 
@@ -272,7 +287,7 @@ export async function previewShopifyFfmSync(params: {
       }
     }
 
-    if (consecutiveOld >= 50) break;
+    if (reachedSinceCutoff || consecutiveOld >= 50) break;
     if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) break;
     cursor = data.orders.pageInfo.endCursor;
   }
@@ -307,6 +322,8 @@ export async function previewShopifyFfmSync(params: {
     batchId: batch.id,
     storeCode,
     lastOrderNumber,
+    scannedOrders,
+    latestFetchedOrderCode,
     orderCount: uniqueOrderCount,
     itemCount: rows.length,
     rows,
