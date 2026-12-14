@@ -369,8 +369,11 @@ export default function FulfillmentHubClient({
       if (!res.ok) throw new Error(data.error || "Lỗi kéo đơn Shopify");
       setSyncBatchId(data.batchId);
       setSyncPreviewCount({ orders: data.orderCount, items: data.itemCount });
+      const latestHint = data.latestFetchedOrderCode
+        ? ` (Shopify mới nhất: ${data.latestFetchedOrderCode}, quét ${data.scannedOrders ?? 0} đơn)`
+        : "";
       toast.success(
-        `Preview Shopify (${syncStore}): tìm thấy ${data.orderCount} đơn mới (${data.itemCount} dòng).`,
+        `Preview Shopify (${syncStore}): tìm thấy ${data.orderCount} đơn mới (${data.itemCount} dòng)${latestHint}.`,
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi kéo đơn Shopify");
