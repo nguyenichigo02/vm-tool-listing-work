@@ -300,21 +300,62 @@ export interface ClassifiedTracking {
   trackingUrl: string;
 }
 
+export function normalizeLastMileNumber(raw: string | null | undefined): string {
+  const s = String(raw ?? "")
+    .replace(/\s+/g, "")
+    .toUpperCase();
+  if (!s) return "";
+  // USPS IMpb barcode on Yanwen: 420 + ZIP5[+4] + 20..26-digit USPS number starting with 9
+  const impb = s.match(/^420\d{5}(?:\d{4})?(9\d{19,25})$/);
+  if (impb) return impb[1];
+  // Yanwen Express last-mile
+  if (/^YWE[A-Z0-9]{8,24}$/.test(s)) return s;
+  // Plain USPS (20..26 digits starting with 9, e.g. 92..., 93..., 94..., 95..., 96...)
+  if (/^9\d{19,25}$/.test(s)) return s;
+  // UniUni
+  if (/^UUS[A-Z0-9]{10,22}$/.test(s)) return s;
+  // UPS
+  if (/^1Z[A-Z0-9]{16}$/.test(s)) return s;
+  return "";
+}
+
+export function extractLastMileFromText(text: string | null | undefined): string {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+
+  const direct = normalizeLastMileNumber(raw);
+  if (direct) return direct;
+
+  // Embedded USPS IMpb barcode: 420 + ZIP5[+4] + 20..26-digit 9...
+  const impb = raw.match(/\b420\d{5}(?:\d{4})?(9\d{19,25})\b/);
+  if (impb) return impb[1];
+
+  // Embedded Yanwen Express, plain USPS, UniUni, UPS
+  const embedded = raw.match(
+    /\b(YWE[A-Z0-9]{8,24}|9\d{19,25}|UUS[A-Z0-9]{10,22}|1Z[A-Z0-9]{16})\b/i,
+  );
+  if (embedded) return embedded[1].toUpperCase();
+
+  return "";
+}
+
 export function classifyTrackingCarrier(
   lastMileNo: string,
   providerHint?: string | null,
 ): ClassifiedTracking {
-  const clean = String(lastMileNo ?? "")
-    .trim()
-    .toUpperCase();
-  if (/^YWE\d+/i.test(clean)) {
+  const clean =
+    normalizeLastMileNumber(lastMileNo) ||
+    String(lastMileNo ?? "")
+      .trim()
+      .toUpperCase();
+  if (/^YWE[A-Z0-9]+/i.test(clean)) {
     return {
       carrier: "Yanwen Express",
       lastMileNo: clean,
       trackingUrl: `https://www.yanwenexpress.com/tracking.html?label=${encodeURIComponent(clean)}`,
     };
   }
-  if (/^(92|93|94|95)\d{16,24}$/.test(clean)) {
+  if (/^9\d{19,25}$/.test(clean)) {
     return {
       carrier: "USPS",
       lastMileNo: clean,
@@ -356,53 +397,93 @@ export interface ParsedYanwenResult {
   status: string;
 }
 
+export interface ParsedYanwenBlock {
+  yanwenNo: string;
+  lastMileNo: string;
+  carrier: string;
+  trackingUrl: string;
+  status: string;
+}
+
 /**
- * Parse raw Ctrl+A / Ctrl+C text pasted from Yanwen tracking website.
- * Ported from Mã.gs `parseYanwenText_` + `normalizeLastMile_`.
+ * Parse raw Ctrl+A / Ctrl+C text pasted from Yanwen tracking website (all blocks,
+ * including rows that have a status update even before a US last-mile number is assigned).
+ * Ported faithfully from Mã.gs `parseYanwenText_` + `normalizeLastMile_`, including
+ * USPS IMpb barcodes (`420 + ZIP5[+4] + 22-digit 9...`) and tab-separated cells.
  */
-export function parseYanwenPasteText(rawText: string): ParsedYanwenResult[] {
-  const lines = String(rawText ?? "")
+export function parseYanwenPasteDetailed(rawText: string): ParsedYanwenBlock[] {
+  const tokens = String(rawText ?? "")
     .replace(/\r/g, "")
-    .split("\n")
+    .split(/\n|\t/)
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const results = new Map<string, ParsedYanwenResult>();
+  const blocks = new Map<string, ParsedYanwenBlock>();
   let currentUl: string | null = null;
-  let currentStatus = "";
 
+  const detailBoundaryRe = /^(Pickup|Departed from origin|Shipment Information|Additional Notes)$/i;
   const statusRe =
-    /\b(Delivered|In Transit|In Transportation|Info Received|Out for Delivery|Exception|Undelivered|Pick Up)\b/i;
-  const lastMileRe =
-    /\b(YWE\d{12,22}|(?:92|93|94|95)\d{18,24}|UUS[A-Z0-9]{10,20}|1Z[A-Z0-9]{16})\b/i;
+    /\b(Delivered|In Transit|In Transportation|Info Received|Out for Delivery|Exception|Undelivered|Pick Up|Returned|Not Found|End of Tracking)\b/i;
 
-  for (const line of lines) {
-    const ulMatch = line.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/);
+  for (const token of tokens) {
+    if (detailBoundaryRe.test(token)) {
+      currentUl = null;
+      continue;
+    }
+
+    const ulMatch = token.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/);
     if (ulMatch) {
       currentUl = ulMatch[1].toUpperCase();
-      currentStatus = "";
+      if (!blocks.has(currentUl)) {
+        blocks.set(currentUl, {
+          yanwenNo: currentUl,
+          lastMileNo: "",
+          carrier: "",
+          trackingUrl: "",
+          status: "",
+        });
+      }
+      // If the token only contained the UL number, move on to the next token
+      if (token.toUpperCase() === currentUl) continue;
     }
+
     if (!currentUl) continue;
+    const rec = blocks.get(currentUl);
+    if (!rec) continue;
 
-    const stMatch = line.match(statusRe);
-    if (stMatch && !currentStatus) {
-      currentStatus = stMatch[1];
+    if (!rec.lastMileNo) {
+      const lm = extractLastMileFromText(token);
+      if (lm && lm !== currentUl) {
+        const classified = classifyTrackingCarrier(lm, token);
+        rec.lastMileNo = classified.lastMileNo;
+        rec.carrier = classified.carrier;
+        rec.trackingUrl = classified.trackingUrl;
+      }
     }
 
-    const lmMatch = line.match(lastMileRe);
-    if (lmMatch && lmMatch[1].toUpperCase() !== currentUl) {
-      const classified = classifyTrackingCarrier(lmMatch[1], line);
-      results.set(currentUl, {
-        yanwenNo: currentUl,
-        lastMileNo: classified.lastMileNo,
-        carrier: classified.carrier,
-        trackingUrl: classified.trackingUrl,
-        status: currentStatus || "In Transit",
-      });
+    if (!rec.status) {
+      const stMatch = token.match(statusRe);
+      if (stMatch) {
+        rec.status = stMatch[1];
+      }
     }
   }
 
-  return Array.from(results.values());
+  for (const rec of blocks.values()) {
+    if (rec.lastMileNo && !rec.status) {
+      rec.status = "In Transit";
+    }
+  }
+
+  return Array.from(blocks.values());
+}
+
+/**
+ * Parse raw Ctrl+A / Ctrl+C text pasted from Yanwen tracking website.
+ * Returns entries that have a valid US last-mile tracking number (USPS / Yanwen Express / UniUni / UPS).
+ */
+export function parseYanwenPasteText(rawText: string): ParsedYanwenResult[] {
+  return parseYanwenPasteDetailed(rawText).filter((b) => Boolean(b.lastMileNo));
 }
 
 /**

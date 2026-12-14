@@ -10,10 +10,12 @@ import {
   isPersonalizedItem,
   isReshipOrderCode,
   isSkipShopifyItem,
+  normalizeLastMileNumber,
   normalizeOrderCode,
   normalizeSizeKey,
   parseInkhubSkus,
   parseItemTitle,
+  parseYanwenPasteDetailed,
   parseYanwenPasteText,
   resolveFactory,
   resolveItemSize,
@@ -155,6 +157,52 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
     });
 
     expect(classifyTrackingCarrier("9214490416422004800545").carrier).toBe("USPS");
+    expect(normalizeLastMileNumber("420945079200190376450123456789")).toBe(
+      "9200190376450123456789",
+    );
+    expect(normalizeLastMileNumber("4209450712349200190376450123456789")).toBe(
+      "9200190376450123456789",
+    );
+    expect(classifyTrackingCarrier("420945079200190376450123456789")).toEqual({
+      carrier: "USPS",
+      lastMileNo: "9200190376450123456789",
+      trackingUrl: "",
+    });
+
+    // Real Yanwen list paste: USPS IMpb 420+ZIP+92..., short YWE, tab-separated, status-only, and detail panel
+    const yanwenRealPaste = `
+      UL841854402YP\tDelivered（6d）\t420945079200190376450123456789\tUS
+      UL841854172YP
+      In Transit（3d）
+      YWE1234567890
+      UL841854455YP
+      Info Received
+      Pickup
+      UL841854402YP
+      2026-12-10 14:22 Delivered
+    `;
+    const parsedReal = parseYanwenPasteText(yanwenRealPaste);
+    expect(parsedReal).toHaveLength(2);
+    expect(parsedReal[0]).toMatchObject({
+      yanwenNo: "UL841854402YP",
+      carrier: "USPS",
+      lastMileNo: "9200190376450123456789",
+      status: "Delivered",
+    });
+    expect(parsedReal[1]).toMatchObject({
+      yanwenNo: "UL841854172YP",
+      carrier: "Yanwen Express",
+      lastMileNo: "YWE1234567890",
+      status: "In Transit",
+    });
+
+    const detailedReal = parseYanwenPasteDetailed(yanwenRealPaste);
+    expect(detailedReal).toHaveLength(3);
+    expect(detailedReal[2]).toMatchObject({
+      yanwenNo: "UL841854455YP",
+      lastMileNo: "",
+      status: "Info Received",
+    });
   });
 
   it("prevents concurrent execution on the same lock key", async () => {

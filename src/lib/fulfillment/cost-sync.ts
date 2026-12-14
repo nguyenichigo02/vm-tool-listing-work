@@ -43,6 +43,38 @@ function parseMoney(raw: string | number | null | undefined): number | null {
 
 const INKHUB_CANCELLED = new Set(["canceled", "cancelled", "refunded"]);
 const NON_INKHUB_FACTORIES = new Set(["CKF", "MERCHIZE", "CJDROPSHIPPING"]);
+
+/**
+ * Returns true if an item is locked to a non-InkHub factory and must NOT be claimed
+ * by a different InkHub printer.
+ * - CKF and CJDROPSHIPPING are always locked.
+ * - MERCHIZE is locked when the item is a Merchize specialty item (Ornament/Suncatcher/Mug),
+ *   has a MANUAL cost, has tracking, or already has a positive cost.
+ * - Uncosted, untracked MERCHIZE apparel items (e.g. `#TLL4766` Row 5 Sweatshirt routed to
+ *   Mechanize/Merchize with `$ Thiếu!` while split order `28326160.4099` fulfills it via Printify)
+ *   are NOT locked so InkHub split reconciliation can claim them cleanly.
+ */
+function isLockedNonInkhubFactoryItem(
+  fi: {
+    factoryCode: string | null;
+    parsedTitle: string;
+    totalCost?: unknown;
+    costSource?: string | null;
+    trackingNumber?: string | null;
+  },
+  inkFactoryCode: string | null | undefined,
+): boolean {
+  if (!fi.factoryCode) return false;
+  if (inkFactoryCode && fi.factoryCode === inkFactoryCode) return false;
+  if (!NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+  if (fi.factoryCode !== "MERCHIZE") return true;
+  if (isMerchizeSpecialtyItem(fi)) return true;
+  if (fi.costSource === "MANUAL") return true;
+  if (fi.trackingNumber) return true;
+  const hasCost = fi.totalCost !== null && fi.totalCost !== undefined && Number(fi.totalCost) > 0;
+  if (hasCost) return true;
+  return false;
+}
 const INKHUB_DONE_STATUSES = new Set([
   "fulfilled",
   "shipped",
@@ -478,7 +510,7 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
     if (fi.status === FfmItemStatus.CANCELLED) return false;
     if (fi.status === FfmItemStatus.ROUTED) return false;
     if (!inkFactoryCode || !fi.factoryCode || fi.factoryCode === inkFactoryCode) return false;
-    if (NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+    if (isLockedNonInkhubFactoryItem(fi, inkFactoryCode)) return false;
     if (fi.costSource === "MANUAL") return false;
     const hasCost = fi.totalCost !== null && fi.totalCost !== undefined && Number(fi.totalCost) > 0;
     if (hasCost) return false;
@@ -982,12 +1014,29 @@ export async function syncInkhubLiveToFfm(params: {
         fetchInkhubShopStats(params.tenantId),
       ]);
 
-      // Map InkHub shopId -> FFM storeCode if aliases match
+      // Map InkHub shopId -> FFM storeCode if aliases match (space-insensitive so
+      // "The Lucky Lounge" matches "TheLuckyLounge" / "theluckylounge")
+      const compactStoreKey = (raw: string): string => normText(raw).replace(/\s+/g, "");
       const resolveStoreCode = (shopLabel: string): string | null => {
         const nl = normText(shopLabel);
+        const nlCompact = compactStoreKey(shopLabel);
+        if (!nlCompact) return null;
         for (const cfg of storeConfigs) {
-          if (normText(cfg.code) === nl || normText(cfg.label) === nl) return cfg.code;
-          if (cfg.inkhubAliases.some((a) => nl.includes(normText(a)))) return cfg.code;
+          if (compactStoreKey(cfg.code) === nlCompact || compactStoreKey(cfg.label) === nlCompact) {
+            return cfg.code;
+          }
+          if (
+            cfg.inkhubAliases.some((a) => {
+              const na = normText(a);
+              const naCompact = compactStoreKey(a);
+              return (
+                (na && nl.includes(na)) ||
+                (naCompact && (nlCompact === naCompact || nlCompact.includes(naCompact)))
+              );
+            })
+          ) {
+            return cfg.code;
+          }
         }
         return null;
       };
@@ -1905,12 +1954,7 @@ export async function syncInkhubLiveToFfm(params: {
             (fi) =>
               isOpenSplitTargetItem(fi) &&
               !pass1MainTrackingByItemId.has(fi.id) &&
-              !(
-                fi.factoryCode &&
-                factory &&
-                fi.factoryCode !== factory.code &&
-                NON_INKHUB_FACTORIES.has(fi.factoryCode)
-              ),
+              !isLockedNonInkhubFactoryItem(fi, factory?.code),
           );
 
           // If a previous sync wrongly tagged `Order ID: <split>` onto an item that Pass 1
@@ -1929,27 +1973,20 @@ export async function syncInkhubLiveToFfm(params: {
               if (matchedParentItemIds.has(fi.id)) return false;
               if (pass1MainTrackingByItemId.has(fi.id)) return false;
               if (!isOpenSplitTargetItem(fi, factory?.code)) return false;
-              if (
-                fi.factoryCode &&
-                factory &&
-                fi.factoryCode !== factory.code &&
-                NON_INKHUB_FACTORIES.has(fi.factoryCode)
-              ) {
-                return false;
-              }
+              if (isLockedNonInkhubFactoryItem(fi, factory?.code)) return false;
               return true;
             };
 
             // Also allow Pass 2 to reclaim an item that was NOT matched by Pass 1 in this run
-            // (e.g. #TM39041 Row 3 White/S wrongly given Beeful in an older sync) when the split
-            // order has an EXACT SKU / Color+Size match and the item is not locked to a non-InkHub
-            // factory or manual cost.
+            // (e.g. #TM39041 Row 3 White/S wrongly given Beeful in an older sync, or #TLL4766 Row 5
+            // uncosted Sweatshirt routed to Mechanize/Merchize) when the split order has an EXACT
+            // SKU / Color+Size match and the item is not locked to a non-InkHub factory or manual cost.
             const canReclaimUnmatchedByPass1 = (fi: (typeof parentOrder.items)[number]) => {
               if (matchedParentItemIds.has(fi.id)) return false;
               if (pass1MainTrackingByItemId.has(fi.id)) return false;
               if (fi.status === FfmItemStatus.CANCELLED) return false;
               if (fi.costSource === "MANUAL") return false;
-              if (fi.factoryCode && NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+              if (isLockedNonInkhubFactoryItem(fi, factory?.code)) return false;
               if (
                 fi.factoryNote &&
                 /(?:Order ID|Đơn tách InkHub):/i.test(fi.factoryNote) &&
@@ -2233,12 +2270,7 @@ export async function syncInkhubLiveToFfm(params: {
                   !matchedMultiIds.has(fi.id) &&
                   !pass1MainTrackingByItemId.has(fi.id) &&
                   isOpenSplitTargetItem(fi, factory?.code) &&
-                  !(
-                    fi.factoryCode &&
-                    factory &&
-                    fi.factoryCode !== factory.code &&
-                    NON_INKHUB_FACTORIES.has(fi.factoryCode)
-                  ) &&
+                  !isLockedNonInkhubFactoryItem(fi, factory?.code) &&
                   doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
               );
 

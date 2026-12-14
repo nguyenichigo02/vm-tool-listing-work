@@ -120,7 +120,7 @@ export const DEFAULT_FFM_STORES: DefaultStoreSeed[] = [
     oneSizeConfigJson: null,
     trackingStartDate: "2026-10-05",
     trackingStartAfterOrder: "",
-    inkhubAliases: ["theluckylounge", "tll"],
+    inkhubAliases: ["theluckylounge", "the lucky lounge", "tll"],
   },
   {
     code: "MC",

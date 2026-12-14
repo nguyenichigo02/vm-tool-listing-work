@@ -937,7 +937,7 @@ export function TrackingTab() {
             }}
             className="btn btn-primary text-xs self-end"
           >
-            Đọc kết quả Yanwen
+            {busy === "yanwen_paste" ? "Đang đọc..." : "Đọc kết quả Yanwen"}
           </button>
         </div>
       </div>
@@ -1015,7 +1015,9 @@ export function TrackingTab() {
                     <input
                       type="checkbox"
                       checked={q.approved}
-                      disabled={q.state !== "READY"}
+                      disabled={
+                        !(q.state === "READY" || (q.state === "REVIEW" && Boolean(q.lastMileNo)))
+                      }
                       onChange={(e) =>
                         void postAction("approve", { ids: [q.id], approved: e.target.checked })
                       }
