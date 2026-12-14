@@ -10,6 +10,7 @@ import {
   normalizeOrderCode,
   normalizeSizeKey,
   normText,
+  resolveItemSize,
 } from "./normalize";
 
 export interface CustomPreviewRow {
@@ -53,6 +54,84 @@ function formatOrderForMerchize(orderCode: string, orderHash: boolean): string {
   return orderHash ? `#${clean}` : clean;
 }
 
+function formatSheetZip(zip: string): string {
+  const trimmed = zip.trim();
+  if (/^0\d+$/.test(trimmed)) return `'${trimmed}`;
+  return trimmed;
+}
+
+export interface MerchizeHistoryEntry {
+  designFront: string;
+  mockupFront: string;
+}
+
+/**
+ * Indexes `mockUpFront` & `designFront` from Whole Order / Batch history rows
+ * by `title|sizeKey` (exact) and `title` (fallback) so non-personalized Merchize
+ * items automatically inherit their design & mockup links.
+ */
+export function buildMerchizeHistoryIndex(rows: string[][]): {
+  byTitleSize: Map<string, MerchizeHistoryEntry>;
+  byTitle: Map<string, MerchizeHistoryEntry>;
+} {
+  const byTitleSize = new Map<string, MerchizeHistoryEntry>();
+  const byTitle = new Map<string, MerchizeHistoryEntry>();
+  if (rows.length < 2) return { byTitleSize, byTitle };
+
+  const header = rows[0] ?? [];
+  const findCol = (needle: string, fallback: number) => {
+    const idx = header.findIndex((h) => normText(h) === needle);
+    return idx >= 0 ? idx : fallback;
+  };
+  const mockupCol = findCol("mockupfront", 0);
+  const designCol = findCol("designfront", 2);
+  const titleCol = findCol("title", 7);
+  const sizeCol = findCol("size", 11);
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const title = normText(r[titleCol]);
+    if (!title) continue;
+    const designFront = (r[designCol] ?? "").trim();
+    const mockupFront = (r[mockupCol] ?? "").trim();
+    if (!designFront && !mockupFront) continue;
+
+    const sizeKey = normalizeSizeKey(r[sizeCol]);
+    if (sizeKey) {
+      const exactKey = `${title}|${sizeKey}`;
+      const prev = byTitleSize.get(exactKey);
+      byTitleSize.set(exactKey, {
+        designFront: designFront || prev?.designFront || "",
+        mockupFront: mockupFront || prev?.mockupFront || "",
+      });
+    }
+    const prevTitle = byTitle.get(title);
+    byTitle.set(title, {
+      designFront: designFront || prevTitle?.designFront || "",
+      mockupFront: mockupFront || prevTitle?.mockupFront || "",
+    });
+  }
+
+  return { byTitleSize, byTitle };
+}
+
+const PERSONALIZE_PREFIX_RE =
+  /^(?:custom[\s_-]*text(?:[\s_-]*\d+)?|custom[\s_-]*name(?:[\s_-]*\d+)?|personali[sz](?:ed|ation)(?:[\s_-]*(?:name|text))?|your[\s_-]*name(?:[\s_-]*\d+)?|name(?:[\s_-]*\d+)?|text(?:[\s_-]*\d+)?)\s*:\s*/i;
+
+/**
+ * Strips Shopify line-item property labels such as `"custom-text: Lisa"` -> `"Lisa"`
+ * so Sheet Custom Col F matches Designer entries and deduplication never pushes duplicates.
+ */
+export function cleanPersonalizeText(raw: string | null | undefined): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed
+    .split(/\s*[|\n;]+\s*/)
+    .map((part) => part.trim().replace(PERSONALIZE_PREFIX_RE, "").trim())
+    .filter(Boolean)
+    .join(" | ");
+}
+
 export async function previewCustomPush(params: {
   tenantId: string;
   userId: string;
@@ -78,7 +157,17 @@ export async function previewCustomPush(params: {
   const adapter = new GoogleSheetCustomAdapter(client, cred.customSheetId);
   const existingEntries = await adapter.readEntries(cfg.customTabName);
   const existingKeys = new Set(
-    existingEntries.map((e) => `${e.orderCode}|${normText(e.title)}|${normText(e.customText)}`),
+    existingEntries.map(
+      (e) => `${e.orderCode}|${normText(e.title)}|${normText(cleanPersonalizeText(e.customText))}`,
+    ),
+  );
+  const existingOrderCustomSizeKeys = new Set(
+    existingEntries
+      .filter((e) => e.customText)
+      .map(
+        (e) =>
+          `${e.orderCode}|${normText(cleanPersonalizeText(e.customText))}|${normalizeSizeKey(e.size)}`,
+      ),
   );
 
   const scanDays = params.scanDays ?? 7;
@@ -101,8 +190,12 @@ export async function previewCustomPush(params: {
 
     const personalized = isPersonalizedItem(item.itemTitle, item.personalizeText);
     const ordNorm = normalizeOrderCode(item.order.orderCode);
-    const customText = item.personalizeText?.trim() || "";
+    const customText = cleanPersonalizeText(item.personalizeText);
+    const effectiveSize = resolveItemSize(item);
     const key = `${ordNorm}|${normText(item.parsedTitle)}|${normText(customText)}`;
+    const altKey = customText
+      ? `${ordNorm}|${normText(customText)}|${normalizeSizeKey(effectiveSize)}`
+      : "";
 
     if (!personalized) {
       rows.push({
@@ -110,20 +203,20 @@ export async function previewCustomPush(params: {
         orderCode: ordNorm,
         title: item.parsedTitle,
         customText,
-        size: item.size ?? "",
+        size: effectiveSize,
         action: "SKIP_NON_PERSONALIZED",
         reason: "Không personalized (design có sẵn, bước 2 tự đẩy)",
       });
       continue;
     }
 
-    if (existingKeys.has(key)) {
+    if (existingKeys.has(key) || (altKey && existingOrderCustomSizeKeys.has(altKey))) {
       rows.push({
         itemId: item.id,
         orderCode: ordNorm,
         title: item.parsedTitle,
         customText,
-        size: item.size ?? "",
+        size: effectiveSize,
         action: "SKIP_EXISTS",
         reason: "Đã có trên Sheet Custom",
       });
@@ -135,7 +228,7 @@ export async function previewCustomPush(params: {
       orderCode: ordNorm,
       title: item.parsedTitle,
       customText,
-      size: item.size ?? "",
+      size: effectiveSize,
       action: "PUSH_CUSTOM",
       reason: "Sẽ ghi sang Sheet Custom cho Designer",
     });
@@ -249,8 +342,8 @@ export async function previewMerchizePush(params: {
 
   // 1) Read Whole Order tab (already fulfilled orders) & Batch tab (already staged)
   const [wholeValues, batchValues, skuRules] = await Promise.all([
-    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeWholeTab}'!A1:P5000`),
-    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeBatchTab}'!A1:P2000`),
+    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeWholeTab}'!A1:P`),
+    client.readRange(cred.merchizeSheetId, `'${cfg.merchizeBatchTab}'!A1:P`),
     prisma.ffmMerchizeSkuRule.findMany({
       where: { tenantId: params.tenantId, storeCode },
     }),
@@ -276,15 +369,22 @@ export async function previewMerchizePush(params: {
       .filter(Boolean),
   );
 
+  // Auto-learn designFront & mockUpFront from Whole Order history (plus Batch tab as fallback)
+  const wholeHistory = buildMerchizeHistoryIndex(wholeValues);
+  const batchHistory = buildMerchizeHistoryIndex(batchValues);
+
   // 2) Read Designer's Sheet Custom via adapter
   const readyDesigns = new Map<string, string>();
   if (cfg.customTabName) {
     const adapter = new GoogleSheetCustomAdapter(client, cred.customSheetId);
     const entries = await adapter.readEntries(cfg.customTabName);
     for (const e of entries) {
-      if (e.status === "to check" && e.designLink) {
+      if ((e.status === "to check" || e.status === "done") && e.designLink) {
         readyDesigns.set(`${e.orderCode}|${normText(e.title)}`, e.designLink);
-        readyDesigns.set(`${e.orderCode}|${normText(e.customText)}`, e.designLink);
+        const cleanedCustom = normText(cleanPersonalizeText(e.customText));
+        if (cleanedCustom) {
+          readyDesigns.set(`${e.orderCode}|${cleanedCustom}`, e.designLink);
+        }
       }
     }
   }
@@ -314,7 +414,8 @@ export async function previewMerchizePush(params: {
 
     const ordNorm = normalizeOrderCode(item.order.orderCode);
     const personalized = isPersonalizedItem(item.itemTitle, item.personalizeText);
-    const sizeKey = normalizeSizeKey(item.size);
+    const effectiveSize = resolveItemSize(item);
+    const sizeKey = normalizeSizeKey(effectiveSize);
     const orderNumber = formatOrderForMerchize(item.order.orderCode, cfg.orderHash);
 
     let merchizeSku = "";
@@ -322,7 +423,7 @@ export async function previewMerchizePush(params: {
       kind === "Suncatcher"
         ? "Custom Shape Water Ripple Acrylic Suncatcher"
         : "Printed & Cut-out Acrylic Ornaments";
-    let displaySize = item.size ?? "";
+    let displaySize = effectiveSize;
 
     // BirderyTees one-size rule (3.5x3.5 -> One size)
     if (oneSize?.sizes?.includes(sizeKey) && oneSize.sku) {
@@ -343,14 +444,38 @@ export async function previewMerchizePush(params: {
       }
     }
 
-    const designFront =
-      item.frontDesignUrl ||
-      readyDesigns.get(`${ordNorm}|${normText(item.parsedTitle)}`) ||
-      readyDesigns.get(`${ordNorm}|${normText(item.personalizeText)}`) ||
+    const titleNorm = normText(item.parsedTitle);
+    const exactHistKey = sizeKey ? `${titleNorm}|${sizeKey}` : "";
+    const learnedWhole =
+      (exactHistKey ? wholeHistory.byTitleSize.get(exactHistKey) : undefined) ??
+      wholeHistory.byTitle.get(titleNorm);
+    const learnedBatch =
+      (exactHistKey ? batchHistory.byTitleSize.get(exactHistKey) : undefined) ??
+      batchHistory.byTitle.get(titleNorm);
+
+    const cleanedPersonalize = normText(cleanPersonalizeText(item.personalizeText));
+    const designFront = personalized
+      ? item.frontDesignUrl ||
+        readyDesigns.get(`${ordNorm}|${titleNorm}`) ||
+        (cleanedPersonalize ? readyDesigns.get(`${ordNorm}|${cleanedPersonalize}`) : undefined) ||
+        ""
+      : item.frontDesignUrl ||
+        learnedWhole?.designFront ||
+        learnedBatch?.designFront ||
+        readyDesigns.get(`${ordNorm}|${titleNorm}`) ||
+        "";
+
+    const mockupFront =
+      item.mockupFrontUrl ||
+      learnedWhole?.mockupFront ||
+      learnedBatch?.mockupFront ||
+      item.imageUrl ||
       "";
 
     let action: MerchizePreviewRow["action"] = "PUSH_BATCH";
-    let reason = `Ghi sang tab ${cfg.merchizeBatchTab}`;
+    let reason = designFront
+      ? `Ghi sang tab ${cfg.merchizeBatchTab}`
+      : `Ghi sang tab ${cfg.merchizeBatchTab} (chưa có sẵn link Design trong Whole Order)`;
 
     if (wholeOrders.has(ordNorm)) {
       action = "SKIP_IN_WHOLE";
@@ -378,7 +503,7 @@ export async function previewMerchizePush(params: {
       merchizeType,
       quantity: item.quantity,
       designFront,
-      mockupFront: item.mockupFrontUrl ?? "",
+      mockupFront,
       customerName: item.order.customerName,
       address1: item.order.address1,
       address2: item.order.address2 ?? "",
@@ -439,6 +564,42 @@ export async function previewMerchizePush(params: {
   };
 }
 
+export function buildMerchizeSheetRow(r: MerchizePreviewRow): Array<string | number> {
+  const map: Record<(typeof MERCHIZE_HEADERS)[number], string | number> = {
+    mockUpFront: r.mockupFront,
+    mockUpBack: "",
+    designFront: r.designFront,
+    designBack: r.designFront,
+    designSleeve: "",
+    designHood: "",
+    type: r.merchizeType,
+    title: r.title,
+    sku: "",
+    merchizeSku: r.merchizeSku,
+    PrintingMethod: "",
+    size: r.size,
+    color: "Multi color",
+    orderNumber: r.orderNumber,
+    quantity: r.quantity,
+    tag: "",
+    name: r.customerName,
+    address1: r.address1,
+    address2: r.address2,
+    city: r.city,
+    state: r.state,
+    country: r.country,
+    phone: r.phone,
+    email: r.email,
+    postalCode: formatSheetZip(r.postalCode),
+    tax: "",
+    thankcard: "",
+    brandkitA5clothes: "",
+    brandkitA5: "",
+    brandkitA6: "",
+  };
+  return MERCHIZE_HEADERS.map((h) => map[h]);
+}
+
 export async function commitMerchizePush(params: {
   tenantId: string;
   userId: string;
@@ -469,41 +630,7 @@ export async function commitMerchizePush(params: {
     );
 
     if (rows.length > 0) {
-      const sheetRows = rows.map((r) => {
-        const map: Record<(typeof MERCHIZE_HEADERS)[number], string | number> = {
-          mockUpFront: r.mockupFront,
-          mockUpBack: "",
-          designFront: r.designFront,
-          designBack: "",
-          designSleeve: "",
-          designHood: "",
-          type: r.merchizeType,
-          title: r.title,
-          sku: "",
-          merchizeSku: r.merchizeSku,
-          PrintingMethod: "",
-          size: r.size,
-          color: "",
-          orderNumber: r.orderNumber,
-          quantity: r.quantity,
-          tag: "",
-          name: r.customerName,
-          address1: r.address1,
-          address2: r.address2,
-          city: r.city,
-          state: r.state,
-          country: r.country,
-          phone: r.phone,
-          email: r.email,
-          postalCode: r.postalCode,
-          tax: "",
-          thankcard: "",
-          brandkitA5clothes: "",
-          brandkitA5: "",
-          brandkitA6: "",
-        };
-        return MERCHIZE_HEADERS.map((h) => map[h]);
-      });
+      const sheetRows = rows.map(buildMerchizeSheetRow);
 
       await client.appendRows(cred.merchizeSheetId, `'${cfg.merchizeBatchTab}'!A:AD`, sheetRows);
 
@@ -516,6 +643,7 @@ export async function commitMerchizePush(params: {
             factoryCode: "MERCHIZE",
             status: FfmItemStatus.ROUTED,
             frontDesignUrl: r.designFront || undefined,
+            mockupFrontUrl: r.mockupFront || undefined,
             pushedFactoryAt: now,
             pushedBy: params.userId,
             updatedBy: params.userId,

@@ -72,7 +72,8 @@ export function buildTshirtTitle(ideaTitle: string): string {
 }
 
 export function isDarkVariantFileName(name: string): boolean {
-  return /ver[\s_-]*t[oố]i|\bdark\b|\bt[oố]i\b/i.test(name);
+  const normalized = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return /ver[\s_-]*toi|\bdark\b|\btoi\b/i.test(normalized);
 }
 
 function normalizeForMatch(value: string): string {
@@ -607,18 +608,14 @@ export async function fetchTrelloCardImageAttachments(params: {
       `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/attachments?fields=id,name,mimeType,url,date`,
       { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
     ),
-    params.onlyDark
-      ? Promise.resolve(null)
-      : fetch(
-          `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}?fields=desc`,
-          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
-        ).catch(() => null),
-    params.onlyDark
-      ? Promise.resolve(null)
-      : fetch(
-          `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/actions?filter=commentCard&limit=20`,
-          { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
-        ).catch(() => null),
+    fetch(
+      `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}?fields=desc`,
+      { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
+    ).catch(() => null),
+    fetch(
+      `${TRELLO_API_BASE}/cards/${encodeURIComponent(params.shortLink)}/actions?filter=commentCard&limit=20`,
+      { headers: { Authorization: authHeader }, signal: AbortSignal.timeout(25_000) },
+    ).catch(() => null),
   ]);
   if (!attRes.ok) {
     throw new Error(`Trello attachments fetch failed (${attRes.status}) for card ${params.shortLink}`);
@@ -711,13 +708,16 @@ export async function fetchTrelloCardImageAttachments(params: {
     if (hasLight && hasDark) break;
   }
 
-  if (params.onlyDark) {
+  if (params.onlyDark && transparent.length > 0) {
     return transparent;
   }
 
   // Check Google Drive links (in attachments, card description, comments, or Lark fields) whenever:
   // 1) Trello has NO transparent PNGs, OR
-  // 2) Trello PNG(s) are not exact 4200x4800 print size (prefer Drive 4200x4800 if available, else fallback to Trello).
+  // 2) Trello PNG(s) are not exact 4200x4800 print size, OR
+  // 3) Trello only has one polarity (missing light or dark counterpart that may live on Drive).
+  const hasLightOnTrello = transparent.some((t) => !t.isDark);
+  const hasDarkOnTrello = transparent.some((t) => t.isDark);
   const hasExact4200x4800OnTrello =
     transparent.length > 0 &&
     transparent.every((t) => t.width === 4200 && t.height === 4800);
@@ -729,27 +729,40 @@ export async function fetchTrelloCardImageAttachments(params: {
     ...(params.extraDriveTexts ?? []),
   ]);
 
-  if (driveRefs.length > 0 && !hasExact4200x4800OnTrello) {
+  if (driveRefs.length > 0 && (params.onlyDark || !hasExact4200x4800OnTrello || !(hasLightOnTrello && hasDarkOnTrello))) {
     const driveRes = await fetchGoogleDriveTransparentPngs({
       refs: driveRefs,
       ideaTitle: params.ideaTitle,
     });
 
-    if (driveRes.images.length > 0) {
-      if (transparent.length === 0) {
-        driveRes.images.sort((a, b) => Number(a.isDark) - Number(b.isDark));
-        return driveRes.images;
+    const driveCandidates = params.onlyDark
+      ? driveRes.images.filter((img) => img.isDark)
+      : driveRes.images;
+
+    if (driveCandidates.length > 0) {
+      if (params.onlyDark || transparent.length === 0) {
+        driveCandidates.sort((a, b) => Number(a.isDark) - Number(b.isDark));
+        return driveCandidates;
       }
-      const driveHasExact4200x4800 = driveRes.images.some(
+      const driveHasExact4200x4800 = driveCandidates.some(
         (img) => img.width === 4200 && img.height === 4800,
       );
-      const driveBestArea = Math.max(...driveRes.images.map((img) => img.width * img.height));
+      const driveBestArea = Math.max(...driveCandidates.map((img) => img.width * img.height));
       const trelloBestArea = Math.max(
         ...transparent.map((img) => (img.width ?? 0) * (img.height ?? 0)),
       );
-      if (driveHasExact4200x4800 || driveBestArea > trelloBestArea || driveRes.images.length > transparent.length) {
-        driveRes.images.sort((a, b) => Number(a.isDark) - Number(b.isDark));
-        return driveRes.images;
+      if (driveHasExact4200x4800 || driveBestArea > trelloBestArea || driveCandidates.length > transparent.length) {
+        driveCandidates.sort((a, b) => Number(a.isDark) - Number(b.isDark));
+        return driveCandidates;
+      }
+      // Keep Trello primary and merge missing polarity from Drive if available
+      if (!hasDarkOnTrello) {
+        const driveDark = driveCandidates.find((img) => img.isDark);
+        if (driveDark) transparent.push(driveDark);
+      }
+      if (!hasLightOnTrello) {
+        const driveLight = driveCandidates.find((img) => !img.isDark);
+        if (driveLight) transparent.push(driveLight);
       }
     } else if (transparent.length === 0 && driveRes.privateLinksDetected > 0) {
       throw new Error(

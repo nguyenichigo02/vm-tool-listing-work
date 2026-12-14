@@ -302,10 +302,10 @@ export async function runListingAssetRetention(input: {
         (Number.parseInt(
           process.env.LISTING_ASSET_RETENTION_MAX_WIZARDS_PER_RUN ??
             process.env.LISTING_ASSET_RETENTION_MAX_DESIGNS_PER_RUN ??
-            "25",
+            "50",
           10,
         ) ||
-          25),
+          50),
     ),
   );
   const result: ListingAssetRetentionRunResult = {

@@ -237,7 +237,10 @@ export async function previewShopifyFfmSync(params: {
           .map((a) => `${a.key}: ${a.value?.trim()}`);
         const personalizeText = personalizeParts.join(" | ");
 
-        const autoFactoryCode = cfg.ckfTabName && isCkfAutoTitle(li.name) ? "CKF" : null;
+        const autoFactoryCode =
+          cfg.ckfTabName && isCkfAutoTitle(li.name, { sku: li.sku, color: parsed.color })
+            ? "CKF"
+            : null;
 
         rows.push({
           shopifyOrderId: order.id,
@@ -556,7 +559,10 @@ export async function enrichExistingOrdersFromShopify(params: {
               quantity: li.currentQuantity,
               imageUrl: li.image?.url?.trim() || null,
               personalizeText: personalizeParts.join(" | ") || null,
-              autoFactoryCode: cfg?.ckfTabName && isCkfAutoTitle(li.name) ? "CKF" : null,
+              autoFactoryCode:
+                cfg?.ckfTabName && isCkfAutoTitle(li.name, { sku: li.sku, color: parsed.color })
+                  ? "CKF"
+                  : null,
             };
           }),
         });

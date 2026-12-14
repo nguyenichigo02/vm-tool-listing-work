@@ -19,6 +19,7 @@ import {
   selectBestFfmOrderForInkhub,
   selectMerchizeTargetItems,
   stripMerchizeOrderIdTags,
+  stripMissingItemSyncNote,
 } from "./cost-sync";
 
 describe("extractInkhubOrderCodes", () => {
@@ -599,5 +600,139 @@ describe("cross-factory isolation & self-healing (e.g. #TM38408 + RN-98636-48336
         "PRINTIFY",
       ),
     ).toBe(true);
+  });
+});
+
+describe("stripMissingItemSyncNote", () => {
+  it("strips standalone missing-item sync warning and returns null", () => {
+    expect(
+      stripMissingItemSyncNote("Thiếu item trên InkHub (4/5) — kiểm tra SKU/Printify"),
+    ).toBeNull();
+  });
+
+  it("preserves unrelated factory notes while stripping missing-item sync warning", () => {
+    expect(
+      stripMissingItemSyncNote(
+        "Thiếu item trên InkHub (4/5) — kiểm tra SKU/Printify | Col D: mail doi mau ao",
+      ),
+    ).toBe("Col D: mail doi mau ao");
+    expect(
+      stripMissingItemSyncNote(
+        "Order ID: 19831287.38989 | Thiếu item trên InkHub (2/3) — kiểm tra SKU/Printify",
+      ),
+    ).toBe("Order ID: 19831287.38989");
+    expect(stripMissingItemSyncNote("Khach bao doi size")).toBe("Khach bao doi size");
+    expect(stripMissingItemSyncNote(null)).toBeNull();
+  });
+});
+
+describe("extractInkhubRecipient with InkHub v2 top-level addressTo", () => {
+  it("extracts recipient name, zip, phone, and address from top-level addressTo (camelCase & snake_case)", () => {
+    const recCamel = extractInkhubRecipient({
+      code: "19831287.39083",
+      addressTo: {
+        firstName: "Jim",
+        lastName: "Langford",
+        phone: "00000000",
+        address1: "614 W. Caballero Cir",
+        city: "Mesa",
+        region: "AZ",
+        zip: "85201",
+        country: "US",
+      },
+    });
+    expect(recCamel).toEqual({
+      customerName: "jim langford",
+      zip5: "85201",
+      phoneDigits: "00000000",
+      address1: "614 w. caballero cir",
+    });
+
+    const recSnake = extractInkhubRecipient({
+      code: "19831287.39070",
+      addressTo: {
+        first_name: "Teresa",
+        last_name: "Schneiter",
+        phone: "14192032436",
+        address1: "450 709",
+        city: "Ohio City",
+        region: "OH",
+        zip: "45874",
+      },
+    });
+    expect(
+      isSameRecipientForSplitOrder(recSnake, {
+        customerName: "Teresa Schneiter",
+        zip: "45874",
+        phone: "14192032436",
+        address1: "450 State Route 709",
+      }),
+    ).toBe(true);
+  });
+
+  it("matches recipient with middle initial difference when zip matches", () => {
+    const rec = extractInkhubRecipient({
+      addressTo: {
+        firstName: "Judith",
+        lastName: "Zeiss",
+        zip: "85367",
+      },
+    });
+    expect(
+      isSameRecipientForSplitOrder(rec, {
+        customerName: "Judith A Zeiss",
+        zip: "85367-1234",
+        phone: null,
+        address1: "123 Main St",
+      }),
+    ).toBe(true);
+  });
+
+  it("matches tote dimension-first SKU and slash-color raglan SKU", () => {
+    expect(
+      doesInkhubSkuMatchFfmItem('Q1300-18" X 14" X 4.5"-NATURAL', {
+        sku: "23329267552625978270",
+        color: "Natural",
+        size: '18" x 14" x 4.5"',
+      }),
+    ).toBe(true);
+
+    expect(
+      doesInkhubSkuMatchFfmItem("3200-WHITE/ RED-XL", {
+        sku: "24386129554865607799",
+        color: "White / Red",
+        size: "XL",
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("Merchize cancelled & replacement order detection across all stores", () => {
+  it("detects 'Canceled production' and other cancel/refund statuses in isMerchizeOrderCancelled", () => {
+    expect(isMerchizeOrderCancelled({ status: "Canceled production" })).toBe(true);
+    expect(isMerchizeOrderCancelled({ fulfillment_status: "canceled_production" })).toBe(true);
+    expect(isMerchizeOrderCancelled({ status: "Cancelled" })).toBe(true);
+    expect(isMerchizeOrderCancelled({ status: "Shipping" })).toBe(false);
+  });
+
+  it("maps replacement suffixes (r, rs, re, -1) across TM, TLL, and numeric YM order codes", () => {
+    const tmReplace = extractMerchizeOrderIdentifiers({
+      code: "RQ-35364-25257",
+      external_number: "TM38481r",
+    });
+    expect(tmReplace.merchizeCode).toBe("RQ-35364-25257");
+    expect(tmReplace.matchCodes).toContain("TM38481");
+
+    const ymReplace = extractMerchizeOrderIdentifiers({
+      code: "RQ-11111-22222",
+      external_number: "#31965r",
+    });
+    expect(ymReplace.matchCodes).toContain("31965");
+
+    const tllReplace = extractMerchizeOrderIdentifiers({
+      code: "RQ-33333-44444",
+      external_number: "TLL3109rs",
+    });
+    expect(tllReplace.matchCodes).toContain("TLL3109");
   });
 });

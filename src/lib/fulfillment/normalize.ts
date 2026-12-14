@@ -12,14 +12,17 @@ export interface FactoryAliasTarget {
 }
 
 export const SKIP_SHOPIFY_ITEM_RE = /insurance|delivery guarantee|shipping protection|^tips?$/i;
-export const CKF_TITLE_END_RE = /(blouse|quilted tote bag|quilt|dress|bedding set)$/i;
+export const CKF_TITLE_END_RE =
+  /(blouse|quilted tote bag|quilt|dress|bedding set|long sleeve v-neck|tunic)$/i;
+const CKF_AOP_34_TEE_RE = /3\/4 sleeve t-shirt$/i;
+const PRINTIFY_NUMERIC_SKU_RE = /^\d{10,}/;
 export const MERCHIZE_KIND_RE =
   /(ornament|suncatcher)s?(\s*-?\s*(ver(sion)?\.?\s*\d+|option\s*[\w.]+|style\s*[\w.]+|\([^)]*\)))?$/i;
 export const PERSONALIZED_RE = /personali[sz]ed|custom name/i;
 export const YANWEN_UL_RE = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
 export const RESHIP_ORDER_RE = /(\d(r|re|rs)|-(\d{1,2}|rs|re))$/i;
 export const SIZE_TOKEN_RE =
-  /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|\d+(?:\.\d+)?\s*[xX]\s*\d+(?:\.\d+)?(?:\s*(?:in|inch|inches|"))?|one size)$/i;
+  /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|\d+(?:\.\d+)?\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*\d+(?:\.\d+)?(?:\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*\d+(?:\.\d+)?)?(?:\s*(?:in|inch|inches|"|''))?|one size)$/i;
 
 export function normText(input: string | null | undefined): string {
   return String(input ?? "")
@@ -56,9 +59,23 @@ export function isSkipShopifyItem(title: string | null | undefined): boolean {
   return SKIP_SHOPIFY_ITEM_RE.test(String(title ?? "").trim());
 }
 
-export function isCkfAutoTitle(title: string | null | undefined): boolean {
+export function isPrintifyNumericSku(sku: string | null | undefined): boolean {
+  return PRINTIFY_NUMERIC_SKU_RE.test(String(sku ?? "").trim());
+}
+
+export function isCkfAutoTitle(
+  title: string | null | undefined,
+  opts?: { sku?: string | null; color?: string | null },
+): boolean {
   const parsed = parseItemTitle(title ?? "");
-  return CKF_TITLE_END_RE.test(parsed.parsedTitle);
+  if (CKF_TITLE_END_RE.test(parsed.parsedTitle)) return true;
+  if (CKF_AOP_34_TEE_RE.test(parsed.parsedTitle)) {
+    const sku = opts?.sku?.trim() || "";
+    const color = (opts?.color ?? parsed.color ?? "").trim();
+    const isVerOrEmptyColor = !color || /\b(ver|dark|light)\b/i.test(color);
+    return !sku && isVerOrEmptyColor;
+  }
+  return false;
 }
 
 export function detectMerchizeKind(
@@ -166,7 +183,7 @@ export function parseItemTitle(raw: string): {
  */
 export function normalizeSizeKey(size: string | null | undefined): string {
   const raw = String(size ?? "").trim();
-  const dim = raw.match(/(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)/);
+  const dim = raw.match(/(\d+(?:\.\d+)?)\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*(\d+(?:\.\d+)?)/i);
   if (dim) {
     return `${Number(dim[1])}x${Number(dim[2])}`;
   }
@@ -179,11 +196,31 @@ export function normalizeSizeKey(size: string | null | undefined): string {
 export function inchToCkfSize(size: string | null | undefined): string {
   const s = String(size ?? "").trim();
   if (!s) return "";
-  const m = s.match(/(\d+)\s*[xX×]\s*(\d+)/);
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*(\d+(?:\.\d+)?)/i);
   if (!m) return s;
   const w = Number(m[1]);
   const h = Number(m[2]);
   return `${w}x${h}`;
+}
+
+/**
+ * Resolves an item's effective size, self-healing older DB rows where inch dimensions
+ * like `4" x 4"` were previously stored in `color` instead of `size`.
+ */
+export function resolveItemSize(item: {
+  size: string | null | undefined;
+  color?: string | null | undefined;
+  itemTitle?: string | null | undefined;
+}): string {
+  const direct = String(item.size ?? "").trim();
+  if (direct) return direct;
+  const colorRaw = String(item.color ?? "").trim();
+  if (colorRaw && SIZE_TOKEN_RE.test(colorRaw)) return colorRaw;
+  if (item.itemTitle) {
+    const parsed = parseItemTitle(item.itemTitle);
+    if (parsed.size) return parsed.size;
+  }
+  return "";
 }
 
 export function isColorMatch(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -232,9 +269,22 @@ export function parseInkhubSkus(skuCell: string | null | undefined): ParsedInkhu
       .filter(Boolean);
     if (segments.length >= 3) {
       const style = segments[0];
-      const size = segments[segments.length - 1];
-      const color = segments.slice(1, -1).join("-");
-      out.push({ raw, style, color, size, qty });
+      const last = segments[segments.length - 1];
+      const second = segments[1];
+      const isDimOrSize = (token: string) =>
+        SIZE_TOKEN_RE.test(token) ||
+        /\d+(?:\.\d+)?\s*(?:"|''|in(?:ch|ches)?)?\s*[xX×]\s*\d+(?:\.\d+)?/i.test(token);
+      if (!isDimOrSize(last) && isDimOrSize(second)) {
+        // Handles tote bags / pillows / blankets formatted as `<style>-<size>-<color>`
+        // e.g. `Q1300-18" X 14" X 4.5"-NATURAL`
+        const size = second;
+        const color = segments.slice(2).join("-");
+        out.push({ raw, style, color, size, qty });
+      } else {
+        const size = last;
+        const color = segments.slice(1, -1).join("-");
+        out.push({ raw, style, color, size, qty });
+      }
     } else if (segments.length === 2) {
       out.push({ raw, style: segments[0], color: "", size: segments[1], qty });
     } else {

@@ -1311,16 +1311,16 @@ export default function AutoQueueClient() {
         const isDark =
           forcedMode === "dark" ||
           (forcedMode === "auto" &&
-            /(?:^|[\s_\-.(])(?:ver[\s_-]*toi|toi|dark|black)(?:[\s_\-.)0-9]*$)/i.test(
-              normalizedFile,
-            ));
+            (/(?:^|[\s_\-.(])ver[\s_-]*toi(?:$|[\s_\-.)])/i.test(normalizedFile) ||
+              /^(?:toi|dark)[\s_-]+/i.test(normalizedFile) ||
+              /(?:^|[\s_\-.(])(?:toi|dark|black)(?:[\s_\-.)0-9]*$)/i.test(normalizedFile)));
         const isLight =
           forcedMode === "light" ||
           (forcedMode === "auto" &&
             !isDark &&
-            /(?:^|[\s_\-.(])(?:ver[\s_-]*sang|sang|light|white)(?:[\s_\-.)0-9]*$)/i.test(
-              normalizedFile,
-            ));
+            (/(?:^|[\s_\-.(])ver[\s_-]*sang(?:$|[\s_\-.)])/i.test(normalizedFile) ||
+              /^(?:sang|light)[\s_-]+/i.test(normalizedFile) ||
+              /(?:^|[\s_\-.(])(?:sang|light|white)(?:[\s_\-.)0-9]*$)/i.test(normalizedFile)));
 
         const targetName = isDark
           ? `${baseTitle}_ver toi`

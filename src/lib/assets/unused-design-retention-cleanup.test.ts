@@ -84,7 +84,14 @@ function database(initial = [sample()]) {
       rows.delete(where.id);
     }),
   };
-  for (const table of ["wizardDraft", "wizardDraftDesign", "mockupJob", "designUsage", "listing"])
+  for (const table of [
+    "wizardDraft",
+    "wizardDraftDesign",
+    "mockupJob",
+    "designUsage",
+    "listing",
+    "autoQueueItem",
+  ])
     mocks.db[table] = { count: vi.fn(async () => mocks.refs[table] ?? 0) };
   for (const table of [
     "mockupImage",
@@ -301,5 +308,28 @@ describe("unused design retention", () => {
     expect(first).toMatchObject({ scanned: 1, skipped: 1, continuationAfterId: "a" });
     const next = await run("dry-run", { maxDesigns: 2, afterDesignId: first.continuationAfterId });
     expect(next).toMatchObject({ scanned: 2, skipped: 2, continuationAfterId: null });
+  });
+
+  it("purges unreferenced Auto Queue designs in designs/lark-png and designs/upscaled", async () => {
+    const row = {
+      ...sample("aq1"),
+      storagePath: "designs/upscaled/aq1_4200x4800.png",
+      previewPath: "designs/lark-png/rec1_123.png",
+    };
+    const rows = database([row]);
+    const res = await run();
+    expect(res).toMatchObject({ scanned: 1, purged: 1, errors: 0 });
+    expect(rows.size).toBe(0);
+    expect(mocks.files.has("designs/upscaled/aq1_4200x4800.png")).toBe(false);
+    expect(mocks.files.has("designs/lark-png/rec1_123.png")).toBe(false);
+  });
+
+  it("skips unused purge when design is still referenced by AutoQueueItem", async () => {
+    const rows = database();
+    mocks.refs.autoQueueItem = 1;
+    const res = await run();
+    expect(res.skipReasons.UNUSED_DESIGN_REFERENCED).toBe(1);
+    expect(rows.has("a")).toBe(true);
+    expect(mocks.unlink).not.toHaveBeenCalled();
   });
 });

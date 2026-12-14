@@ -185,7 +185,10 @@ export function extractDarkPairBase(name: string): {
   displayName: string;
 } {
   const withoutExt = name.replace(/\.(?:png|jpe?g|webp)$/i, "").trim();
-  const normalized = withoutExt.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const normalized = withoutExt
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d");
 
   const prefixPatterns: Array<{ mode: "light" | "dark"; re: RegExp }> = [
     { mode: "light", re: /^ver[\s_-]*sang[\s_-]+(.+)$/i },
@@ -194,17 +197,13 @@ export function extractDarkPairBase(name: string): {
   for (const { mode, re } of prefixPatterns) {
     const match = normalized.match(re);
     if (match?.[1]) {
-      const displayName = withoutExt
-        .slice(withoutExt.length - match[1].length)
+      const cleanDisplay = match[1]
         .replace(/^[\s_-]+|[\s_-]+$/g, "")
         .replace(/\s+/g, " ")
         .trim();
-      const cleanDisplay = displayName || match[1].replace(/\s+/g, " ").trim();
       return {
         mode,
         base: cleanDisplay
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, " ")
           .trim(),

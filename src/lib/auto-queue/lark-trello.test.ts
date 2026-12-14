@@ -24,8 +24,11 @@ test("buildTshirtTitle appends T-shirt once", () => {
   assert.equal(buildTshirtTitle("Maker of Memories T-shirt"), "Maker of Memories T-shirt");
 });
 
-test("isDarkVariantFileName detects ver_toi / dark files", () => {
+test("isDarkVariantFileName detects ver_toi / ver tối / dark files", () => {
   assert.equal(isDarkVariantFileName("Knitter_&_Maker_ver_toi.png"), true);
+  assert.equal(isDarkVariantFileName("ver tối - HP1212A - Be kind.png"), true);
+  assert.equal(isDarkVariantFileName("ver to\u0302\u0301i - HP1212A - Be kind.png"), true);
+  assert.equal(isDarkVariantFileName("ver sang - HP1212A - Be kind.png"), false);
   assert.equal(isDarkVariantFileName("Santa's Fabric Stash.png"), false);
 });
 
