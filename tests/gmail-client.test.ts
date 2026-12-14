@@ -149,9 +149,10 @@ describe("Gmail IMAP adapter", () => {
     const result = await adapter.scanInbox({ initialSyncAfter: new Date("2026-01-01"), lastCommittedUid: BigInt(5) });
 
     expect(client.fetchAll).toHaveBeenCalledTimes(1);
-    expect(client.fetchAll).toHaveBeenCalledWith(uids.slice(25), expect.anything(), { uid: true });
+    expect(client.fetchAll).toHaveBeenCalledWith(uids.slice(5, 25), expect.anything(), { uid: true });
     expect(result.messages).toHaveLength(20);
-    expect(result.messages[0].uid).toBe(BigInt(26));
+    expect(result.messages[0].uid).toBe(BigInt(6));
+    expect(result.recentInboxUids?.slice(-3)).toEqual([BigInt(43), BigInt(44), BigInt(45)]);
   });
 
   it("scans Sent metadata from the Gmail Sent mailbox", async () => {

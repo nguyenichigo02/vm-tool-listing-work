@@ -646,16 +646,20 @@ export function createGmailAdapter(
         const uids = await connection.search({ since: input.initialSyncAfter }, { uid: true });
         const uidValidity = connection.mailbox && connection.mailbox.uidValidity;
         if (!uidValidity) throw new Error("gmail_uidvalidity_missing");
-        if (!uids || uids.length === 0) return { uidValidity, messages: [] };
+        if (!uids || uids.length === 0) return { uidValidity, messages: [], recentInboxUids: [] as bigint[] };
+        const sortedUids = [...uids].sort((left, right) => left - right);
+        const recentInboxUids = sortedUids.slice(-50).map((uid) => BigInt(uid));
+        const oldestFirst = input.oldestFirst ?? input.lastCommittedUid > BigInt(0);
         const currentUids = scanUids(
-          uids.filter((uid) => BigInt(uid) > input.lastCommittedUid),
+          sortedUids.filter((uid) => BigInt(uid) > input.lastCommittedUid),
           input.limit === null ? 0 : input.limit ?? GMAIL_SCAN_MESSAGE_LIMIT,
-          input.oldestFirst,
+          oldestFirst,
         );
-        if (currentUids.length === 0) return { uidValidity, messages: [] };
+        if (currentUids.length === 0) return { uidValidity, messages: [], recentInboxUids };
         const messages = await fetchAllInBatches(connection, currentUids, FETCH_THREAD_MESSAGE);
         return {
           uidValidity,
+          recentInboxUids,
           messages: compactMetadata(messages, uidValidity)
             .map((message) => ({ ...message, sourceFolder: "INBOX" as const }))
             .sort((a, b) => Number(a.uid - b.uid)),
