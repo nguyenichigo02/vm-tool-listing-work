@@ -6,6 +6,7 @@ import {
   DollarSign,
   Download,
   Layers,
+  Link2,
   Loader2,
   Package,
   Plus,
@@ -14,6 +15,7 @@ import {
   Search,
   Settings,
   Truck,
+  Unlink,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -46,6 +48,18 @@ function extractSplitOrderId(note: string | null | undefined): string | null {
   if (!note) return null;
   const m = note.match(/(?:Order ID|Đơn tách InkHub):\s*([#A-Za-z0-9._-]+)/i);
   return m ? m[1] : null;
+}
+
+function extractMergedIntoOrderCode(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const m = note.match(/Gộp vào:\s*(#?[A-Za-z0-9._-]+)/i);
+  return m ? m[1] : null;
+}
+
+function normalizeZip5Client(zip: string | null | undefined): string {
+  const cleaned = (zip ?? "").trim().toUpperCase();
+  const m = cleaned.match(/^(\d{5})/);
+  return m ? m[1] : cleaned;
 }
 
 export default function FulfillmentHubClient({
@@ -214,6 +228,58 @@ export default function FulfillmentHubClient({
       `Đã tách ${item.order.orderCode} thành 2 dòng (${item.quantity - splitQuantity} + ${splitQuantity}) để chọn xưởng riêng.`,
     );
     await loadOrders();
+  };
+
+  const handleMergeOrder = async (
+    sourceOrderId: string,
+    sourceOrderCode: string,
+    suggestedTargetCode?: string,
+  ) => {
+    const raw = window.prompt(
+      `Gộp đơn ${sourceOrderCode} vào đơn đích (khi bạn cancel ${sourceOrderCode} trên Printify và thêm item vào đơn đích).\nNhập mã đơn đích (VD: #TM39572):`,
+      suggestedTargetCode ?? "",
+    );
+    const targetOrderCode = raw?.trim();
+    if (!targetOrderCode) return;
+    try {
+      const res = await fetch("/api/fulfillment/orders/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "merge",
+          sourceOrderId,
+          targetOrderCode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Gộp đơn thất bại");
+      toast.success(
+        `Đã gộp ${data.sourceOrderCode} vào ${data.targetOrderCode} (${data.updatedCount} dòng). Khi InkHub sync sẽ tự động chia cost và copy tracking.`,
+      );
+      await loadOrders();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi gộp đơn");
+    }
+  };
+
+  const handleUnmergeOrder = async (sourceOrderId: string, sourceOrderCode: string) => {
+    if (!window.confirm(`Bỏ liên kết gộp cho đơn ${sourceOrderCode}?`)) return;
+    try {
+      const res = await fetch("/api/fulfillment/orders/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "unmerge",
+          sourceOrderId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Bỏ gộp thất bại");
+      toast.success(`Đã bỏ gộp cho đơn ${sourceOrderCode}.`);
+      await loadOrders();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lỗi bỏ gộp đơn");
+    }
   };
 
   const handleLiveInkhubSync = async () => {
@@ -850,6 +916,35 @@ export default function FulfillmentHubClient({
                   const hasAnyNeedsFf = orderItems.some((i) =>
                     ["NEW", "ROUTED", "PENDING", "HAS_ISSUE"].includes(i.status),
                   );
+                  const mergedIntoCode =
+                    orderItems
+                      .map((i) => extractMergedIntoOrderCode(i.factoryNote))
+                      .find(Boolean) ?? null;
+
+                  // Detect same-address sibling NORMAL order on the current page (within 7 days)
+                  const orderCustNorm = (order.customerName ?? "").trim().toLowerCase();
+                  const orderZip5 = normalizeZip5Client(order.zip);
+                  const orderTimeMs = new Date(order.orderDate).getTime();
+                  const sameAddrSibling =
+                    order.orderKind === "NORMAL" &&
+                    !mergedIntoCode &&
+                    orderCustNorm &&
+                    orderCustNorm !== "unknown" &&
+                    orderZip5
+                      ? groupedOrders.find(({ order: other }) => {
+                          if (other.id === order.id) return false;
+                          if (other.storeCode !== order.storeCode) return false;
+                          if (other.orderKind !== "NORMAL") return false;
+                          if ((other.customerName ?? "").trim().toLowerCase() !== orderCustNorm) {
+                            return false;
+                          }
+                          if (normalizeZip5Client(other.zip) !== orderZip5) return false;
+                          const diffDays =
+                            Math.abs(new Date(other.orderDate).getTime() - orderTimeMs) /
+                            (24 * 60 * 60 * 1000);
+                          return diffDays <= 7;
+                        })?.order
+                      : undefined;
 
                   return (
                     <div
@@ -895,6 +990,49 @@ export default function FulfillmentHubClient({
                         </span>
 
                         <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                          {sameAddrSibling && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleMergeOrder(
+                                  order.id,
+                                  order.orderCode,
+                                  sameAddrSibling.orderCode,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-full border border-violet-300 bg-violet-50 px-2.5 py-0.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:border-violet-500/35 dark:bg-violet-500/15 dark:text-violet-200 transition"
+                              title="Phát hiện cùng người nhận & địa chỉ — bấm để gộp đơn"
+                            >
+                              <Link2 size={11} /> Trùng địa chỉ với {sameAddrSibling.orderCode}
+                            </button>
+                          )}
+                          {mergedIntoCode ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleUnmergeOrder(order.id, order.orderCode)}
+                              className="inline-flex items-center gap-1 rounded-full border border-violet-400 bg-violet-100 px-2.5 py-0.5 text-[11px] font-semibold text-violet-900 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 dark:border-violet-500/40 dark:bg-violet-500/20 dark:text-violet-200 transition"
+                              title="Bấm để bỏ liên kết gộp đơn"
+                            >
+                              <Unlink size={11} /> Gộp vào {mergedIntoCode}
+                            </button>
+                          ) : (
+                            order.orderKind === "NORMAL" && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleMergeOrder(
+                                    order.id,
+                                    order.orderCode,
+                                    sameAddrSibling?.orderCode,
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-violet-400 hover:text-violet-700 dark:hover:text-violet-300 transition"
+                                title="Gộp đơn này vào một đơn cùng địa chỉ khác"
+                              >
+                                <Link2 size={11} /> Gộp đơn
+                              </button>
+                            )
+                          )}
                           {isMultiFactory && (
                             <span className="rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300">
                               Chia {uniqueFactories.size} xưởng
@@ -1003,6 +1141,20 @@ export default function FulfillmentHubClient({
                                           title="Mã đơn tách đã được gộp vào dòng sản phẩm này"
                                         >
                                           Order ID: {splitOrderId}
+                                        </span>
+                                      );
+                                    })()}
+                                    {(() => {
+                                      const itemMergedInto = extractMergedIntoOrderCode(
+                                        item.factoryNote,
+                                      );
+                                      if (!itemMergedInto) return null;
+                                      return (
+                                        <span
+                                          className="rounded-md border border-violet-300 bg-violet-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-violet-800 dark:border-violet-500/35 dark:bg-violet-500/15 dark:text-violet-200"
+                                          title="Sản phẩm này được gộp FF chung vào đơn đích"
+                                        >
+                                          Gộp vào: {itemMergedInto}
                                         </span>
                                       );
                                     })()}

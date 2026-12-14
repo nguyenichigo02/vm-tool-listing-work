@@ -149,6 +149,192 @@ export function isStandardApparelItem(item: { parsedTitle: string }): boolean {
   return STANDARD_APPAREL_RE.test(title) && !MERCHIZE_SPECIALTY_RE.test(title);
 }
 
+export function buildMergedIntoTag(orderCode: string): string {
+  const clean = orderCode.trim().replace(/^#/, "");
+  return `Gộp vào: #${clean}`;
+}
+
+export function extractMergedIntoOrderNorm(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const m = note.match(/Gộp vào:\s*#?([A-Za-z0-9._-]+)/i);
+  return m ? normalizeOrderCode(m[1]) : null;
+}
+
+export function stripMergedIntoTag(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const cleaned = note
+    .replace(/(?:^|\s*\|\s*)Gộp vào:\s*#?[A-Za-z0-9._-]+(?=\s*\||$)/gi, "")
+    .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+    .replace(/\s*\|\s*\|\s*/g, " | ")
+    .trim();
+  return cleaned || null;
+}
+
+export interface SiblingMergeOrderLike {
+  id: string;
+  storeCode: string;
+  orderCode: string;
+  orderCodeNorm: string;
+  orderKind: FfmOrderKind;
+  orderDate: Date;
+  customerName: string;
+  zip: string;
+  phone: string | null;
+  address1: string;
+  items: Array<
+    InkhubMatchableFfmItem & {
+      factoryNote: string | null;
+      trackingNumber: string | null;
+    }
+  >;
+}
+
+/**
+ * When a NORMAL InkHub order (e.g. #TM39572) contains MORE items than its FFM order
+ * because staff cancelled a sibling same-address order (#TM39575) on Printify and added
+ * its item into #TM39572, match those leftover InkHub items onto the sibling order so
+ * BOTH orders receive accurate factory, status, tracking, and combined cost (no double-counting).
+ */
+export function matchLeftoverInkhubItemsToSiblingOrders<O extends SiblingMergeOrderLike>(params: {
+  mainOrder: O;
+  inkRecipient: InkhubRecipientInfo;
+  inkItems: JsonRecord[];
+  usedInkIndices: Set<number>;
+  siblingOrders: O[];
+  inkFactoryCode: string | null;
+}): Array<{ siblingOrder: O; item: O["items"][number]; inkIdx: number }> {
+  const { mainOrder, inkRecipient, inkItems, usedInkIndices, siblingOrders, inkFactoryCode } =
+    params;
+
+  const leftoverIndices: number[] = [];
+  for (let i = 0; i < inkItems.length; i++) {
+    if (!usedInkIndices.has(i)) leftoverIndices.push(i);
+  }
+  if (leftoverIndices.length === 0) return [];
+
+  const mainRecipient: InkhubRecipientInfo = {
+    customerName: normText(mainOrder.customerName),
+    zip5: normalizeZip5(mainOrder.zip || ""),
+    phoneDigits: digitsOnly(mainOrder.phone ?? ""),
+    address1: normText(mainOrder.address1),
+  };
+
+  const explicitSiblings: O[] = [];
+  const autoSiblings: O[] = [];
+
+  for (const sib of siblingOrders) {
+    if (sib.id === mainOrder.id) continue;
+    if (sib.storeCode !== mainOrder.storeCode) continue;
+    if (sib.orderKind !== FfmOrderKind.NORMAL) continue;
+
+    const isExplicitlyMerged = sib.items.some(
+      (it) =>
+        it.status !== FfmItemStatus.CANCELLED &&
+        extractMergedIntoOrderNorm(it.factoryNote) === mainOrder.orderCodeNorm,
+    );
+    if (isExplicitlyMerged) {
+      explicitSiblings.push(sib);
+      continue;
+    }
+
+    const diffDays =
+      Math.abs(sib.orderDate.getTime() - mainOrder.orderDate.getTime()) / (24 * 60 * 60 * 1000);
+    if (diffDays > 7) continue;
+
+    const sameRecipient =
+      (inkRecipient.customerName && isSameRecipientForSplitOrder(inkRecipient, sib)) ||
+      (mainRecipient.customerName && isSameRecipientForSplitOrder(mainRecipient, sib));
+    if (sameRecipient) {
+      autoSiblings.push(sib);
+    }
+  }
+
+  if (explicitSiblings.length === 0 && autoSiblings.length === 0) return [];
+
+  const matchedSiblingItemIds = new Set<string>();
+  const matches: Array<{ siblingOrder: O; item: O["items"][number]; inkIdx: number }> = [];
+
+  const isEligibleAutoItem = (fi: O["items"][number]): boolean => {
+    if (matchedSiblingItemIds.has(fi.id)) return false;
+    if (fi.status === FfmItemStatus.CANCELLED) return false;
+    if (fi.costSource === "MANUAL") return false;
+    if (
+      fi.factoryCode &&
+      inkFactoryCode &&
+      fi.factoryCode !== inkFactoryCode &&
+      NON_INKHUB_FACTORIES.has(fi.factoryCode)
+    ) {
+      return false;
+    }
+    const existingMerge = extractMergedIntoOrderNorm(fi.factoryNote);
+    if (existingMerge && existingMerge !== mainOrder.orderCodeNorm) return false;
+    if (
+      fi.status === FfmItemStatus.NEW ||
+      fi.status === FfmItemStatus.ROUTED ||
+      fi.status === FfmItemStatus.PENDING ||
+      fi.status === FfmItemStatus.HAS_ISSUE
+    ) {
+      return true;
+    }
+    const hasNoCost =
+      fi.totalCost === null || fi.totalCost === undefined || Number(fi.totalCost) <= 0;
+    return hasNoCost;
+  };
+
+  for (const inkIdx of leftoverIndices) {
+    const inkIt = inkItems[inkIdx];
+    const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
+    const inkSkuNorm = normText(inkSkuRaw);
+
+    let found: { siblingOrder: O; item: O["items"][number] } | undefined;
+
+    // Tier 1: Explicitly linked sibling orders (`Gộp vào: #<mainOrder>`)
+    // Match exact SKU/Color+Size -> Color-only -> any open explicitly-tagged item
+    const findInExplicit = (
+      predicate: (fi: O["items"][number]) => boolean,
+    ): { siblingOrder: O; item: O["items"][number] } | undefined => {
+      for (const sib of explicitSiblings) {
+        const hit = sib.items.find(
+          (fi) =>
+            !matchedSiblingItemIds.has(fi.id) &&
+            fi.status !== FfmItemStatus.CANCELLED &&
+            extractMergedIntoOrderNorm(fi.factoryNote) === mainOrder.orderCodeNorm &&
+            predicate(fi),
+        );
+        if (hit) return { siblingOrder: sib, item: hit };
+      }
+      return undefined;
+    };
+
+    found =
+      findInExplicit((fi) => doesInkhubSkuMatchFfmItem(inkSkuRaw, fi)) ??
+      (inkSkuNorm
+        ? findInExplicit((fi) => Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)))
+        : undefined) ??
+      findInExplicit(() => true);
+
+    // Tier 2: Auto-detected same-recipient sibling orders (require strict SKU / Color+Size match)
+    if (!found) {
+      for (const sib of autoSiblings) {
+        const hit = sib.items.find(
+          (fi) => isEligibleAutoItem(fi) && doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
+        );
+        if (hit) {
+          found = { siblingOrder: sib, item: hit };
+          break;
+        }
+      }
+    }
+
+    if (found) {
+      matchedSiblingItemIds.add(found.item.id);
+      matches.push({ siblingOrder: found.siblingOrder, item: found.item, inkIdx });
+    }
+  }
+
+  return matches;
+}
+
 export function stripMerchizeOrderIdTags(note: string | null | undefined): string | null {
   if (!note) return null;
   const cleaned = note
@@ -968,6 +1154,24 @@ export async function syncInkhubLiveToFfm(params: {
               inkFactoryCode: factory?.code ?? null,
             });
             const matchedIds = new Set<string>(matchedIdList);
+            const usedInkIndices = new Set<number>(inkIndexByItemId.values());
+
+            // Auto-detect or resolve explicitly merged sibling NORMAL orders
+            // (e.g. #TM39575 cancelled on Printify & its Hoodie added into #TM39572)
+            const siblingMatches =
+              ffmOrder.orderKind === FfmOrderKind.NORMAL &&
+              !isManualDotOrder &&
+              inkItems.length > usedInkIndices.size
+                ? matchLeftoverInkhubItemsToSiblingOrders({
+                    mainOrder: ffmOrder,
+                    inkRecipient: extractInkhubRecipient(raw),
+                    inkItems,
+                    usedInkIndices,
+                    siblingOrders: ffmOrders,
+                    inkFactoryCode: factory?.code ?? null,
+                  })
+                : [];
+
             const lineCostByItemId = new Map<
               string,
               { base: number | null; ship: number | null; total: number | null }
@@ -993,10 +1197,27 @@ export async function syncInkhubLiveToFfm(params: {
               }
             }
 
-            // Always reconcile allocated item costs against the full InkHub order total
-            // so replacement/bundle orders (e.g. 3 InkHub items on 1 FFM row) never drop cost.
+            for (const sm of siblingMatches) {
+              const inkIt = inkItems[sm.inkIdx];
+              const lineCost = normalizedCosts.lines[sm.inkIdx];
+              const mockupUrl = extractInkhubItemMockup(inkIt);
+              if (mockupUrl && !sm.item.imageUrl) {
+                mockupByItemId.set(sm.item.id, mockupUrl);
+              }
+              if (lineCost && lineCost.totalCents !== null) {
+                lineCostByItemId.set(sm.item.id, {
+                  base: centsToDollars(lineCost.fulfillmentCents),
+                  ship: centsToDollars(lineCost.shippingCents),
+                  total: centsToDollars(lineCost.totalCents),
+                });
+              }
+            }
+
+            // Always reconcile allocated item costs across ALL matched items (main + merged siblings)
+            // against the full InkHub order total so combined orders never double-count or drop cost.
+            const allMatchedIdList = [...matchedIdList, ...siblingMatches.map((sm) => sm.item.id)];
             reconcileInkhubLineCosts({
-              matchedIds: matchedIdList,
+              matchedIds: allMatchedIdList,
               inkItemCount: inkItems.length,
               lineCostByItemId,
               orderTotalCents: normalizedCosts.totalCents,
@@ -1109,6 +1330,105 @@ export async function syncInkhubLiveToFfm(params: {
               if (shouldUpdateTracking) item.trackingNumber = tracking;
               if (shouldCleanNote) item.factoryNote = nextFactoryNote;
               if (shouldClearMissingItem) item.issueTag = null;
+            }
+
+            // Persist updates for any sibling order items merged into this InkHub order
+            // (e.g. #TM39575's Hoodie fulfilled inside #TM39572)
+            if (siblingMatches.length > 0) {
+              const mergedTag = buildMergedIntoTag(ffmOrder.orderCode);
+              for (const { item } of siblingMatches) {
+                if (item.status === FfmItemStatus.CANCELLED) continue;
+                pass1MainTrackingByItemId.set(item.id, tracking);
+
+                const nextStatus =
+                  tracking || item.trackingNumber || item.status === FfmItemStatus.TRACKING_UPDATED
+                    ? FfmItemStatus.TRACKING_UPDATED
+                    : isDone
+                      ? FfmItemStatus.FF_DONE
+                      : factory && item.status === FfmItemStatus.NEW
+                        ? FfmItemStatus.ROUTED
+                        : item.status;
+
+                const cost = lineCostByItemId.get(item.id);
+                const mockupUrl = mockupByItemId.get(item.id);
+                const shouldUpdateFactory = Boolean(
+                  factory && (!item.factoryCode || item.factoryCode !== factory.code),
+                );
+                const shouldUpdateStatus = nextStatus !== item.status;
+                const shouldUpdateTracking = Boolean(tracking && tracking !== item.trackingNumber);
+                const shouldUpdateImage = Boolean(mockupUrl && !item.imageUrl);
+                const existingTotalNum = item.totalCost !== null ? Number(item.totalCost) : null;
+                const shouldUpdateCost = Boolean(
+                  cost &&
+                    cost.total !== null &&
+                    cost.total > 0 &&
+                    item.costSource !== "MANUAL" &&
+                    (item.costSource !== "INKHUB" ||
+                      existingTotalNum === null ||
+                      Math.abs(existingTotalNum - cost.total) >= 0.01),
+                );
+
+                const cleanedNote = stripMissingItemSyncNote(item.factoryNote);
+                const nextNote =
+                  cleanedNote && extractMergedIntoOrderNorm(cleanedNote) === ffmOrder.orderCodeNorm
+                    ? cleanedNote
+                    : cleanedNote
+                      ? `${mergedTag} | ${stripMergedIntoTag(cleanedNote) ?? ""}`.replace(
+                          /\s*\|\s*$/,
+                          "",
+                        )
+                      : mergedTag;
+                const shouldUpdateNote = nextNote !== (item.factoryNote ?? null);
+                const shouldClearIssue = item.issueTag !== null;
+
+                if (
+                  !shouldUpdateFactory &&
+                  !shouldUpdateStatus &&
+                  !shouldUpdateTracking &&
+                  !shouldUpdateImage &&
+                  !shouldUpdateCost &&
+                  !shouldUpdateNote &&
+                  !shouldClearIssue
+                ) {
+                  continue;
+                }
+
+                await prisma.ffmOrderItem.update({
+                  where: { id: item.id },
+                  data: {
+                    ...(shouldUpdateFactory && factory
+                      ? { factoryId: factory.id, factoryCode: factory.code }
+                      : {}),
+                    ...(shouldUpdateStatus ? { status: nextStatus } : {}),
+                    ...(shouldUpdateTracking ? { trackingNumber: tracking } : {}),
+                    ...(shouldUpdateImage && mockupUrl ? { imageUrl: mockupUrl } : {}),
+                    ...(shouldUpdateCost && cost
+                      ? {
+                          baseCost: cost.base,
+                          shippingCost: cost.ship,
+                          totalCost: cost.total,
+                          costSource: "INKHUB",
+                          costUpdatedAt: new Date(),
+                        }
+                      : {}),
+                    ...(shouldUpdateNote ? { factoryNote: nextNote } : {}),
+                    ...(shouldClearIssue ? { issueTag: null } : {}),
+                    updatedBy: params.userId,
+                    version: { increment: 1 },
+                  },
+                });
+
+                itemsUpdated += 1;
+                if (shouldUpdateCost) costsUpdated += 1;
+                if (shouldUpdateFactory && factory) {
+                  item.factoryId = factory.id;
+                  item.factoryCode = factory.code;
+                }
+                if (shouldUpdateStatus) item.status = nextStatus;
+                if (shouldUpdateTracking) item.trackingNumber = tracking;
+                if (shouldUpdateNote) item.factoryNote = nextNote;
+                if (shouldClearIssue) item.issueTag = null;
+              }
             }
 
             // Missing-item audit: exclude items routed to non-InkHub factories (CKF / MERCHIZE / CJ)
