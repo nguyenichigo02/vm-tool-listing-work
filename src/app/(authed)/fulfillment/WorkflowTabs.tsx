@@ -11,7 +11,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FfmStoreConfigDto } from "./types";
 
@@ -730,6 +730,19 @@ export function TrackingTab() {
   const [searchQuery, setSearchQuery] = useState("");
   const [pasteText, setPasteText] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const queueSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const handleSelectStoreState = (targetStore: string, targetState: string) => {
+    const isSame = storeFilter === targetStore && stateFilter === targetState;
+    if (isSame) {
+      setStoreFilter("");
+      setStateFilter("");
+    } else {
+      setStoreFilter(targetStore);
+      setStateFilter(targetState);
+      queueSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -799,7 +812,7 @@ export function TrackingTab() {
             });
             if (d) {
               toast.success(
-                `Đã kiểm tra Shopify (${d.checked} dòng): ${d.markedDone} đã điền tracking (DONE), ${d.markedSkipped} đã hủy, còn ${d.stillPending} chưa điền.`,
+                `Đã kiểm tra Shopify (${d.checked} dòng): ${d.markedDone} đã điền (DONE), ${d.markedSkipped} đã hủy${d.reopened ? `, mở lại ${d.reopened} đơn giao 1 phần chưa điền CKF` : ""}, còn ${d.stillPending} chưa điền.`,
               );
             }
           }}
@@ -851,47 +864,102 @@ export function TrackingTab() {
       {/* Store Summary Cards */}
       {summary && summary.stores.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {summary.stores.map((s) => (
-            <div
-              key={s.storeCode}
-              className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4 text-xs space-y-2"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-sm">{s.storeCode}</span>
-                <span className="text-[var(--text-secondary)]">
-                  Tiếp theo: <strong className="font-mono">{s.nextOrder ?? "—"}</strong>
-                </span>
+          {summary.stores.map((s) => {
+            const tiles = [
+              {
+                state: "DONE",
+                label: "Done",
+                count: s.done,
+                bg: "bg-emerald-500/10 hover:bg-emerald-500/20",
+                text: "text-emerald-600",
+                ring: "ring-2 ring-emerald-500",
+              },
+              {
+                state: "READY",
+                label: "Ready",
+                count: s.ready,
+                bg: "bg-blue-500/10 hover:bg-blue-500/20",
+                text: "text-blue-600",
+                ring: "ring-2 ring-blue-500",
+              },
+              {
+                state: "WAITING",
+                label: "Waiting",
+                count: s.waiting,
+                bg: "bg-amber-500/10 hover:bg-amber-500/20",
+                text: "text-amber-600",
+                ring: "ring-2 ring-amber-500",
+              },
+              {
+                state: "REVIEW",
+                label: "Review",
+                count: s.review,
+                bg: "bg-rose-500/10 hover:bg-rose-500/20",
+                text: "text-rose-600",
+                ring: "ring-2 ring-rose-500",
+              },
+              {
+                state: "SKIPPED",
+                label: "Skipped",
+                count: s.skipped,
+                bg: "bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)]",
+                text: "text-[var(--text-primary)]",
+                ring: "ring-2 ring-[var(--accent)]",
+              },
+            ] as const;
+
+            return (
+              <div
+                key={s.storeCode}
+                className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4 text-xs space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectStoreState(s.storeCode, "")}
+                    title={`Lọc tất cả đơn của ${s.storeCode} (bấm lại để bỏ lọc)`}
+                    className={`font-semibold text-sm cursor-pointer hover:underline ${
+                      storeFilter === s.storeCode && !stateFilter ? "text-[var(--accent)]" : ""
+                    }`}
+                  >
+                    {s.storeCode}
+                  </button>
+                  <span className="text-[var(--text-secondary)]">
+                    Tiếp theo: <strong className="font-mono">{s.nextOrder ?? "—"}</strong>
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1 text-center">
+                  {tiles.map((t) => {
+                    const isActive = storeFilter === s.storeCode && stateFilter === t.state;
+                    return (
+                      <button
+                        key={t.state}
+                        type="button"
+                        onClick={() => handleSelectStoreState(s.storeCode, t.state)}
+                        title={`Xem ${t.count} đơn ${t.label} của ${s.storeCode} (bấm lại để bỏ lọc)`}
+                        className={`rounded py-1 transition cursor-pointer ${t.bg} ${
+                          isActive ? t.ring : ""
+                        }`}
+                      >
+                        <div className={`font-semibold ${t.text}`}>{t.count}</div>
+                        <div className="text-[10px]">{t.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {s.lateWaiting > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectStoreState(s.storeCode, "WAITING")}
+                    className="text-rose-500 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <AlertTriangle size={12} /> {s.lateWaiting} đơn trễ ≥ {summary.stuckDays} ngày
+                    chưa có US tracking
+                  </button>
+                )}
               </div>
-              <div className="grid grid-cols-5 gap-1 text-center">
-                <div className="rounded bg-emerald-500/10 py-1">
-                  <div className="font-semibold text-emerald-500">{s.done}</div>
-                  <div className="text-[10px]">Done</div>
-                </div>
-                <div className="rounded bg-blue-500/10 py-1">
-                  <div className="font-semibold text-blue-500">{s.ready}</div>
-                  <div className="text-[10px]">Ready</div>
-                </div>
-                <div className="rounded bg-amber-500/10 py-1">
-                  <div className="font-semibold text-amber-500">{s.waiting}</div>
-                  <div className="text-[10px]">Waiting</div>
-                </div>
-                <div className="rounded bg-rose-500/10 py-1">
-                  <div className="font-semibold text-rose-500">{s.review}</div>
-                  <div className="text-[10px]">Review</div>
-                </div>
-                <div className="rounded bg-[var(--bg-primary)] py-1">
-                  <div className="font-semibold">{s.skipped}</div>
-                  <div className="text-[10px]">Skipped</div>
-                </div>
-              </div>
-              {s.lateWaiting > 0 && (
-                <div className="text-rose-500 flex items-center gap-1">
-                  <AlertTriangle size={12} /> {s.lateWaiting} đơn trễ ≥ {summary.stuckDays} ngày
-                  chưa có US tracking
-                </div>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -943,7 +1011,10 @@ export function TrackingTab() {
       </div>
 
       {/* Queue Filter + Table */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] overflow-hidden">
+      <div
+        ref={queueSectionRef}
+        className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] overflow-hidden"
+      >
         <div className="p-3 border-b border-[var(--border)] flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search className="w-3.5 h-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1032,7 +1103,10 @@ export function TrackingTab() {
                   </td>
                   <td className="p-2">{q.trackingStatus ?? "—"}</td>
                   <td className="p-2 font-semibold">{q.state}</td>
-                  <td className="p-2 text-[var(--text-secondary)] max-w-xs truncate">
+                  <td
+                    className="p-2 text-[var(--text-secondary)] max-w-sm whitespace-normal break-words"
+                    title={q.note ?? ""}
+                  >
                     {q.note ?? ""}
                   </td>
                 </tr>

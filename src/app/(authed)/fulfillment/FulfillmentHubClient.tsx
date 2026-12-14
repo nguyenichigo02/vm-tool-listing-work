@@ -918,6 +918,7 @@ export default function FulfillmentHubClient({
                   );
                   const mergedIntoCode =
                     orderItems
+                      .filter((i) => !i.mergedFromOrderCode)
                       .map((i) => extractMergedIntoOrderCode(i.factoryNote))
                       .find(Boolean) ?? null;
 
@@ -1148,7 +1149,30 @@ export default function FulfillmentHubClient({
                                         </span>
                                       );
                                     })()}
+                                    {item.mergedFromOrderCode && (
+                                      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-200">
+                                        <span>
+                                          Order ID: {item.mergedFromOrderCode.replace(/^#/, "")}
+                                        </span>
+                                        {item.mergedFromOrderId && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void handleUnmergeOrder(
+                                                item.mergedFromOrderId as string,
+                                                item.mergedFromOrderCode as string,
+                                              )
+                                            }
+                                            title={`Bỏ gộp đơn ${item.mergedFromOrderCode} ra khỏi ${order.orderCode}`}
+                                            className="ml-0.5 rounded hover:bg-rose-200/70 hover:text-rose-700 p-0.5 transition cursor-pointer"
+                                          >
+                                            <Unlink size={10} />
+                                          </button>
+                                        )}
+                                      </span>
+                                    )}
                                     {(() => {
+                                      if (item.mergedFromOrderCode) return null;
                                       const itemMergedInto = extractMergedIntoOrderCode(
                                         item.factoryNote,
                                       );
