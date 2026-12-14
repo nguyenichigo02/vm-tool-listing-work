@@ -37,6 +37,7 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
   it("parses order codes, order numbers, and reship suffixes", () => {
     expect(normalizeOrderCode("#TM38389")).toBe("TM38389");
     expect(extractOrderNumberInt("#TLL3109r")).toBe(3109);
+    expect(extractOrderNumberInt("19831287.39307")).toBe(39307);
     expect(isReshipOrderCode("#TLL3109r")).toBe(true);
     expect(isReshipOrderCode("TM28643re")).toBe(true);
     expect(isReshipOrderCode("#TEELOVE147-2")).toBe(true);
