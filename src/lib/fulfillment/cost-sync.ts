@@ -2365,6 +2365,45 @@ function normalizeMerchizeRefCode(raw: string): string {
  * reference/external order codes (e.g. "#TM39329*" -> "TM39329") so direct
  * Merchize orders match their parent Shopify order in FFM Master.
  */
+/**
+ * Detects when a Merchize Direct API invoice is actually the Merchize-side mirror of an
+ * InkHub-fulfilled part of the same Shopify order (e.g. #TM39182 has 2 shirts via InkHub
+ * totalling $25.67 + 1 manual Suncatcher via Merchize RG-33763-42579 for $11.13).
+ * If the parent order already has InkHub-costed non-Merchize items whose total equals this
+ * Merchize invoice's total (within $0.02), drop this duplicate invoice so it NEVER overwrites
+ * the real Merchize item's cost or double-counts the InkHub shirts!
+ */
+export function isMerchizeInvoiceDuplicateOfInkhub(params: {
+  orderCodeNorm: string;
+  invoiceTotal: number | null;
+  allOrderItems: Array<{
+    status: FfmItemStatus;
+    factoryCode: string | null;
+    costSource: string | null;
+    totalCost: unknown;
+  }>;
+}): boolean {
+  const { orderCodeNorm, invoiceTotal, allOrderItems } = params;
+  if (isMerchizeOrderCode(orderCodeNorm)) return false;
+  if (invoiceTotal === null || invoiceTotal <= 0) return false;
+
+  const inkhubOtherTotal = allOrderItems
+    .filter(
+      (it) =>
+        it.status !== FfmItemStatus.CANCELLED &&
+        it.factoryCode !== null &&
+        it.factoryCode !== "MERCHIZE" &&
+        it.costSource === "INKHUB" &&
+        it.totalCost !== null &&
+        it.totalCost !== undefined &&
+        Number(it.totalCost) > 0,
+    )
+    .reduce((sum, it) => sum + Number(it.totalCost), 0);
+
+  if (inkhubOtherTotal <= 0) return false;
+  return Math.abs(inkhubOtherTotal - invoiceTotal) < 0.02;
+}
+
 export function extractMerchizeOrderIdentifiers(mo: JsonRecord): MerchizeOrderIdentifiers {
   const meta = asRec(mo.metadata);
   const merchizeCode = asStr(mo.code ?? mo.order_number ?? mo.order_code);
@@ -2995,6 +3034,15 @@ export async function syncMerchizeCostsFromApi(params: {
 
       const ordersMatchedByActiveMerchize = new Set<string>();
 
+      // Pre-resolve each active Merchize invoice to its parent order and filter out any
+      // Merchize-side mirror of an InkHub-fulfilled part of the same order (e.g. #TM39182
+      // where InkHub already billed $25.67 for 2 shirts, while RG-33763-42579 is $11.13 for the Suncatcher).
+      const resolvedActiveInvoices: Array<{
+        mo: JsonRecord;
+        merchizeCode: string;
+        matchedItems: typeof candidates;
+      }> = [];
+
       for (const mo of activeMerchizeOrders) {
         const { merchizeCode, matchCodes } = extractMerchizeOrderIdentifiers(mo);
 
@@ -3030,6 +3078,25 @@ export async function syncMerchizeCostsFromApi(params: {
 
         if (!matchedItems || matchedItems.length === 0) continue;
 
+        const targetOrder = matchedItems[0].order;
+        const costs = extractMerchizeOrderCosts(mo);
+        if (
+          isMerchizeInvoiceDuplicateOfInkhub({
+            orderCodeNorm: targetOrder.orderCodeNorm,
+            invoiceTotal: costs.total,
+            allOrderItems: targetOrder.items,
+          })
+        ) {
+          // Record this duplicate Merchize code so any previously stamped duplicate Order ID tag
+          // on the real Merchize item is stripped automatically during self-healing.
+          if (merchizeCode) cancelledMerchizeCodes.add(merchizeCode.toUpperCase());
+          continue;
+        }
+
+        resolvedActiveInvoices.push({ mo, merchizeCode, matchedItems });
+      }
+
+      for (const { mo, merchizeCode, matchedItems } of resolvedActiveInvoices) {
         const targetOrder = matchedItems[0].order;
         const targetItems = selectMerchizeTargetItems({
           orderCodeNorm: targetOrder.orderCodeNorm,

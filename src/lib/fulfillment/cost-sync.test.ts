@@ -11,6 +11,7 @@ import {
   extractMerchizeTracking,
   extractMergedIntoOrderNorm,
   isInkhubOrderFulfilledStatus,
+  isMerchizeInvoiceDuplicateOfInkhub,
   isMerchizeOrderCancelled,
   isMerchizeOrderFulfilled,
   isOpenSplitTargetItem,
@@ -1004,5 +1005,46 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
 
     expect(res.matchedIds).toEqual([]);
     expect([...res.reclaimedIds]).toEqual([]);
+  });
+
+  it("drops InkHub-duplicate Merchize invoice ($25.67) on #TM39182 while keeping real Merchize Suncatcher invoice ($11.13 RG-33763-42579)", () => {
+    const allItems = [
+      {
+        status: FfmItemStatus.TRACKING_UPDATED,
+        factoryCode: "PRINTIFY",
+        costSource: "INKHUB",
+        totalCost: 12.84,
+      },
+      {
+        status: FfmItemStatus.TRACKING_UPDATED,
+        factoryCode: "PRINTIFY",
+        costSource: "INKHUB",
+        totalCost: 12.83,
+      },
+      {
+        status: FfmItemStatus.TRACKING_UPDATED,
+        factoryCode: "MERCHIZE",
+        costSource: "MERCHIZE_API",
+        totalCost: 25.67,
+      },
+    ];
+
+    // $25.67 equals Printify/InkHub sum ($12.84 + $12.83) -> DUPLICATE, must be dropped!
+    expect(
+      isMerchizeInvoiceDuplicateOfInkhub({
+        orderCodeNorm: "TM39182",
+        invoiceTotal: 25.67,
+        allOrderItems: allItems,
+      }),
+    ).toBe(true);
+
+    // $11.13 is the real RG-33763-42579 Suncatcher cost -> KEPT!
+    expect(
+      isMerchizeInvoiceDuplicateOfInkhub({
+        orderCodeNorm: "TM39182",
+        invoiceTotal: 11.13,
+        allOrderItems: allItems,
+      }),
+    ).toBe(false);
   });
 });
