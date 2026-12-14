@@ -108,6 +108,12 @@ export interface MailboxSyncDeps {
     lastCommittedUid: bigint;
     limit?: number | null;
     oldestFirst?: boolean;
+  }): Promise<{ uidValidity: bigint; messages: GmailMessageMetadata[]; recentInboxUids?: bigint[] }>;
+  findMissingInboxUids?(input: { mailboxId: string; uids: bigint[] }): Promise<bigint[]>;
+  fetchInboxByUids?(input: {
+    email: string;
+    appPassword: string;
+    uids: bigint[];
   }): Promise<{ uidValidity: bigint; messages: GmailMessageMetadata[] }>;
   scanSent?(input: {
     email: string;
@@ -618,6 +624,50 @@ export async function syncMailbox(
         `[MailboxSync] inbox_rescanned mailboxId=${mailbox.id} reason=uid_validity_changed messages=${scan.messages.length} uidValidity=${scan.uidValidity}`,
       );
     }
+    if (
+      scan.recentInboxUids &&
+      scan.recentInboxUids.length > 0 &&
+      effectiveLastCommittedUid > BigInt(0) &&
+      deps.findMissingInboxUids &&
+      deps.fetchInboxByUids
+    ) {
+      const candidateUids = scan.recentInboxUids.filter((uid) => uid <= effectiveLastCommittedUid);
+      if (candidateUids.length > 0) {
+        try {
+          const missingUids = await deps.findMissingInboxUids({
+            mailboxId: mailbox.id,
+            uids: candidateUids,
+          });
+          if (missingUids.length > 0) {
+            const toFetch = missingUids.slice(-20);
+            const healed = await deps.fetchInboxByUids({
+              email: mailbox.email,
+              appPassword,
+              uids: toFetch,
+            });
+            if (healed.messages.length > 0) {
+              const seenIds = new Set(scan.messages.map((message) => message.gmailMessageId));
+              const merged = [...scan.messages];
+              for (const message of healed.messages) {
+                if (!seenIds.has(message.gmailMessageId)) {
+                  seenIds.add(message.gmailMessageId);
+                  merged.push(message);
+                }
+              }
+              merged.sort((left, right) => Number(left.uid - right.uid));
+              scan = { ...scan, messages: merged };
+            }
+            console.log(
+              `[MailboxSync] inbox_gap_healed mailboxId=${mailbox.id} missing=${missingUids.length} fetched=${healed.messages.length}`,
+            );
+          }
+        } catch (error) {
+          console.warn(
+            `[MailboxSync] inbox_gap_heal_failed mailboxId=${mailbox.id} message=${gmailErrorDetails(error).message}`,
+          );
+        }
+      }
+    }
     let sentScan: { uidValidity: bigint; messages: GmailMessageMetadata[] } = {
       uidValidity: scan.uidValidity,
       messages: [],
@@ -1019,6 +1069,27 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
       mailboxIdByEmail.get(email.trim().toLowerCase()) ?? email.trim().toLowerCase(),
       { email, appPassword },
       (adapter) => adapter.scanInbox({ initialSyncAfter, lastCommittedUid, limit, oldestFirst }),
+    ),
+
+  findMissingInboxUids: async ({ mailboxId, uids }) => {
+    if (uids.length === 0) return [];
+    const existing = await prisma.gmailMessageLink.findMany({
+      where: {
+        mailboxId,
+        imapUid: { in: uids },
+        direction: "INBOUND",
+      },
+      select: { imapUid: true },
+    });
+    const existingSet = new Set(existing.map((row) => row.imapUid.toString()));
+    return uids.filter((uid) => !existingSet.has(uid.toString()));
+  },
+
+  fetchInboxByUids: ({ email, appPassword, uids }) =>
+    withRegisteredGmailAdapter(
+      mailboxIdByEmail.get(email.trim().toLowerCase()) ?? email.trim().toLowerCase(),
+      { email, appPassword },
+      (adapter) => adapter.fetchInboxByUids(uids),
     ),
 
   scanSent: ({ email, appPassword, initialSyncAfter, lastCommittedUid, limit, oldestFirst }) =>
@@ -1519,7 +1590,7 @@ export const prismaMailboxSyncDeps: MailboxSyncDeps = {
               });
             }
           }
-          return message.uid;
+          return message.sourceFolder === "INBOX" ? message.uid : null;
         },
         { timeout: MAILBOX_PERSIST_TRANSACTION_TIMEOUT_MS },
       );
