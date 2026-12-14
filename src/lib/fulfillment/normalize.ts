@@ -47,7 +47,12 @@ export function normalizeOrderCode(raw: string | null | undefined): string {
 }
 
 export function extractOrderNumberInt(raw: string | null | undefined): number {
-  const m = String(raw ?? "").match(/(\d+)/);
+  const s = String(raw ?? "").trim();
+  // Printify manual dot-code orders (`19831287.39307`): use the trailing sequence number (`39307`),
+  // not the 8-digit Printify shop ID (`19831287`), so manual orders don't hijack order-number sorting.
+  const dotMatch = s.match(/^\d+\.(\d+)$/);
+  if (dotMatch) return Number(dotMatch[1]);
+  const m = s.match(/(\d+)/);
   return m ? Number(m[1]) : 0;
 }
 

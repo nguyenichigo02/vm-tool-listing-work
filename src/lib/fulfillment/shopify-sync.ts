@@ -158,25 +158,18 @@ export async function previewShopifyFfmSync(params: {
 
   const { client } = await getFfmShopifyClient(params.tenantId, storeCode);
 
-  const [latest, latestShopify] = await Promise.all([
-    prisma.ffmOrder.findFirst({
-      where: { tenantId: params.tenantId, storeCode, orderKind: FfmOrderKind.NORMAL },
-      orderBy: [{ orderNumberInt: "desc" }, { orderDate: "desc" }],
-      select: { orderNumberInt: true, orderDate: true },
-    }),
-    prisma.ffmOrder.findFirst({
-      where: {
-        tenantId: params.tenantId,
-        storeCode,
-        orderKind: FfmOrderKind.NORMAL,
-        shopifyOrderId: { not: null },
-      },
-      orderBy: [{ orderDate: "desc" }, { orderNumberInt: "desc" }],
-      select: { orderDate: true },
-    }),
-  ]);
+  const latestShopify = await prisma.ffmOrder.findFirst({
+    where: {
+      tenantId: params.tenantId,
+      storeCode,
+      orderKind: FfmOrderKind.NORMAL,
+      shopifyOrderId: { not: null },
+    },
+    orderBy: [{ orderDate: "desc" }, { orderNumberInt: "desc" }],
+    select: { orderNumberInt: true, orderDate: true },
+  });
 
-  const lastOrderNumber = latest?.orderNumberInt ?? 0;
+  const lastOrderNumber = latestShopify?.orderNumberInt ?? 0;
   const sinceDate = computeSafeShopifySinceDate({
     latestShopifyOrderDate: latestShopify?.orderDate ?? null,
     fallbackDays: params.fallbackDays,
@@ -188,13 +181,18 @@ export async function previewShopifyFfmSync(params: {
       tenantId: params.tenantId,
       storeCode,
       OR: [
-        { orderDate: { gte: new Date(sinceDate.getTime() - 7 * 24 * 60 * 60 * 1000) } },
-        { orderNumberInt: { gte: Math.max(0, lastOrderNumber - 500) } },
+        { orderDate: { gte: new Date(sinceDate.getTime() - 14 * 24 * 60 * 60 * 1000) } },
+        ...(lastOrderNumber > 0
+          ? [{ orderNumberInt: { gte: Math.max(0, lastOrderNumber - 1000) } }]
+          : []),
       ],
     },
-    select: { orderCodeNorm: true },
+    select: { orderCodeNorm: true, shopifyOrderId: true },
   });
   const existingSet = new Set(existingOrders.map((o) => o.orderCodeNorm));
+  const existingShopifyIds = new Set(
+    existingOrders.map((o) => o.shopifyOrderId).filter((id): id is string => Boolean(id)),
+  );
 
   const queryStr = `created_at:>='${sinceIso}' -status:cancelled`;
   const rows: ShopifySyncPreviewRow[] = [];
@@ -213,11 +211,13 @@ export async function previewShopifyFfmSync(params: {
       if (order.cancelledAt || order.test) continue;
       const orderCodeNorm = normalizeOrderCode(order.name);
       const orderNumberInt = extractOrderNumberInt(order.name);
-      const isAlreadyImported = existingSet.has(orderCodeNorm);
-      const isBelowWatermark =
-        lastOrderNumber > 0 && orderNumberInt > 0 && orderNumberInt <= lastOrderNumber;
+      // Deduplicate strictly by actual DB presence (`orderCodeNorm` or `shopifyOrderId`),
+      // NEVER by `orderNumberInt <= lastOrderNumber` — otherwise any non-Shopify order
+      // with a larger integer (e.g. RN-98636-48336 = 98636 or 19831287.39307 = 19831287)
+      // poisons the watermark and permanently blocks all new Shopify orders!
+      const isAlreadyImported = existingSet.has(orderCodeNorm) || existingShopifyIds.has(order.id);
 
-      if (isAlreadyImported || isBelowWatermark) {
+      if (isAlreadyImported) {
         consecutiveOld += 1;
         continue;
       }
@@ -272,7 +272,7 @@ export async function previewShopifyFfmSync(params: {
       }
     }
 
-    if (consecutiveOld >= 25) break;
+    if (consecutiveOld >= 50) break;
     if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) break;
     cursor = data.orders.pageInfo.endCursor;
   }
