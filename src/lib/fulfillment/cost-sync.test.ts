@@ -1085,4 +1085,63 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
     expect(res.matchedIds).toEqual(["tm39399-1", "tm39399-2"]);
     expect([...res.reclaimedIds]).toEqual(["tm39399-1", "tm39399-2"]);
   });
+
+  it("drops InkHub->Mechanize mirror invoice ($14.89 RP-84498-77269) on #TLL4667 and protects InkHub-costed shirt from future Merchize Ornament invoices", () => {
+    const allItems = [
+      {
+        id: "tll-shirt-1",
+        parsedTitle: "I Love My Husband T-shirt",
+        factoryCode: "MERCHIZE",
+        status: FfmItemStatus.FF_DONE,
+        costSource: "INKHUB",
+        totalCost: 14.89,
+        factoryNote: null,
+      },
+      {
+        id: "tll-orn-2",
+        parsedTitle: "Year I learn Mahjong Ornament",
+        factoryCode: null,
+        status: FfmItemStatus.NEW,
+        costSource: null,
+        totalCost: null,
+        factoryNote: null,
+      },
+      {
+        id: "tll-orn-3",
+        parsedTitle: "Mahjong Christmas Tree Ornament",
+        factoryCode: null,
+        status: FfmItemStatus.NEW,
+        costSource: null,
+        totalCost: null,
+        factoryNote: null,
+      },
+    ];
+
+    // Mirror invoice $14.89 equals InkHub->Mechanize shirt cost -> DROPPED!
+    expect(
+      isMerchizeInvoiceDuplicateOfInkhub({
+        orderCodeNorm: "TLL4667",
+        invoiceTotal: 14.89,
+        allOrderItems: allItems,
+      }),
+    ).toBe(true);
+
+    // Later real Ornament invoice ($16.50) -> NOT duplicate, and targets ONLY the 2 Ornaments!
+    expect(
+      isMerchizeInvoiceDuplicateOfInkhub({
+        orderCodeNorm: "TLL4667",
+        invoiceTotal: 16.5,
+        allOrderItems: allItems,
+      }),
+    ).toBe(false);
+
+    const targets = selectMerchizeTargetItems({
+      orderCodeNorm: "TLL4667",
+      allOrderItems: allItems,
+      candidateItems: allItems,
+      merchizeCode: "RQ-99999-11111",
+    });
+    expect(targets.map((x) => x.id)).toEqual(["tll-orn-2", "tll-orn-3"]);
+    expect(targets.map((x) => x.id)).not.toContain("tll-shirt-1");
+  });
 });
