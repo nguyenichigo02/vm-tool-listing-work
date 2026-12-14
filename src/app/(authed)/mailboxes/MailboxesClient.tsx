@@ -3975,12 +3975,14 @@ function ConversationDetail({
   const conversationEmailIsMailbox =
     conversationEmail.toLocaleLowerCase("en-US") === mailboxEmail.toLocaleLowerCase("en-US");
   const customerFallbackName =
-    quotedCustomerIdentity?.name ||
     (!conversationEmailIsMailbox ? conversation.fromName?.trim() : "") ||
     (!conversationEmailIsMailbox ? conversationEmail : "") ||
+    quotedCustomerIdentity?.name ||
     displayMailboxIdentity(conversation);
   const customerFallbackEmail =
-    quotedCustomerIdentity?.email || (!conversationEmailIsMailbox ? conversationEmail : "");
+    (!conversationEmailIsMailbox ? conversationEmail : "") ||
+    quotedCustomerIdentity?.email ||
+    "";
   const shouldCollapseMiddleThreads = visibleThreads.length > 4;
   const hiddenMiddleThreads = shouldCollapseMiddleThreads ? visibleThreads.slice(1, -2) : [];
   const displayedThreads =
@@ -4789,18 +4791,31 @@ function extractQuotedEmailIdentity(body: string, contentType: string) {
   const identitySource = isHtmlEmail(contentType, body)
     ? decodeHtmlEntities(
         body
-          .replace(/<a\b[^>]*href=["']mailto:([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi, "$1")
+          .replace(/<a\b[^>]*href=["']mailto:([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi, (_match, raw) => {
+            try {
+              return decodeURIComponent(String(raw));
+            } catch {
+              return String(raw);
+            }
+          })
           .replace(/<[^>]+>/g, " "),
       )
     : body;
   const text = identitySource.replace(/\s+/g, " ").trim();
-  const match = text.match(/([^<>]{1,180})\s*<([^<>@\s]+@[^<>@\s]+)>\s*wrote:/i);
+  const match = text.match(
+    /\bOn\s+[^<>]{4,80}?\s+([^<>]{1,80}?)\s*<([^<>@\s]+@[^<>@\s]+)>\s*wrote:/i,
+  );
   if (!match) return { name: "", email: "" };
+  const email = match[2].trim();
+  if (/(?:^noreply@|^no-reply@|@judge\.me$|@shopify\.com$)/i.test(email)) {
+    return { name: "", email: "" };
+  }
   const name = match[1]
     .replace(/^.*?\bat\s+\d{1,2}:\d{2}\s*(?:AM|PM)\s*/i, "")
-    .replace(/^On\s+.+?,\s*/i, "")
+    .replace(/^.*?\b\d{1,2}:\d{2}\s*(?:AM|PM)\s*/i, "")
+    .replace(/^,\s*/, "")
     .trim();
-  return { name: name || match[2], email: match[2].trim() };
+  return { name: name || email, email };
 }
 
 function RailHeader({ title, action }: { title: string; action?: React.ReactNode }) {
