@@ -429,6 +429,7 @@ export interface InkhubMatchableFfmItem {
   factoryCode: string | null;
   costSource: string | null;
   totalCost?: unknown;
+  trackingNumber?: string | null;
   imageUrl: string | null;
 }
 
@@ -484,6 +485,24 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
     return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
   };
 
+  // Also allow an InkHub order to update an item whose Printer was switched directly on InkHub
+  // (e.g. #TM39399 switched on InkHub from Beeful $14.30 -> Printify $27.10 while still untracked).
+  // NEVER touches MANUAL costs, ROUTED items manually switched on Web, tracked items, or CKF/MERCHIZE.
+  const canUpdateSwitchedInkhubPrinter = (fi: T, inkSkuRaw: string): boolean => {
+    if (
+      fi.status === FfmItemStatus.CANCELLED ||
+      fi.status === FfmItemStatus.ROUTED ||
+      fi.status === FfmItemStatus.TRACKING_UPDATED
+    ) {
+      return false;
+    }
+    if (fi.trackingNumber) return false;
+    if (!inkFactoryCode || !fi.factoryCode || fi.factoryCode === inkFactoryCode) return false;
+    if (NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
+    if (fi.costSource !== "INKHUB") return false;
+    return doesInkhubSkuMatchFfmItem(inkSkuRaw, fi);
+  };
+
   if (inkItems.length > 0 && ffmItems.length > 0) {
     for (let idx = 0; idx < inkItems.length; idx++) {
       const inkIt = inkItems[idx];
@@ -508,7 +527,17 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
         }
       }
 
-      // 2b. Reclaim an apparel item that was previously hijacked by MERCHIZE_API
+      // 2b. Same InkHub order switched Printer on InkHub (e.g. Beeful -> Printify on #TM39399)
+      if (!match) {
+        match = ffmItems.find(
+          (fi) => !matchedSet.has(fi.id) && canUpdateSwitchedInkhubPrinter(fi, inkSkuRaw),
+        );
+        if (match) {
+          reclaimedIds.add(match.id);
+        }
+      }
+
+      // 2c. Reclaim an apparel item that was previously hijacked by MERCHIZE_API
       if (!match) {
         match = ffmItems.find(
           (fi) => !matchedSet.has(fi.id) && canReclaimMisassignedMerchize(fi, inkSkuRaw),
@@ -1651,14 +1680,17 @@ export async function syncInkhubLiveToFfm(params: {
         );
         const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
 
-        // 1. Direct match if a parent item was already merged with this exact split Order ID
+        // 1. Direct match if parent item(s) were already merged with this exact split Order ID
         //    Self-heal impossible time-travel merges (e.g. Nov 25 `19831287.37774` stamped onto Dec 13 `#TM39588`).
-        let parentOrder =
+        const taggedParents =
           normalOrdersWithOpenItems.length > 0
-            ? normalOrdersWithOpenItems.find((o) =>
+            ? normalOrdersWithOpenItems.filter((o) =>
                 o.items.some((it) => Boolean(it.factoryNote?.includes(splitNoteTag))),
               )
-            : undefined;
+            : [];
+        let parentOrder = taggedParents.length === 1 ? taggedParents[0] : undefined;
+        let multiParentCandidates: typeof normalOrdersWithOpenItems =
+          taggedParents.length >= 2 ? taggedParents : [];
 
         if (
           parentOrder &&
@@ -1707,7 +1739,11 @@ export async function syncInkhubLiveToFfm(params: {
 
         // 2. Otherwise match by store + recipient name + zip/phone/address + STRICT time direction,
         //    ranking candidates so repeat customers with multiple orders match the exact right parent.
-        if (!parentOrder && normalOrdersWithOpenItems.length > 0) {
+        if (
+          !parentOrder &&
+          multiParentCandidates.length === 0 &&
+          normalOrdersWithOpenItems.length > 0
+        ) {
           const recipient = extractInkhubRecipient(cand.raw);
           if (recipient.customerName) {
             const matchingParents = normalOrdersWithOpenItems.filter((o) => {
@@ -1720,6 +1756,7 @@ export async function syncInkhubLiveToFfm(params: {
             if (matchingParents.length === 1) {
               parentOrder = matchingParents[0];
             } else if (matchingParents.length > 1) {
+              multiParentCandidates = matchingParents;
               const scoreParent = (o: (typeof matchingParents)[number]): number => {
                 let score = 0;
                 const openIts = o.items.filter(
@@ -2015,6 +2052,149 @@ export async function syncInkhubLiveToFfm(params: {
                     orderKind: FfmOrderKind.MANUAL,
                     orderCodeNorm: splitNorm,
                     id: { not: parentOrder.id },
+                  },
+                });
+              }
+            }
+          }
+        }
+
+        // 2b. Multi-parent combined manual order reconciliation:
+        //     When 1 manual Printify order (e.g. `19831287.39300`, 2 items) fulfills 2+ separate
+        //     same-address Shopify orders (e.g. `#TM39498` Forest Green/M + `#TM39499` Black/S),
+        //     require 100% exact SKU/Color+Size match across those parent orders, split cost once
+        //     across all matched items (zero double-counting), tag `Order ID: 19831287.39300`,
+        //     and delete the redundant standalone MANUAL card.
+        if (!matchedToParent && multiParentCandidates.length >= 2 && inkItems.length >= 2) {
+          const allCandidateItems = multiParentCandidates.flatMap((o) => o.items);
+          const matchedMultiIds = new Set<string>();
+          const multiItemsOrdered: Array<(typeof allCandidateItems)[number]> = [];
+          const multiCostByItemId = new Map<string, AllocatedItemCost>();
+          const multiMockupByItemId = new Map<string, string>();
+
+          for (let idx = 0; idx < inkItems.length; idx++) {
+            const inkIt = inkItems[idx];
+            const inkSkuRaw = asStr(inkIt.SKU ?? inkIt.sku);
+            const lineCost = normalizedCosts.lines[idx];
+            const mockupUrl = extractInkhubItemMockup(inkIt);
+
+            const hit =
+              allCandidateItems.find(
+                (fi) =>
+                  !matchedMultiIds.has(fi.id) &&
+                  !pass1MainTrackingByItemId.has(fi.id) &&
+                  fi.status !== FfmItemStatus.CANCELLED &&
+                  Boolean(fi.factoryNote?.includes(splitNoteTag)) &&
+                  doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
+              ) ??
+              allCandidateItems.find(
+                (fi) =>
+                  !matchedMultiIds.has(fi.id) &&
+                  !pass1MainTrackingByItemId.has(fi.id) &&
+                  isOpenSplitTargetItem(fi, factory?.code) &&
+                  !(
+                    fi.factoryCode &&
+                    factory &&
+                    fi.factoryCode !== factory.code &&
+                    NON_INKHUB_FACTORIES.has(fi.factoryCode)
+                  ) &&
+                  doesInkhubSkuMatchFfmItem(inkSkuRaw, fi),
+              );
+
+            if (hit) {
+              matchedMultiIds.add(hit.id);
+              multiItemsOrdered.push(hit);
+              if (mockupUrl && !hit.imageUrl) {
+                multiMockupByItemId.set(hit.id, mockupUrl);
+              }
+              if (lineCost && lineCost.totalCents !== null) {
+                multiCostByItemId.set(hit.id, {
+                  base: centsToDollars(lineCost.fulfillmentCents),
+                  ship: centsToDollars(lineCost.shippingCents),
+                  total: centsToDollars(lineCost.totalCents),
+                });
+              }
+            }
+          }
+
+          if (multiItemsOrdered.length === inkItems.length) {
+            matchedToParent = true;
+            reconcileInkhubLineCosts({
+              matchedIds: multiItemsOrdered.map((x) => x.id),
+              inkItemCount: inkItems.length,
+              lineCostByItemId: multiCostByItemId,
+              orderTotalCents: normalizedCosts.totalCents,
+              orderFulfillmentCents: normalizedCosts.fulfillmentCents,
+              orderShippingCents: normalizedCosts.shippingCents,
+            });
+
+            for (const item of multiItemsOrdered) {
+              const nextStatus =
+                tracking || item.trackingNumber || item.status === FfmItemStatus.TRACKING_UPDATED
+                  ? FfmItemStatus.TRACKING_UPDATED
+                  : isDone
+                    ? FfmItemStatus.FF_DONE
+                    : factory && item.status === FfmItemStatus.NEW
+                      ? FfmItemStatus.ROUTED
+                      : item.status;
+              const cost = multiCostByItemId.get(item.id);
+              const mockupUrl = multiMockupByItemId.get(item.id);
+              const cleanedOldNote = stripMissingItemSyncNote(item.factoryNote) ?? "";
+              const nextNote = cleanedOldNote.includes(splitNoteTag)
+                ? cleanedOldNote
+                : cleanedOldNote
+                  ? `${splitNoteTag} | ${cleanedOldNote}`
+                  : splitNoteTag;
+
+              await prisma.ffmOrderItem.update({
+                where: { id: item.id },
+                data: {
+                  ...(factory ? { factoryId: factory.id, factoryCode: factory.code } : {}),
+                  status: nextStatus,
+                  ...(tracking && tracking !== item.trackingNumber
+                    ? { trackingNumber: tracking }
+                    : {}),
+                  ...(mockupUrl && !item.imageUrl ? { imageUrl: mockupUrl } : {}),
+                  ...(cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL"
+                    ? {
+                        baseCost: cost.base,
+                        shippingCost: cost.ship,
+                        totalCost: cost.total,
+                        costSource: "INKHUB",
+                        costUpdatedAt: new Date(),
+                      }
+                    : {}),
+                  issueTag: null,
+                  factoryNote: nextNote,
+                  updatedBy: params.userId,
+                  version: { increment: 1 },
+                },
+              });
+
+              if (factory) {
+                item.factoryId = factory.id;
+                item.factoryCode = factory.code;
+              }
+              item.status = nextStatus;
+              item.issueTag = null;
+              item.factoryNote = nextNote;
+              itemsUpdated += 1;
+              if (cost && cost.total !== null && cost.total > 0 && item.costSource !== "MANUAL") {
+                costsUpdated += 1;
+              }
+            }
+
+            if (cand.isManualDotOrder) {
+              const splitNorm = normalizeOrderCode(cand.primaryCode);
+              const parentIds = multiParentCandidates.map((p) => p.id);
+              if (splitNorm) {
+                await prisma.ffmOrder.deleteMany({
+                  where: {
+                    tenantId: params.tenantId,
+                    storeCode: multiParentCandidates[0].storeCode,
+                    orderKind: FfmOrderKind.MANUAL,
+                    orderCodeNorm: splitNorm,
+                    id: { notIn: parentIds },
                   },
                 });
               }
@@ -3418,10 +3598,11 @@ export async function mergeSplitManualOrdersIntoParents(params: {
 
     // 2. Fallback: same store + same normalized customerName + strict time direction (manual >= parent)
     let matchedViaFallback = false;
+    let multiParentsForManual: typeof normalOrders = [];
     if (!parent) {
       const manualCust = normText(manual.customerName);
       if (manualCust && manualCust !== "unknown") {
-        parent = normalOrders.find((ord) => {
+        const eligibleParents = normalOrders.filter((ord) => {
           if (ord.storeCode !== manual.storeCode) return false;
           if (!isSameNameOrMiddleInitial(manualCust, normText(ord.customerName))) return false;
           if (
@@ -3431,50 +3612,76 @@ export async function mergeSplitManualOrdersIntoParents(params: {
           }
           return ord.items.some((it) => isMergeTargetItem(it, manual.orderCode));
         });
-        if (parent) matchedViaFallback = true;
+        if (eligibleParents.length === 1) {
+          parent = eligibleParents[0];
+          matchedViaFallback = true;
+        } else if (eligibleParents.length >= 2) {
+          parent = eligibleParents[0];
+          multiParentsForManual = eligibleParents;
+          matchedViaFallback = true;
+        }
       }
     }
 
     if (!parent) continue;
 
-    const matchedPairs: Array<{
-      manualItem: (typeof activeManualItems)[number];
-      parentItem: (typeof parent.items)[number];
-    }> = [];
-    const usedParentItemIds = new Set<string>();
+    const matchItemsAgainstPool = (pool: Array<(typeof parent.items)[number]>) => {
+      const pairs: Array<{
+        manualItem: (typeof activeManualItems)[number];
+        parentItem: (typeof parent.items)[number];
+      }> = [];
+      const usedIds = new Set<string>();
 
-    for (const mItem of activeManualItems) {
-      const mTitle = normText(mItem.parsedTitle);
-      const mSize = normalizeSizeKey(mItem.size);
+      for (const mItem of activeManualItems) {
+        const mTitle = normText(mItem.parsedTitle);
+        const mSize = normalizeSizeKey(mItem.size);
 
-      const candidate =
-        parent.items.find(
-          (pItem) =>
-            !usedParentItemIds.has(pItem.id) &&
-            pItem.status !== FfmItemStatus.CANCELLED &&
-            Boolean(pItem.factoryNote?.includes(exactSplitTag)),
-        ) ??
-        parent.items.find((pItem) => {
-          if (usedParentItemIds.has(pItem.id)) return false;
-          if (!isMergeTargetItem(pItem, manual.orderCode)) return false;
-          const titleSame = Boolean(mTitle && normText(pItem.parsedTitle) === mTitle);
-          const colorSame = !mItem.color || !pItem.color || isColorMatch(mItem.color, pItem.color);
-          const sizeSame = !mSize || !pItem.size || normalizeSizeKey(pItem.size) === mSize;
-          return titleSame && colorSame && sizeSame;
-        }) ??
-        parent.items.find((pItem) => {
-          if (usedParentItemIds.has(pItem.id)) return false;
-          if (!isMergeTargetItem(pItem, manual.orderCode)) return false;
-          const colorSame = Boolean(
-            mItem.color && pItem.color && isColorMatch(mItem.color, pItem.color),
-          );
-          const sizeSame = Boolean(mSize && pItem.size && normalizeSizeKey(pItem.size) === mSize);
-          return colorSame && sizeSame;
-        });
+        const candidate =
+          pool.find(
+            (pItem) =>
+              !usedIds.has(pItem.id) &&
+              pItem.status !== FfmItemStatus.CANCELLED &&
+              Boolean(pItem.factoryNote?.includes(exactSplitTag)),
+          ) ??
+          pool.find((pItem) => {
+            if (usedIds.has(pItem.id)) return false;
+            if (!isMergeTargetItem(pItem, manual.orderCode)) return false;
+            const titleSame = Boolean(mTitle && normText(pItem.parsedTitle) === mTitle);
+            const colorSame =
+              !mItem.color || !pItem.color || isColorMatch(mItem.color, pItem.color);
+            const sizeSame = !mSize || !pItem.size || normalizeSizeKey(pItem.size) === mSize;
+            return titleSame && colorSame && sizeSame;
+          }) ??
+          pool.find((pItem) => {
+            if (usedIds.has(pItem.id)) return false;
+            if (!isMergeTargetItem(pItem, manual.orderCode)) return false;
+            const colorSame = Boolean(
+              mItem.color && pItem.color && isColorMatch(mItem.color, pItem.color),
+            );
+            const sizeSame = Boolean(mSize && pItem.size && normalizeSizeKey(pItem.size) === mSize);
+            return colorSame && sizeSame;
+          });
 
-      if (candidate) {
-        usedParentItemIds.add(candidate.id);
-        matchedPairs.push({ manualItem: mItem, parentItem: candidate });
+        if (candidate) {
+          usedIds.add(candidate.id);
+          pairs.push({ manualItem: mItem, parentItem: candidate });
+        }
+      }
+      return pairs;
+    };
+
+    let matchedPairs = matchItemsAgainstPool(parent.items);
+    // If 1 multi-item MANUAL order (e.g. 19831287.39300) spans 2+ same-address Shopify orders
+    // (e.g. #TM39498 + #TM39499), try matching 100% of its items across all eligible parents!
+    if (
+      matchedViaFallback &&
+      multiParentsForManual.length >= 2 &&
+      activeManualItems.length >= 2 &&
+      matchedPairs.length < activeManualItems.length
+    ) {
+      const multiPairs = matchItemsAgainstPool(multiParentsForManual.flatMap((o) => o.items));
+      if (multiPairs.length === activeManualItems.length) {
+        matchedPairs = multiPairs;
       }
     }
 
