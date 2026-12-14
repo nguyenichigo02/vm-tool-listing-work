@@ -1,6 +1,7 @@
 import { FfmItemStatus, FfmOrderKind } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import {
+  buildMergedIntoTag,
   doesInkhubSkuMatchFfmItem,
   extractInkhubOrderCodes,
   extractInkhubRecipient,
@@ -8,17 +9,20 @@ import {
   extractMerchizeOrderIdentifiers,
   extractMerchizeRecipient,
   extractMerchizeTracking,
+  extractMergedIntoOrderNorm,
   isInkhubOrderFulfilledStatus,
   isMerchizeOrderCancelled,
   isMerchizeOrderFulfilled,
   isOpenSplitTargetItem,
   isSameRecipientForSplitOrder,
   matchInkhubItemsToFfmItems,
+  matchLeftoverInkhubItemsToSiblingOrders,
   reconcileInkhubLineCosts,
   resolveMerchizeOrdersListUrl,
   selectBestFfmOrderForInkhub,
   selectMerchizeTargetItems,
   stripMerchizeOrderIdTags,
+  stripMergedIntoTag,
   stripMissingItemSyncNote,
 } from "./cost-sync";
 
@@ -734,5 +738,217 @@ describe("Merchize cancelled & replacement order detection across all stores", (
       external_number: "TLL3109rs",
     });
     expect(tllReplace.matchCodes).toContain("TLL3109");
+  });
+});
+
+describe("same-address combined order reconciliation (e.g. #TM39575 merged into #TM39572)", () => {
+  it("parses, builds, and strips 'Gộp vào: #TM39572' tags cleanly", () => {
+    expect(buildMergedIntoTag("#TM39572")).toBe("Gộp vào: #TM39572");
+    expect(buildMergedIntoTag("TM39572")).toBe("Gộp vào: #TM39572");
+    expect(extractMergedIntoOrderNorm("Gộp vào: #TM39572 | Note khác")).toBe("TM39572");
+    expect(stripMergedIntoTag("Gộp vào: #TM39572 | Note khác")).toBe("Note khác");
+    expect(stripMergedIntoTag("Gộp vào: #TM39572")).toBeNull();
+  });
+
+  it("auto-matches leftover InkHub item (18500-BLACK-XL) from #TM39572 onto same-address #TM39575 and splits combined cost without double-counting", () => {
+    const orderDate = new Date("2026-12-13T13:20:00Z");
+    const mainOrder = {
+      id: "ord-39572",
+      storeCode: "TM",
+      orderCode: "#TM39572",
+      orderCodeNorm: "TM39572",
+      orderKind: FfmOrderKind.NORMAL,
+      orderDate,
+      customerName: "Karen Priestley",
+      zip: "01749",
+      phone: null,
+      address1: "123 Main St",
+      items: [
+        {
+          id: "t1",
+          sku: "18360219174558965595",
+          color: "White",
+          size: "XL",
+          parsedTitle: "Minimalist Sewing T-shirt",
+          status: FfmItemStatus.NEW,
+          factoryCode: null,
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+          factoryNote: null,
+          trackingNumber: null,
+        },
+        {
+          id: "t2",
+          sku: "13730969284805506577",
+          color: "Dark Grey Heather",
+          size: "XL",
+          parsedTitle: "Dream World Quilting T-shirt",
+          status: FfmItemStatus.NEW,
+          factoryCode: null,
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+          factoryNote: null,
+          trackingNumber: null,
+        },
+        {
+          id: "t3",
+          sku: "21870476798899694928",
+          color: "Heather Mauve",
+          size: "XL",
+          parsedTitle: "Quilting Feeds My Soul T-shirt",
+          status: FfmItemStatus.NEW,
+          factoryCode: null,
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+          factoryNote: null,
+          trackingNumber: null,
+        },
+      ],
+    };
+
+    const siblingOrder = {
+      id: "ord-39575",
+      storeCode: "TM",
+      orderCode: "#TM39575",
+      orderCodeNorm: "TM39575",
+      orderKind: FfmOrderKind.NORMAL,
+      orderDate: new Date("2026-12-13T15:10:00Z"),
+      customerName: "Karen Priestley",
+      zip: "01749-1234",
+      phone: null,
+      address1: "123 Main St",
+      items: [
+        {
+          id: "h4",
+          sku: "21237734443433461707",
+          color: "Black",
+          size: "XL",
+          parsedTitle: "Apparently I Like Quilting Hoodie",
+          status: FfmItemStatus.NEW,
+          factoryCode: null,
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+          factoryNote: null,
+          trackingNumber: null,
+        },
+      ],
+    };
+
+    const inkItems = [
+      { SKU: "3001-WHITE-XL" },
+      { SKU: "3001-DARK GREY HEATHER-XL" },
+      { SKU: "3001-HEATHER MAUVE-XL" },
+      { SKU: "18500-BLACK-XL" },
+    ];
+
+    const mainRes = matchInkhubItemsToFfmItems({
+      inkItems,
+      ffmItems: mainOrder.items,
+      inkFactoryCode: "PRINTIFY",
+    });
+    expect(mainRes.matchedIds).toEqual(["t1", "t2", "t3"]);
+
+    const sibMatches = matchLeftoverInkhubItemsToSiblingOrders({
+      mainOrder,
+      inkRecipient: {
+        customerName: "karen priestley",
+        zip5: "01749",
+        phoneDigits: "",
+        address1: "123 main st",
+      },
+      inkItems,
+      usedInkIndices: new Set(mainRes.inkIndexByItemId.values()),
+      siblingOrders: [mainOrder, siblingOrder],
+      inkFactoryCode: "PRINTIFY",
+    });
+
+    expect(sibMatches).toHaveLength(1);
+    expect(sibMatches[0].siblingOrder.id).toBe("ord-39575");
+    expect(sibMatches[0].item.id).toBe("h4");
+    expect(sibMatches[0].inkIdx).toBe(3);
+
+    // Combined cost allocation across all 4 items equals exact $52.00 InkHub total
+    const costMap = new Map<
+      string,
+      { base: number | null; ship: number | null; total: number | null }
+    >();
+    reconcileInkhubLineCosts({
+      matchedIds: [...mainRes.matchedIds, sibMatches[0].item.id],
+      inkItemCount: inkItems.length,
+      lineCostByItemId: costMap,
+      orderTotalCents: 5200,
+      orderFulfillmentCents: 4400,
+      orderShippingCents: 800,
+    });
+    const combinedSum = ["t1", "t2", "t3", "h4"].reduce(
+      (s, id) => s + Math.round((costMap.get(id)?.total ?? 0) * 100),
+      0,
+    );
+    expect(combinedSum).toBe(5200);
+  });
+
+  it("matches explicitly tagged 'Gộp vào: #TM39572' sibling even if size changed on Printify", () => {
+    const mainOrder = {
+      id: "ord-39572",
+      storeCode: "TM",
+      orderCode: "#TM39572",
+      orderCodeNorm: "TM39572",
+      orderKind: FfmOrderKind.NORMAL,
+      orderDate: new Date("2026-12-13T13:20:00Z"),
+      customerName: "Karen Priestley",
+      zip: "01749",
+      phone: null,
+      address1: "123 Main St",
+      items: [],
+    };
+    const siblingOrder = {
+      id: "ord-39575",
+      storeCode: "TM",
+      orderCode: "#TM39575",
+      orderCodeNorm: "TM39575",
+      orderKind: FfmOrderKind.NORMAL,
+      orderDate: new Date("2026-12-13T15:10:00Z"),
+      customerName: "Karen Priestley",
+      zip: "01749",
+      phone: null,
+      address1: "123 Main St",
+      items: [
+        {
+          id: "h4",
+          sku: "21237734443433461707",
+          color: "Black",
+          size: "XL",
+          parsedTitle: "Apparently I Like Quilting Hoodie",
+          status: FfmItemStatus.ROUTED,
+          factoryCode: null,
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+          factoryNote: "Gộp vào: #TM39572",
+          trackingNumber: null,
+        },
+      ],
+    };
+
+    const sibMatches = matchLeftoverInkhubItemsToSiblingOrders({
+      mainOrder,
+      inkRecipient: {
+        customerName: "karen priestley",
+        zip5: "01749",
+        phoneDigits: "",
+        address1: "",
+      },
+      inkItems: [{ SKU: "18500-BLACK-2XL" }],
+      usedInkIndices: new Set(),
+      siblingOrders: [mainOrder, siblingOrder],
+      inkFactoryCode: "PRINTIFY",
+    });
+
+    expect(sibMatches).toHaveLength(1);
+    expect(sibMatches[0].item.id).toBe("h4");
   });
 });
