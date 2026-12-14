@@ -149,6 +149,22 @@ export function isStandardApparelItem(item: { parsedTitle: string }): boolean {
   return STANDARD_APPAREL_RE.test(title) && !MERCHIZE_SPECIALTY_RE.test(title);
 }
 
+/**
+ * A manual/split order can ONLY fulfill a Shopify parent order that was placed
+ * ON OR BEFORE the split order was created (allowing -1.5 days for timezone skew).
+ * Prevents an older repeat-customer split order (e.g. Nov 25 `19831287.37774`) from
+ * ever attaching to a future Shopify order (e.g. Dec 13 `#TM39588`).
+ */
+export function isSplitOrderDateCompatible(
+  splitOrderDateMs: number,
+  parentOrderDateMs: number,
+  maxAfterDays = 21,
+): boolean {
+  if (!Number.isFinite(splitOrderDateMs) || !Number.isFinite(parentOrderDateMs)) return true;
+  const deltaDays = (splitOrderDateMs - parentOrderDateMs) / (24 * 60 * 60 * 1000);
+  return deltaDays >= -1.5 && deltaDays <= maxAfterDays;
+}
+
 export function buildMergedIntoTag(orderCode: string): string {
   const clean = orderCode.trim().replace(/^#/, "");
   return `Gộp vào: #${clean}`;
@@ -1553,14 +1569,7 @@ export async function syncInkhubLiveToFfm(params: {
       for (const cand of splitCandidates) {
         const splitNoteTag = `Order ID: ${cand.primaryCode}`;
         let matchedToParent = false;
-
-        // 1. Direct match if a parent item was already merged with this exact split Order ID
-        let parentOrder =
-          normalOrdersWithOpenItems.length > 0
-            ? normalOrdersWithOpenItems.find((o) =>
-                o.items.some((it) => Boolean(it.factoryNote?.includes(splitNoteTag))),
-              )
-            : undefined;
+        let wasExplicitlyTaggedParent = false;
 
         const printerRaw = extractInkhubPrinter(cand.raw);
         const factory = resolveFactory(printerRaw, factories);
@@ -1568,25 +1577,74 @@ export async function syncInkhubLiveToFfm(params: {
         const isDone = isInkhubOrderFulfilledStatus(cand.statusRaw) || Boolean(tracking);
         const normalizedCosts = normalizeInkhubOrderCosts(cand.raw);
         const inkItems = Array.isArray(cand.raw.items) ? (cand.raw.items as JsonRecord[]) : [];
+        const inkCreatedRaw = asStr(
+          cand.raw.printifyCreated ?? cand.raw.createdAt ?? cand.raw.updatedAt,
+        );
+        const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
 
-        // 2. Otherwise match by store + recipient name + zip/phone/address + date window,
+        // 1. Direct match if a parent item was already merged with this exact split Order ID
+        //    Self-heal impossible time-travel merges (e.g. Nov 25 `19831287.37774` stamped onto Dec 13 `#TM39588`).
+        let parentOrder =
+          normalOrdersWithOpenItems.length > 0
+            ? normalOrdersWithOpenItems.find((o) =>
+                o.items.some((it) => Boolean(it.factoryNote?.includes(splitNoteTag))),
+              )
+            : undefined;
+
+        if (
+          parentOrder &&
+          Number.isFinite(inkDateMs) &&
+          (inkDateMs - parentOrder.orderDate.getTime()) / (24 * 60 * 60 * 1000) < -1.5
+        ) {
+          const escapedTag = splitNoteTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          for (const badItem of parentOrder.items) {
+            if (!badItem.factoryNote?.includes(splitNoteTag)) continue;
+            if (badItem.costSource === "MANUAL") continue;
+            const cleanedNote = (badItem.factoryNote ?? "")
+              .replace(new RegExp(`(?:^|\\s*\\|\\s*)${escapedTag}(?=\\s*\\||$)`, "g"), "")
+              .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+              .replace(/\s*\|\s*\|\s*/g, " | ")
+              .trim();
+            await prisma.ffmOrderItem.update({
+              where: { id: badItem.id },
+              data: {
+                factoryId: null,
+                factoryCode: null,
+                status: FfmItemStatus.NEW,
+                trackingNumber: null,
+                baseCost: null,
+                shippingCost: null,
+                totalCost: null,
+                costSource: null,
+                costUpdatedAt: null,
+                factoryNote: cleanedNote || null,
+                updatedBy: params.userId,
+                version: { increment: 1 },
+              },
+            });
+            badItem.factoryId = null;
+            badItem.factoryCode = null;
+            badItem.status = FfmItemStatus.NEW;
+            badItem.trackingNumber = null;
+            badItem.totalCost = null;
+            badItem.costSource = null;
+            badItem.factoryNote = cleanedNote || null;
+            itemsUpdated += 1;
+          }
+          parentOrder = undefined;
+        } else if (parentOrder) {
+          wasExplicitlyTaggedParent = true;
+        }
+
+        // 2. Otherwise match by store + recipient name + zip/phone/address + STRICT time direction,
         //    ranking candidates so repeat customers with multiple orders match the exact right parent.
         if (!parentOrder && normalOrdersWithOpenItems.length > 0) {
           const recipient = extractInkhubRecipient(cand.raw);
           if (recipient.customerName) {
-            const inkCreatedRaw = asStr(
-              cand.raw.printifyCreated ?? cand.raw.createdAt ?? cand.raw.updatedAt,
-            );
-            const inkDateMs = inkCreatedRaw ? new Date(inkCreatedRaw).getTime() : Number.NaN;
-
             const matchingParents = normalOrdersWithOpenItems.filter((o) => {
               if (cand.mappedStore && o.storeCode !== cand.mappedStore) return false;
               if (!isSameRecipientForSplitOrder(recipient, o)) return false;
-              if (Number.isFinite(inkDateMs)) {
-                const diffDays =
-                  Math.abs(inkDateMs - o.orderDate.getTime()) / (24 * 60 * 60 * 1000);
-                if (diffDays > 21) return false;
-              }
+              if (!isSplitOrderDateCompatible(inkDateMs, o.orderDate.getTime(), 21)) return false;
               return o.items.some((it) => isOpenSplitTargetItem(it, factory?.code));
             });
 
@@ -1791,7 +1849,15 @@ export async function syncInkhubLiveToFfm(params: {
             }
           }
 
-          if (matchedParentItemIds.size > 0) {
+          // Require ALL items of a multi-item split order to match when auto-matching by recipient
+          // (prevents a 2-item split order from partially hijacking 1 coincidental Color/Size item
+          // on a different order of a repeat customer).
+          const isFullAutoMatch =
+            wasExplicitlyTaggedParent ||
+            inkItems.length <= 1 ||
+            matchedParentItemIds.size === inkItems.length;
+
+          if (matchedParentItemIds.size > 0 && isFullAutoMatch) {
             matchedToParent = true;
 
             reconcileInkhubLineCosts({
@@ -3215,18 +3281,22 @@ export async function mergeSplitManualOrdersIntoParents(params: {
       );
     }
 
-    // 2. Fallback: same store + same normalized customerName within 30 days + eligible target item
+    // 2. Fallback: same store + same normalized customerName + strict time direction (manual >= parent)
+    let matchedViaFallback = false;
     if (!parent) {
       const manualCust = normText(manual.customerName);
       if (manualCust && manualCust !== "unknown") {
         parent = normalOrders.find((ord) => {
           if (ord.storeCode !== manual.storeCode) return false;
           if (!isSameNameOrMiddleInitial(manualCust, normText(ord.customerName))) return false;
-          const diffDays =
-            Math.abs(ord.orderDate.getTime() - manual.orderDate.getTime()) / (24 * 60 * 60 * 1000);
-          if (diffDays > 30) return false;
+          if (
+            !isSplitOrderDateCompatible(manual.orderDate.getTime(), ord.orderDate.getTime(), 30)
+          ) {
+            return false;
+          }
           return ord.items.some((it) => isMergeTargetItem(it, manual.orderCode));
         });
+        if (parent) matchedViaFallback = true;
       }
     }
 
@@ -3274,6 +3344,15 @@ export async function mergeSplitManualOrdersIntoParents(params: {
     }
 
     if (matchedPairs.length === 0) continue;
+    // When matching by recipient fallback (no explicit originalOrderCode / Order ID tag),
+    // never partially merge 1 of 2 items from a multi-item manual order onto a different order.
+    if (
+      matchedViaFallback &&
+      activeManualItems.length >= 2 &&
+      matchedPairs.length < activeManualItems.length
+    ) {
+      continue;
+    }
 
     const splitOrderTag = `Order ID: ${manual.orderCode}`;
     const allManualItemsMerged = matchedPairs.length === activeManualItems.length;
