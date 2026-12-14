@@ -558,14 +558,22 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
       }
 
       // 4. Safe fallback (e.g. 19831287.38403 "Pay For Replacement Order" with no color/size)
-      // NEVER falls back onto a different factory (MERCHIZE / CKF / CJDROPSHIPPING) or Merchize specialty item
+      // Prefer non-specialty items first (InkHub fulfills apparel even when printer is Mechanize);
+      // NEVER fall back onto a different factory (MERCHIZE / CKF / CJDROPSHIPPING) or non-Merchize specialty item.
       if (!match) {
-        match = ffmItems.find(
-          (fi) =>
-            !matchedSet.has(fi.id) &&
-            isSameOrUnassignedFactory(fi) &&
-            !(inkFactoryCode && inkFactoryCode !== "MERCHIZE" && isMerchizeSpecialtyItem(fi)),
-        );
+        match =
+          ffmItems.find(
+            (fi) =>
+              !matchedSet.has(fi.id) &&
+              isSameOrUnassignedFactory(fi) &&
+              !isMerchizeSpecialtyItem(fi),
+          ) ??
+          ffmItems.find(
+            (fi) =>
+              !matchedSet.has(fi.id) &&
+              isSameOrUnassignedFactory(fi) &&
+              !(inkFactoryCode && inkFactoryCode !== "MERCHIZE" && isMerchizeSpecialtyItem(fi)),
+          );
       }
 
       if (match) {
@@ -613,10 +621,8 @@ export function selectMerchizeTargetItems<
 }): T[] {
   const { orderCodeNorm, allOrderItems, candidateItems, merchizeCode } = params;
   const activeAll = allOrderItems.filter((it) => it.status !== FfmItemStatus.CANCELLED);
-  // NEVER let Merchize Direct API touch items already fulfilled & costed via InkHub (e.g. Mechanize shirts on #TLL4667)
-  const nonInkhubCandidates = candidateItems.filter(
-    (it) => !(it.costSource === "INKHUB" && it.totalCost !== null && Number(it.totalCost) > 0),
-  );
+  // NEVER let Merchize Direct API touch items already fulfilled/owned via InkHub (e.g. Mechanize shirts on #TLL4667)
+  const nonInkhubCandidates = candidateItems.filter((it) => it.costSource !== "INKHUB");
   const candidateIds = new Set(nonInkhubCandidates.map((it) => it.id));
   const cleanCode = merchizeCode ? merchizeCode.replace(/^#/, "").trim() : "";
 
@@ -1285,32 +1291,18 @@ export async function syncInkhubLiveToFfm(params: {
               }
             }
 
-            // Snapshot pre-update MERCHIZE_API costs & Order IDs on this order BEFORE Pass 1 writes,
+            // Snapshot pre-update MERCHIZE_API Order IDs on matched items BEFORE Pass 1 writes,
             // so we can self-heal any unfulfilled specialty items (e.g. 2 Ornaments on #TLL4667)
-            // that were previously hijacked by an InkHub->Mechanize mirror invoice (`RP-84498-77269`).
+            // that were previously hijacked by an InkHub->Mechanize mirror invoice (`RP-84498-77269`),
+            // regardless of minor cost differences (peak surcharge / tax) or InkHub printer name.
             const preUpdateMerchizeMirrorTags = new Set<string>();
-            if (
-              factory?.code === "MERCHIZE" &&
-              normalizedCosts.totalCents !== null &&
-              normalizedCosts.totalCents > 0 &&
-              matchedIdList.length < ffmOrder.items.length
-            ) {
-              const inkTotalDollars = normalizedCosts.totalCents / 100;
-              const byTag = new Map<string, { sum: number; hasMatched: boolean }>();
+            if (matchedIdList.length > 0 && matchedIdList.length < ffmOrder.items.length) {
               for (const fi of ffmOrder.items) {
+                if (!matchedIds.has(fi.id)) continue;
                 if (fi.costSource !== "MERCHIZE_API") continue;
                 const tags = (fi.factoryNote ?? "").match(/\b[A-Z]{2}-\d{3,}-\d{3,}\b/g) ?? [];
                 for (const rawTag of tags) {
-                  const tag = rawTag.toUpperCase();
-                  const cur = byTag.get(tag) ?? { sum: 0, hasMatched: false };
-                  cur.sum += Number(fi.totalCost ?? 0);
-                  if (matchedIds.has(fi.id)) cur.hasMatched = true;
-                  byTag.set(tag, cur);
-                }
-              }
-              for (const [tag, info] of byTag.entries()) {
-                if (info.hasMatched && Math.abs(info.sum - inkTotalDollars) < 0.03) {
-                  preUpdateMerchizeMirrorTags.add(tag);
+                  preUpdateMerchizeMirrorTags.add(rawTag.toUpperCase());
                 }
               }
             }
@@ -1377,6 +1369,15 @@ export async function syncInkhubLiveToFfm(params: {
                     existingTotalNum === null ||
                     Math.abs(existingTotalNum - cost.total) >= 0.01),
               );
+              // If InkHub matched this item while it still carries a split MERCHIZE_API mirror cost
+              // (e.g. #TLL4667 shirt with $4.97 from RP-84498-77269) and InkHub has no billed cost yet,
+              // still claim ownership (`costSource: "INKHUB"`) and clear the wrong split Merchize cost
+              // so `syncMerchizeCostsFromApi` drops the mirror invoice instead of re-stamping all items.
+              const shouldClaimFromMerchizeMirror = Boolean(
+                !shouldUpdateCost &&
+                  preUpdateMerchizeMirrorTags.size > 0 &&
+                  item.costSource === "MERCHIZE_API",
+              );
               let nextFactoryNote: string | null = item.factoryNote ?? null;
               if (isReclaimed || preUpdateMerchizeMirrorTags.size > 0) {
                 nextFactoryNote = stripMerchizeOrderIdTags(nextFactoryNote);
@@ -1391,6 +1392,7 @@ export async function syncInkhubLiveToFfm(params: {
                 !shouldUpdateTracking &&
                 !shouldUpdateImage &&
                 !shouldUpdateCost &&
+                !shouldClaimFromMerchizeMirror &&
                 !shouldCleanNote &&
                 !shouldClearMissingItem
               ) {
@@ -1414,7 +1416,15 @@ export async function syncInkhubLiveToFfm(params: {
                         costSource: "INKHUB",
                         costUpdatedAt: new Date(),
                       }
-                    : {}),
+                    : shouldClaimFromMerchizeMirror
+                      ? {
+                          baseCost: null,
+                          shippingCost: null,
+                          totalCost: null,
+                          costSource: "INKHUB",
+                          costUpdatedAt: new Date(),
+                        }
+                      : {}),
                   ...(shouldCleanNote ? { factoryNote: nextFactoryNote } : {}),
                   ...(shouldClearMissingItem ? { issueTag: null } : {}),
                   updatedBy: params.userId,
@@ -1430,6 +1440,13 @@ export async function syncInkhubLiveToFfm(params: {
               }
               if (shouldUpdateStatus) item.status = nextStatus;
               if (shouldUpdateTracking) item.trackingNumber = tracking;
+              if (shouldUpdateCost && cost) {
+                item.totalCost = cost.total as unknown as typeof item.totalCost;
+                item.costSource = "INKHUB";
+              } else if (shouldClaimFromMerchizeMirror) {
+                item.totalCost = null;
+                item.costSource = "INKHUB";
+              }
               if (shouldCleanNote) item.factoryNote = nextFactoryNote;
               if (shouldClearMissingItem) item.issueTag = null;
             }
@@ -3359,14 +3376,21 @@ export async function syncMerchizeCostsFromApi(params: {
 
       const ordersMatchedByActiveMerchize = new Set<string>();
 
-      // Pre-resolve each active Merchize invoice to its parent order and filter out any
-      // Merchize-side mirror of an InkHub-fulfilled part of the same order (e.g. #TM39182
-      // where InkHub already billed $25.67 for 2 shirts, while RG-33763-42579 is $11.13 for the Suncatcher).
-      const resolvedActiveInvoices: Array<{
-        mo: JsonRecord;
-        merchizeCode: string;
-        matchedItems: typeof candidates;
-      }> = [];
+      // Pre-resolve each active Merchize invoice to its parent order and group by parentOrder.id
+      // so we can cleanly drop:
+      //   1. Any Merchize invoice whose total equals InkHub's total on that order (e.g. #TM39182 $25.67)
+      //   2. Exactly 1 mirror invoice (closest to InkHub's cost) whenever the parent order ALREADY
+      //      has InkHub->Mechanize items (`factoryCode === "MERCHIZE" && costSource === "INKHUB"`,
+      //      e.g. #TLL4667 where 1 shirt went via InkHub Mechanize and 2 Ornaments are not FF'd yet!).
+      const resolvedByOrderId = new Map<
+        string,
+        Array<{
+          mo: JsonRecord;
+          merchizeCode: string;
+          matchedItems: typeof candidates;
+          invoiceTotal: number | null;
+        }>
+      >();
 
       for (const mo of activeMerchizeOrders) {
         const { merchizeCode, matchCodes } = extractMerchizeOrderIdentifiers(mo);
@@ -3412,13 +3436,69 @@ export async function syncMerchizeCostsFromApi(params: {
             allOrderItems: targetOrder.items,
           })
         ) {
-          // Record this duplicate Merchize code so any previously stamped duplicate Order ID tag
-          // on the real Merchize item is stripped automatically during self-healing.
           if (merchizeCode) cancelledMerchizeCodes.add(merchizeCode.toUpperCase());
           continue;
         }
 
-        resolvedActiveInvoices.push({ mo, merchizeCode, matchedItems });
+        const bucket = resolvedByOrderId.get(targetOrder.id) ?? [];
+        bucket.push({ mo, merchizeCode, matchedItems, invoiceTotal: costs.total });
+        resolvedByOrderId.set(targetOrder.id, bucket);
+      }
+
+      const resolvedActiveInvoices: Array<{
+        mo: JsonRecord;
+        merchizeCode: string;
+        matchedItems: typeof candidates;
+      }> = [];
+
+      for (const bucket of resolvedByOrderId.values()) {
+        const targetOrder = bucket[0].matchedItems[0].order;
+        const inkhubMechanizeItems = targetOrder.items.filter(
+          (it) =>
+            it.status !== FfmItemStatus.CANCELLED &&
+            it.factoryCode === "MERCHIZE" &&
+            it.costSource === "INKHUB",
+        );
+
+        // If this parent order has InkHub->Mechanize items (e.g. #TLL4667 shirt via InkHub Mechanize),
+        // Merchize API ALWAYS includes 1 mirror invoice for that InkHub->Mechanize order (even if
+        // its total differs slightly from InkHub due to peak surcharge / import tax). Drop that 1
+        // mirror invoice (picking the one closest to InkHub's total) so it NEVER hijacks unfulfilled
+        // Ornaments/Suncatchers on the same order!
+        if (
+          inkhubMechanizeItems.length > 0 &&
+          !isMerchizeOrderCode(targetOrder.orderCodeNorm) &&
+          bucket.length > 0
+        ) {
+          const inkMechSum = inkhubMechanizeItems.reduce(
+            (s, it) => s + Number(it.totalCost ?? 0),
+            0,
+          );
+          let mirrorIdx = 0;
+          if (bucket.length > 1 && inkMechSum > 0) {
+            let bestDiff = Number.POSITIVE_INFINITY;
+            for (let i = 0; i < bucket.length; i++) {
+              const t = bucket[i].invoiceTotal ?? 0;
+              const diff = Math.abs(t - inkMechSum);
+              if (diff < bestDiff) {
+                bestDiff = diff;
+                mirrorIdx = i;
+              }
+            }
+          }
+          const dropped = bucket.splice(mirrorIdx, 1)[0];
+          if (dropped?.merchizeCode) {
+            cancelledMerchizeCodes.add(dropped.merchizeCode.toUpperCase());
+          }
+        }
+
+        for (const entry of bucket) {
+          resolvedActiveInvoices.push({
+            mo: entry.mo,
+            merchizeCode: entry.merchizeCode,
+            matchedItems: entry.matchedItems,
+          });
+        }
       }
 
       for (const { mo, merchizeCode, matchedItems } of resolvedActiveInvoices) {
