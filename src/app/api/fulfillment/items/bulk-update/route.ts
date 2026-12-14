@@ -51,20 +51,81 @@ export async function POST(request: Request) {
     }
   }
 
-  const res = await prisma.ffmOrderItem.updateMany({
-    where: {
-      tenantId: auth.session.tenantId,
-      id: { in: parsed.data.itemIds },
-    },
-    data: {
-      ...(factoryId !== undefined ? { factoryId, factoryCode } : {}),
-      ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
-      ...(parsed.data.issueTag !== undefined ? { issueTag: parsed.data.issueTag } : {}),
-      ...(parsed.data.factoryNote !== undefined ? { factoryNote: parsed.data.factoryNote } : {}),
-      updatedBy: auth.session.userId,
-      version: { increment: 1 },
-    },
-  });
+  let updatedCount = 0;
+
+  if (factoryId !== undefined) {
+    // When bulk-switching factories, clear stale auto-synced cost and revert untracked FF_DONE
+    // items back to ROUTED/NEW so old-factory cost (e.g. Beeful) never carries over to the new factory.
+    const existingItems = await prisma.ffmOrderItem.findMany({
+      where: {
+        tenantId: auth.session.tenantId,
+        id: { in: parsed.data.itemIds },
+      },
+      select: {
+        id: true,
+        factoryCode: true,
+        status: true,
+        trackingNumber: true,
+        costSource: true,
+      },
+    });
+
+    await prisma.$transaction(async (tx) => {
+      for (const ex of existingItems) {
+        const isSwitching = ex.factoryCode !== null && factoryCode !== ex.factoryCode;
+        const shouldClearCost = isSwitching && !ex.trackingNumber && ex.costSource !== "MANUAL";
+        const nextStatus =
+          parsed.data.status ??
+          (isSwitching && !ex.trackingNumber && ex.status === FfmItemStatus.FF_DONE
+            ? factoryCode
+              ? FfmItemStatus.ROUTED
+              : FfmItemStatus.NEW
+            : factoryCode && ex.status === FfmItemStatus.NEW
+              ? FfmItemStatus.ROUTED
+              : ex.status);
+
+        await tx.ffmOrderItem.update({
+          where: { id: ex.id },
+          data: {
+            factoryId,
+            factoryCode,
+            status: nextStatus,
+            ...(shouldClearCost
+              ? {
+                  baseCost: null,
+                  shippingCost: null,
+                  totalCost: null,
+                  costSource: null,
+                  costUpdatedAt: null,
+                }
+              : {}),
+            ...(parsed.data.issueTag !== undefined ? { issueTag: parsed.data.issueTag } : {}),
+            ...(parsed.data.factoryNote !== undefined
+              ? { factoryNote: parsed.data.factoryNote }
+              : {}),
+            updatedBy: auth.session.userId,
+            version: { increment: 1 },
+          },
+        });
+        updatedCount += 1;
+      }
+    });
+  } else {
+    const res = await prisma.ffmOrderItem.updateMany({
+      where: {
+        tenantId: auth.session.tenantId,
+        id: { in: parsed.data.itemIds },
+      },
+      data: {
+        ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+        ...(parsed.data.issueTag !== undefined ? { issueTag: parsed.data.issueTag } : {}),
+        ...(parsed.data.factoryNote !== undefined ? { factoryNote: parsed.data.factoryNote } : {}),
+        updatedBy: auth.session.userId,
+        version: { increment: 1 },
+      },
+    });
+    updatedCount = res.count;
+  }
 
   await recordFulfillmentAudit({
     tenantId: auth.session.tenantId,
@@ -72,12 +133,12 @@ export async function POST(request: Request) {
     action: "ffm.items.bulk_updated",
     resourceType: "ffm_order_item",
     metadata: {
-      count: res.count,
+      count: updatedCount,
       factoryCode: factoryCode ?? undefined,
       status: parsed.data.status,
     },
     request,
   });
 
-  return NextResponse.json({ ok: true, updatedCount: res.count });
+  return NextResponse.json({ ok: true, updatedCount });
 }

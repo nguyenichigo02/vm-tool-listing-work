@@ -471,8 +471,11 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
   // Also allow an InkHub order to reclaim an uncosted item assigned to ANOTHER InkHub factory
   // (e.g. Printify with `$ Thiếu!` on #TM39041 Row 4 White/2XL) when SKU or Color+Size matches
   // EXACTLY, BEFORE falling back to a wrong-size color-only match (White/S).
+  // NEVER reclaim an item explicitly set to ROUTED (e.g. staff manually switched #TM39399 from
+  // Beeful -> Printify due to an address issue while Beeful is not yet cancelled on InkHub).
   const canReclaimUncostedInkhubFactory = (fi: T, inkSkuRaw: string): boolean => {
     if (fi.status === FfmItemStatus.CANCELLED) return false;
+    if (fi.status === FfmItemStatus.ROUTED) return false;
     if (!inkFactoryCode || !fi.factoryCode || fi.factoryCode === inkFactoryCode) return false;
     if (NON_INKHUB_FACTORIES.has(fi.factoryCode)) return false;
     if (fi.costSource === "MANUAL") return false;
@@ -1050,6 +1053,12 @@ export async function syncInkhubLiveToFfm(params: {
       // so Pass 2 split orders (e.g. 19831287.38818 on #TM38944) never collide with
       // or overwrite an item already fulfilled by the main order when another open item exists.
       const pass1MainTrackingByItemId = new Map<string, string>();
+      const activeInkhubFactoryKeys = new Set<string>();
+      const cancelledInkhubOrders: Array<{
+        mappedStore: string | null;
+        codeNorms: string[];
+        factoryCode: string;
+      }> = [];
       const splitCandidates: Array<{
         mappedStore: string | null;
         primaryCode: string;
@@ -1074,10 +1083,20 @@ export async function syncInkhubLiveToFfm(params: {
           for (const raw of res.items) {
             inkhubOrdersRead += 1;
             const statusRaw = normText(asStr(raw.status));
-            if (INKHUB_CANCELLED.has(statusRaw)) continue;
-
             const codeNorms = extractInkhubOrderCodes(raw);
             if (codeNorms.length === 0) continue;
+
+            if (INKHUB_CANCELLED.has(statusRaw)) {
+              const cancelledFactory = resolveFactory(extractInkhubPrinter(raw), factories);
+              if (cancelledFactory) {
+                cancelledInkhubOrders.push({
+                  mappedStore,
+                  codeNorms,
+                  factoryCode: cancelledFactory.code,
+                });
+              }
+              continue;
+            }
 
             const isManualDotOrder = codeNorms.some((c) => /^\d+\.\d+$/.test(c));
 
@@ -1149,6 +1168,9 @@ export async function syncInkhubLiveToFfm(params: {
 
             const printerRaw = extractInkhubPrinter(raw);
             const factory = resolveFactory(printerRaw, factories);
+            if (factory) {
+              activeInkhubFactoryKeys.add(`${ffmOrder.id}::${factory.code}`);
+            }
             const tracking = extractInkhubTracking(raw);
             const isDone = isInkhubOrderFulfilledStatus(statusRaw) || Boolean(tracking);
 
@@ -1547,6 +1569,53 @@ export async function syncInkhubLiveToFfm(params: {
               }
             }
           }
+        }
+      }
+
+      // Pass 1b: Reconcile cancelled/refunded InkHub orders (e.g. Beeful cancelled #TM39399
+      // due to shipping address issue). Only resets untracked items that still carry the cancelled
+      // factory + INKHUB cost and have NO active replacement InkHub order for the same factory.
+      for (const cancelled of cancelledInkhubOrders) {
+        const ffmOrder = selectBestFfmOrderForInkhub({
+          codeNorms: cancelled.codeNorms,
+          mappedStore: cancelled.mappedStore,
+          ordersByOwnCode: ordersByNorm,
+        });
+        if (!ffmOrder) continue;
+        if (activeInkhubFactoryKeys.has(`${ffmOrder.id}::${cancelled.factoryCode}`)) continue;
+
+        for (const item of ffmOrder.items) {
+          if (item.factoryCode !== cancelled.factoryCode) continue;
+          if (item.costSource !== "INKHUB") continue;
+          if (item.trackingNumber) continue;
+          if (
+            item.status === FfmItemStatus.CANCELLED ||
+            item.status === FfmItemStatus.TRACKING_UPDATED
+          ) {
+            continue;
+          }
+
+          await prisma.ffmOrderItem.update({
+            where: { id: item.id },
+            data: {
+              factoryId: null,
+              factoryCode: null,
+              status: FfmItemStatus.NEW,
+              baseCost: null,
+              shippingCost: null,
+              totalCost: null,
+              costSource: null,
+              costUpdatedAt: null,
+              updatedBy: params.userId,
+              version: { increment: 1 },
+            },
+          });
+          item.factoryId = null;
+          item.factoryCode = null;
+          item.status = FfmItemStatus.NEW;
+          item.totalCost = null;
+          item.costSource = null;
+          itemsUpdated += 1;
         }
       }
 

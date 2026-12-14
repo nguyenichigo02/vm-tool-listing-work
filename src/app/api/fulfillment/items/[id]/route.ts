@@ -80,10 +80,31 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
   }
 
+  const isSwitchingFactory =
+    factoryCode !== undefined &&
+    existing.factoryCode !== null &&
+    factoryCode !== existing.factoryCode;
+  const shouldClearStaleFactoryCost =
+    isSwitchingFactory &&
+    !existing.trackingNumber &&
+    existing.costSource !== "MANUAL" &&
+    parsed.data.totalCost === undefined;
+  const shouldRevertDoneOnSwitch =
+    isSwitchingFactory &&
+    !existing.trackingNumber &&
+    parsed.data.status === undefined &&
+    existing.status === FfmItemStatus.FF_DONE;
+
   // Optimistic lock update using updateMany with version check
   const nextStatus =
     parsed.data.status ??
-    (factoryCode && existing.status === FfmItemStatus.NEW ? FfmItemStatus.ROUTED : existing.status);
+    (shouldRevertDoneOnSwitch
+      ? factoryCode
+        ? FfmItemStatus.ROUTED
+        : FfmItemStatus.NEW
+      : factoryCode && existing.status === FfmItemStatus.NEW
+        ? FfmItemStatus.ROUTED
+        : existing.status);
 
   const res = await prisma.ffmOrderItem.updateMany({
     where: { id: existing.id, tenantId: auth.session.tenantId, version: parsed.data.version },
@@ -104,6 +125,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       ...(parsed.data.productType !== undefined ? { productType: parsed.data.productType } : {}),
       ...(parsed.data.personalizeText !== undefined
         ? { personalizeText: parsed.data.personalizeText }
+        : {}),
+      ...(shouldClearStaleFactoryCost
+        ? {
+            baseCost: null,
+            shippingCost: null,
+            totalCost: null,
+            costSource: null,
+            costUpdatedAt: null,
+          }
         : {}),
       ...(parsed.data.baseCost !== undefined ? { baseCost: parsed.data.baseCost } : {}),
       ...(parsed.data.shippingCost !== undefined ? { shippingCost: parsed.data.shippingCost } : {}),
