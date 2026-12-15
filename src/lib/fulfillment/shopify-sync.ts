@@ -509,7 +509,8 @@ export async function enrichExistingOrdersFromShopify(params: {
 
     const daysBack = Math.min(60, Math.max(1, params.daysBack ?? 21));
     const sinceIso = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
-    const queryStr = `created_at:>='${sinceIso}' -status:cancelled`;
+    const queryStr = `created_at:>='${sinceIso}' status:any`;
+    const cancelledShopifyNorms = new Set<string>();
 
     const fetched = new Map<
       string,
@@ -545,9 +546,13 @@ export async function enrichExistingOrdersFromShopify(params: {
       });
 
       for (const order of data.orders.nodes) {
-        if (order.cancelledAt || order.test) continue;
+        if (order.test) continue;
         const orderCodeNorm = normalizeOrderCode(order.name);
         if (!orderCodeNorm) continue;
+        if (order.cancelledAt) {
+          cancelledShopifyNorms.add(orderCodeNorm);
+          continue;
+        }
         const createdAt = new Date(order.createdAt);
         const validLines = order.lineItems.nodes.filter(
           (li) => li.currentQuantity > 0 && !isSkipShopifyItem(li.name),
@@ -589,8 +594,44 @@ export async function enrichExistingOrdersFromShopify(params: {
       cursor = data.orders.pageInfo.endCursor;
     }
 
+    // Mark any existing NORMAL orders that were subsequently cancelled on Shopify as CANCELLED
+    // and clear unshipped non-manual costs so they never inflate monthly FF cost reports.
+    let cancelledItemsUpdated = 0;
+    if (cancelledShopifyNorms.size > 0) {
+      const cancelRes = await prisma.ffmOrderItem.updateMany({
+        where: {
+          tenantId: params.tenantId,
+          status: { not: FfmItemStatus.CANCELLED },
+          OR: [{ costSource: null }, { costSource: { not: "MANUAL" } }],
+          order: {
+            tenantId: params.tenantId,
+            storeCode,
+            orderKind: FfmOrderKind.NORMAL,
+            orderCodeNorm: { in: Array.from(cancelledShopifyNorms) },
+          },
+        },
+        data: {
+          status: FfmItemStatus.CANCELLED,
+          baseCost: null,
+          shippingCost: null,
+          totalCost: null,
+          costSource: null,
+          costUpdatedAt: null,
+          updatedBy: params.userId,
+          version: { increment: 1 },
+        },
+      });
+      cancelledItemsUpdated = cancelRes.count;
+    }
+
     if (fetched.size === 0) {
-      return { storeCode, scannedOrders: 0, ordersUpdated: 0, itemsUpdated: 0, itemsCreated: 0 };
+      return {
+        storeCode,
+        scannedOrders: cancelledShopifyNorms.size,
+        ordersUpdated: 0,
+        itemsUpdated: cancelledItemsUpdated,
+        itemsCreated: 0,
+      };
     }
 
     const dbOrders = await prisma.ffmOrder.findMany({

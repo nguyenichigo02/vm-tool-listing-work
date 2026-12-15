@@ -41,7 +41,7 @@ function parseMoney(raw: string | number | null | undefined): number | null {
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
 }
 
-const INKHUB_CANCELLED = new Set(["canceled", "cancelled", "refunded"]);
+const INKHUB_CANCELLED = new Set(["canceled", "cancelled", "refunded", "void", "rejected"]);
 const NON_INKHUB_FACTORIES = new Set(["CKF", "MERCHIZE", "CJDROPSHIPPING"]);
 
 /**
@@ -1147,6 +1147,7 @@ export async function syncInkhubLiveToFfm(params: {
         mappedStore: string | null;
         codeNorms: string[];
         factoryCode: string;
+        tracking: string;
       }> = [];
       const splitCandidates: Array<{
         mappedStore: string | null;
@@ -1182,6 +1183,7 @@ export async function syncInkhubLiveToFfm(params: {
                   mappedStore,
                   codeNorms,
                   factoryCode: cancelledFactory.code,
+                  tracking: extractInkhubTracking(raw),
                 });
               }
               continue;
@@ -1750,8 +1752,10 @@ export async function syncInkhubLiveToFfm(params: {
       }
 
       // Pass 1b: Reconcile cancelled/refunded InkHub orders (e.g. Beeful cancelled #TM39399
-      // due to shipping address issue). Only resets untracked items that still carry the cancelled
-      // factory + INKHUB cost and have NO active replacement InkHub order for the same factory.
+      // due to address issue, OR Beeful cancelled #TM39317 AFTER printing a tracking label
+      // `9200190384072911939401` and before replacement `19831287.39087` was created).
+      // Clears items whose tracking is empty OR matches the cancelled InkHub order's own tracking,
+      // and have NO active replacement InkHub order for the same factory in Pass 1.
       for (const cancelled of cancelledInkhubOrders) {
         const ffmOrder = selectBestFfmOrderForInkhub({
           codeNorms: cancelled.codeNorms,
@@ -1761,38 +1765,73 @@ export async function syncInkhubLiveToFfm(params: {
         if (!ffmOrder) continue;
         if (activeInkhubFactoryKeys.has(`${ffmOrder.id}::${cancelled.factoryCode}`)) continue;
 
+        const isManualOrder = ffmOrder.orderKind === FfmOrderKind.MANUAL;
         for (const item of ffmOrder.items) {
           if (item.factoryCode !== cancelled.factoryCode) continue;
-          if (item.costSource !== "INKHUB") continue;
-          if (item.trackingNumber) continue;
+          if (item.costSource === "MANUAL") continue;
           if (
-            item.status === FfmItemStatus.CANCELLED ||
-            item.status === FfmItemStatus.TRACKING_UPDATED
+            item.costSource !== "INKHUB" &&
+            item.totalCost !== null &&
+            Number(item.totalCost) > 0
           ) {
             continue;
           }
+          if (item.status === FfmItemStatus.CANCELLED) continue;
 
-          await prisma.ffmOrderItem.update({
-            where: { id: item.id },
-            data: {
-              factoryId: null,
-              factoryCode: null,
-              status: FfmItemStatus.NEW,
-              baseCost: null,
-              shippingCost: null,
-              totalCost: null,
-              costSource: null,
-              costUpdatedAt: null,
-              updatedBy: params.userId,
-              version: { increment: 1 },
-            },
-          });
-          item.factoryId = null;
-          item.factoryCode = null;
-          item.status = FfmItemStatus.NEW;
-          item.totalCost = null;
-          item.costSource = null;
-          itemsUpdated += 1;
+          // If the item already carries a DIFFERENT tracking number (from a separate active
+          // replacement order), leave it untouched; only clear when untracked OR carrying the
+          // cancelled InkHub order's own tracking number.
+          const itemTrackNorm = (item.trackingNumber ?? "").trim().toUpperCase();
+          const cancelledTrackNorm = cancelled.tracking.trim().toUpperCase();
+          if (itemTrackNorm && (!cancelledTrackNorm || itemTrackNorm !== cancelledTrackNorm)) {
+            continue;
+          }
+
+          if (isManualOrder) {
+            await prisma.ffmOrderItem.update({
+              where: { id: item.id },
+              data: {
+                status: FfmItemStatus.CANCELLED,
+                trackingNumber: null,
+                baseCost: null,
+                shippingCost: null,
+                totalCost: null,
+                costSource: null,
+                costUpdatedAt: null,
+                updatedBy: params.userId,
+                version: { increment: 1 },
+              },
+            });
+            item.status = FfmItemStatus.CANCELLED;
+            item.trackingNumber = null;
+            item.totalCost = null;
+            item.costSource = null;
+            itemsUpdated += 1;
+          } else {
+            await prisma.ffmOrderItem.update({
+              where: { id: item.id },
+              data: {
+                factoryId: null,
+                factoryCode: null,
+                status: FfmItemStatus.NEW,
+                trackingNumber: null,
+                baseCost: null,
+                shippingCost: null,
+                totalCost: null,
+                costSource: null,
+                costUpdatedAt: null,
+                updatedBy: params.userId,
+                version: { increment: 1 },
+              },
+            });
+            item.factoryId = null;
+            item.factoryCode = null;
+            item.status = FfmItemStatus.NEW;
+            item.trackingNumber = null;
+            item.totalCost = null;
+            item.costSource = null;
+            itemsUpdated += 1;
+          }
         }
       }
 
@@ -2662,14 +2701,26 @@ export async function syncCkfCostsFromSheet(params: {
           const found = headers.findIndex((h) => h.includes("total amount"));
           return found >= 0 ? found : 24; // Col Y (index 24)
         })();
+        const statusCol = (() => {
+          const found = headers.findIndex((h) => h === "status");
+          return found >= 0 ? found : 5; // Col F (index 5)
+        })();
 
         const seenOrders = new Set<string>();
+        const activeCkfOrders = new Set<string>();
+        const cancelledCkfOrders = new Set<string>();
         const costByOrder = new Map<string, number>();
         for (let r = headerIdx + 1; r < rows.length; r++) {
           const row = rows[r];
           const codeNorm = normalizeOrderCode(row[orderCol]);
           if (!codeNorm) continue;
           seenOrders.add(codeNorm);
+          const rowStatus = normText(row[statusCol]);
+          if (/cancel|refund|return/i.test(rowStatus)) {
+            cancelledCkfOrders.add(codeNorm);
+            continue;
+          }
+          activeCkfOrders.add(codeNorm);
           const amount = parseMoney(row[totalCol]);
           if (amount !== null && amount > 0) {
             rowsRead += 1;
@@ -2689,6 +2740,38 @@ export async function syncCkfCostsFromSheet(params: {
         });
 
         for (const order of orders) {
+          // If ALL CKF rows for this order are cancelled/refunded/returned, clear CKF cost & mark CANCELLED
+          if (
+            cancelledCkfOrders.has(order.orderCodeNorm) &&
+            !activeCkfOrders.has(order.orderCodeNorm)
+          ) {
+            for (const item of order.items) {
+              if (item.factoryCode !== "CKF") continue;
+              if (item.costSource === "MANUAL") continue;
+              if (
+                item.status === FfmItemStatus.CANCELLED &&
+                (item.totalCost === null || Number(item.totalCost) <= 0)
+              ) {
+                continue;
+              }
+              await prisma.ffmOrderItem.update({
+                where: { id: item.id },
+                data: {
+                  status: FfmItemStatus.CANCELLED,
+                  baseCost: null,
+                  shippingCost: null,
+                  totalCost: null,
+                  costSource: null,
+                  costUpdatedAt: null,
+                  updatedBy: params.userId,
+                  version: { increment: 1 },
+                },
+              });
+              itemsUpdated += 1;
+            }
+            continue;
+          }
+
           const totalAmount = costByOrder.get(order.orderCodeNorm) ?? null;
 
           const ckfItems = order.items.filter(
@@ -3743,31 +3826,57 @@ export async function syncMerchizeCostsFromApi(params: {
           ? `Đơn Merchize ${cancelCode} đã bị Cancel — chưa có đơn replace`
           : "Đơn Merchize đã bị Cancel — chưa có đơn replace";
 
+        const isStandaloneMerchize = isMerchizeOrderCode(targetOrder.orderCodeNorm);
         for (const item of matchedItems) {
           if (item.factoryCode !== "MERCHIZE") continue;
+          if (item.costSource === "MANUAL" || item.costSource === "INKHUB") continue;
           const hasValidCost = item.totalCost !== null && Number(item.totalCost) > 0;
           const hasCancelTag = Boolean(cancelTag && item.factoryNote?.includes(cancelTag));
           if (hasValidCost && item.trackingNumber && !hasCancelTag) continue;
 
+          const shouldClearCancelledCost = Boolean(
+            hasValidCost &&
+              item.costSource === "MERCHIZE_API" &&
+              (hasCancelTag || !item.trackingNumber),
+          );
           const cleanedNote = stripCancelledMerchizeTags(
             stripMissingItemSyncNote(item.factoryNote) ?? "",
           );
           const nextNote = cleanedNote ? `${cancelNote} | ${cleanedNote}` : cancelNote;
-          const shouldRevertStatus =
-            item.status === FfmItemStatus.FF_DONE && !hasValidCost && !item.trackingNumber;
+          const nextStatus = isStandaloneMerchize
+            ? FfmItemStatus.CANCELLED
+            : item.status === FfmItemStatus.FF_DONE &&
+                (!hasValidCost || shouldClearCancelledCost) &&
+                !item.trackingNumber
+              ? FfmItemStatus.ROUTED
+              : item.status;
+          const shouldChangeStatus = nextStatus !== item.status;
           const shouldUpdateNote = nextNote !== (item.factoryNote ?? "");
-          if (!shouldRevertStatus && !shouldUpdateNote) continue;
+          if (!shouldChangeStatus && !shouldClearCancelledCost && !shouldUpdateNote) continue;
 
           await prisma.ffmOrderItem.update({
             where: { id: item.id },
             data: {
-              ...(shouldRevertStatus ? { status: FfmItemStatus.ROUTED } : {}),
+              ...(shouldChangeStatus ? { status: nextStatus } : {}),
+              ...(shouldClearCancelledCost
+                ? {
+                    baseCost: null,
+                    shippingCost: null,
+                    totalCost: null,
+                    costSource: null,
+                    costUpdatedAt: null,
+                  }
+                : {}),
               factoryNote: nextNote,
               updatedBy: params.userId,
               version: { increment: 1 },
             },
           });
-          if (shouldRevertStatus) item.status = FfmItemStatus.ROUTED;
+          if (shouldChangeStatus) item.status = nextStatus;
+          if (shouldClearCancelledCost) {
+            item.totalCost = null;
+            item.costSource = null;
+          }
           item.factoryNote = nextNote;
           itemsUpdated += 1;
         }
