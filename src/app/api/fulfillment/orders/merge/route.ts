@@ -56,6 +56,12 @@ export async function POST(request: Request) {
 
   if (parsed.data.action === "unmerge") {
     let updatedCount = 0;
+    const parentNormsToRestore = new Set<string>();
+    for (const item of sourceOrder.items) {
+      const pNorm = extractMergedIntoOrderNorm(item.factoryNote);
+      if (pNorm) parentNormsToRestore.add(pNorm);
+    }
+
     await prisma.$transaction(async (tx) => {
       for (const item of sourceOrder.items) {
         if (!extractMergedIntoOrderNorm(item.factoryNote)) continue;
@@ -73,6 +79,35 @@ export async function POST(request: Request) {
           },
         });
         updatedCount += 1;
+      }
+
+      // Restore any MERGED_PLACEHOLDER items on the parent order (e.g. "Pay For Replacement Order" on #TM39370)
+      if (parentNormsToRestore.size > 0) {
+        await tx.ffmOrderItem.updateMany({
+          where: {
+            tenantId: auth.session.tenantId,
+            costSource: "MERGED_PLACEHOLDER",
+            order: {
+              tenantId: auth.session.tenantId,
+              storeCode: sourceOrder.storeCode,
+              orderCodeNorm: { in: Array.from(parentNormsToRestore) },
+            },
+          },
+          data: {
+            factoryId: null,
+            factoryCode: null,
+            status: FfmItemStatus.NEW,
+            trackingNumber: null,
+            baseCost: null,
+            shippingCost: null,
+            totalCost: null,
+            costSource: null,
+            costUpdatedAt: null,
+            factoryNote: null,
+            updatedBy: auth.session.userId,
+            version: { increment: 1 },
+          },
+        });
       }
     });
 
@@ -125,9 +160,14 @@ export async function POST(request: Request) {
 
   // Case 1: One order is MANUAL (e.g. `19831287.39305`, 3 items = $43.37) and the other is NORMAL
   // (e.g. `#TM39370` "Pay For Replacement Order"): regardless of which card the user clicked
-  // "Gộp đơn" on, ALWAYS keep the NORMAL Shopify order as parent, copy factory/status/tracking/
-  // total cost + recipient info onto it, tag `Order ID: <manualCode>`, and delete the standalone
-  // MANUAL order so it disappears from the list and is NEVER double-counted in monthly cost reports.
+  // "Gộp đơn" on, ALWAYS keep the NORMAL Shopify order as parent:
+  //   1. Backfill missing customer/address onto the NORMAL order.
+  //   2. Tag all active MANUAL items with `Gộp vào: <normalOrder.orderCode>` so the standalone
+  //      MANUAL card disappears and ALL of its real items render inside the NORMAL card with
+  //      badge `Order ID: <manualCode>` (and full individual costs, zero double-counting).
+  //   3. Resolve placeholder items on the NORMAL order (e.g. "Pay For Replacement Order") with
+  //      `$0` (`costSource: "MERGED_PLACEHOLDER"`) so they are neither stuck in NEW nor flagged
+  //      as Missing Cost, and total monthly cost equals the exact sum of the real MANUAL items.
   if (
     (sourceOrder.orderKind === FfmOrderKind.MANUAL &&
       targetOrder.orderKind === FfmOrderKind.NORMAL) ||
@@ -135,54 +175,38 @@ export async function POST(request: Request) {
   ) {
     const manualOrder = sourceOrder.orderKind === FfmOrderKind.MANUAL ? sourceOrder : targetOrder;
     const normalOrder = sourceOrder.orderKind === FfmOrderKind.NORMAL ? sourceOrder : targetOrder;
-    const activeSourceItems = manualOrder.items.filter(
+    const activeManualItems = manualOrder.items.filter(
       (it) => it.status !== FfmItemStatus.CANCELLED,
     );
-    const activeTargetItems = normalOrder.items.filter(
+    const activeNormalItems = normalOrder.items.filter(
       (it) => it.status !== FfmItemStatus.CANCELLED,
     );
-    if (activeTargetItems.length === 0) {
+    if (activeManualItems.length === 0) {
       return NextResponse.json(
-        { error: `Đơn đích ${normalOrder.orderCode} không có dòng sản phẩm nào đang hoạt động.` },
+        { error: `Đơn manual ${manualOrder.orderCode} không có dòng sản phẩm nào đang hoạt động.` },
         { status: 400 },
       );
     }
 
-    const orderIdTag = `Order ID: ${manualOrder.orderCode}`;
-    const totalBase = activeSourceItems.reduce((s, it) => s + Number(it.baseCost ?? 0), 0);
-    const totalShip = activeSourceItems.reduce((s, it) => s + Number(it.shippingCost ?? 0), 0);
-    const totalCostSum = activeSourceItems.reduce((s, it) => s + Number(it.totalCost ?? 0), 0);
-    const sourceFactory = activeSourceItems.find((it) => it.factoryId && it.factoryCode);
+    const mergedTag = buildMergedIntoTag(normalOrder.orderCode);
+    const sourceFactory = activeManualItems.find((it) => it.factoryId && it.factoryCode);
     const sourceTracking =
-      activeSourceItems.find((it) => it.trackingNumber)?.trackingNumber ?? null;
-    const sourceImage = activeSourceItems.find((it) => it.imageUrl)?.imageUrl ?? null;
-    const sourceDone = activeSourceItems.some(
+      activeManualItems.find((it) => it.trackingNumber)?.trackingNumber ?? null;
+    const sourceDone = activeManualItems.some(
       (it) => it.status === FfmItemStatus.FF_DONE || it.status === FfmItemStatus.TRACKING_UPDATED,
     );
 
-    const openTargets = activeTargetItems.filter(
-      (it) =>
-        it.status === FfmItemStatus.NEW ||
-        it.status === FfmItemStatus.ROUTED ||
-        it.status === FfmItemStatus.PENDING ||
-        it.status === FfmItemStatus.HAS_ISSUE ||
-        it.totalCost === null ||
-        Number(it.totalCost) <= 0,
-    );
-    const recipientsToUpdate = openTargets.length > 0 ? openTargets : activeTargetItems;
-    const count = recipientsToUpdate.length;
-    const splitEven = (val: number) => {
-      const cents = Math.round(val * 100);
-      const base = Math.floor(cents / count);
-      const rem = cents - base * count;
-      return Array.from({ length: count }, (_, idx) => (base + (idx < rem ? 1 : 0)) / 100);
-    };
-    const perTotals = totalCostSum > 0 ? splitEven(totalCostSum) : [];
-    const perBases = totalBase > 0 ? splitEven(totalBase) : [];
-    const perShips = totalShip > 0 ? splitEven(totalShip) : [];
+    const placeholderNormalItems = activeNormalItems.filter((it) => {
+      const hasNoCost = it.totalCost === null || Number(it.totalCost) <= 0;
+      const isPlaceholderTitle = /pay for replacement|replacement order|invoice|custom order/i.test(
+        it.parsedTitle,
+      );
+      const isBarePlaceholder = !it.color && !it.size && !it.sku;
+      return hasNoCost && (isPlaceholderTitle || isBarePlaceholder);
+    });
 
     await prisma.$transaction(async (tx) => {
-      // Backfill missing recipient/address on target NORMAL order (e.g. Pay For Replacement Order)
+      // 1. Backfill missing recipient/address on target NORMAL order (e.g. Pay For Replacement Order)
       const needsAddrBackfill =
         !normalOrder.customerName ||
         normalOrder.customerName === "Unknown" ||
@@ -215,40 +239,13 @@ export async function POST(request: Request) {
         });
       }
 
-      for (let idx = 0; idx < recipientsToUpdate.length; idx++) {
-        const tItem = recipientsToUpdate[idx];
-        const existingNote = (tItem.factoryNote ?? "").trim();
-        const nextNote = existingNote.includes(orderIdTag)
-          ? existingNote
-          : existingNote
-            ? `${orderIdTag} | ${existingNote}`
-            : orderIdTag;
-        const nextStatus = sourceTracking
-          ? FfmItemStatus.TRACKING_UPDATED
-          : sourceDone
-            ? FfmItemStatus.FF_DONE
-            : sourceFactory && tItem.status === FfmItemStatus.NEW
-              ? FfmItemStatus.ROUTED
-              : tItem.status;
-
+      // 2. Fold all active MANUAL items into the NORMAL parent card via `Gộp vào: <normalOrder>`
+      for (const mItem of activeManualItems) {
+        const stripped = stripMergedIntoTag(mItem.factoryNote);
+        const nextNote = stripped ? `${mergedTag} | ${stripped}` : mergedTag;
         await tx.ffmOrderItem.update({
-          where: { id: tItem.id },
+          where: { id: mItem.id },
           data: {
-            ...(sourceFactory?.factoryId && sourceFactory.factoryCode
-              ? { factoryId: sourceFactory.factoryId, factoryCode: sourceFactory.factoryCode }
-              : {}),
-            status: nextStatus,
-            ...(sourceTracking && !tItem.trackingNumber ? { trackingNumber: sourceTracking } : {}),
-            ...(sourceImage && !tItem.imageUrl ? { imageUrl: sourceImage } : {}),
-            ...(totalCostSum > 0 && tItem.costSource !== "MANUAL"
-              ? {
-                  baseCost: perBases[idx] ?? null,
-                  shippingCost: perShips[idx] ?? null,
-                  totalCost: perTotals[idx] ?? null,
-                  costSource: "INKHUB",
-                  costUpdatedAt: new Date(),
-                }
-              : {}),
             factoryNote: nextNote,
             issueTag: null,
             updatedBy: auth.session.userId,
@@ -257,7 +254,34 @@ export async function POST(request: Request) {
         });
       }
 
-      await tx.ffmOrder.delete({ where: { id: manualOrder.id } });
+      // 3. Mark placeholder NORMAL items (e.g. "Pay For Replacement Order") as resolved with $0
+      const placeholderNote = `Đã gộp chi tiết từ ${manualOrder.orderCode}`;
+      const placeholderStatus = sourceTracking
+        ? FfmItemStatus.TRACKING_UPDATED
+        : sourceDone
+          ? FfmItemStatus.FF_DONE
+          : FfmItemStatus.ROUTED;
+      for (const pItem of placeholderNormalItems) {
+        await tx.ffmOrderItem.update({
+          where: { id: pItem.id },
+          data: {
+            ...(sourceFactory?.factoryId && sourceFactory.factoryCode
+              ? { factoryId: sourceFactory.factoryId, factoryCode: sourceFactory.factoryCode }
+              : {}),
+            status: placeholderStatus,
+            ...(sourceTracking && !pItem.trackingNumber ? { trackingNumber: sourceTracking } : {}),
+            baseCost: 0,
+            shippingCost: 0,
+            totalCost: 0,
+            costSource: "MERGED_PLACEHOLDER",
+            costUpdatedAt: new Date(),
+            factoryNote: placeholderNote,
+            issueTag: null,
+            updatedBy: auth.session.userId,
+            version: { increment: 1 },
+          },
+        });
+      }
     });
 
     await recordFulfillmentAudit({
@@ -269,8 +293,8 @@ export async function POST(request: Request) {
       metadata: {
         sourceOrderCode: manualOrder.orderCode,
         targetOrderCode: normalOrder.orderCode,
-        updatedCount: recipientsToUpdate.length,
-        totalCostMerged: Math.round(totalCostSum * 100) / 100,
+        foldedManualItems: activeManualItems.length,
+        resolvedPlaceholders: placeholderNormalItems.length,
       },
       request,
     });
@@ -280,8 +304,7 @@ export async function POST(request: Request) {
       action: "merge",
       sourceOrderCode: manualOrder.orderCode,
       targetOrderCode: normalOrder.orderCode,
-      updatedCount: recipientsToUpdate.length,
-      deletedManualSource: true,
+      updatedCount: activeManualItems.length,
     });
   }
 
