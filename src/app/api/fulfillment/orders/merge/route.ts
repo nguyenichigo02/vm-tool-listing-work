@@ -123,25 +123,32 @@ export async function POST(request: Request) {
     );
   }
 
-  // Case 1: Merging a standalone MANUAL order (e.g. `19831287.39305`, 3 items = $28.92)
-  // directly into a NORMAL Shopify order (e.g. `#TM39370` "Pay For Replacement Order"):
-  // copy factory/status/tracking/total cost + recipient info onto target order, tag `Order ID: ...`,
-  // and delete the redundant standalone MANUAL order to prevent double-costing.
-  if (sourceOrder.orderKind === FfmOrderKind.MANUAL) {
-    const activeSourceItems = sourceOrder.items.filter(
+  // Case 1: One order is MANUAL (e.g. `19831287.39305`, 3 items = $43.37) and the other is NORMAL
+  // (e.g. `#TM39370` "Pay For Replacement Order"): regardless of which card the user clicked
+  // "Gộp đơn" on, ALWAYS keep the NORMAL Shopify order as parent, copy factory/status/tracking/
+  // total cost + recipient info onto it, tag `Order ID: <manualCode>`, and delete the standalone
+  // MANUAL order so it disappears from the list and is NEVER double-counted in monthly cost reports.
+  if (
+    (sourceOrder.orderKind === FfmOrderKind.MANUAL &&
+      targetOrder.orderKind === FfmOrderKind.NORMAL) ||
+    (sourceOrder.orderKind === FfmOrderKind.NORMAL && targetOrder.orderKind === FfmOrderKind.MANUAL)
+  ) {
+    const manualOrder = sourceOrder.orderKind === FfmOrderKind.MANUAL ? sourceOrder : targetOrder;
+    const normalOrder = sourceOrder.orderKind === FfmOrderKind.NORMAL ? sourceOrder : targetOrder;
+    const activeSourceItems = manualOrder.items.filter(
       (it) => it.status !== FfmItemStatus.CANCELLED,
     );
-    const activeTargetItems = targetOrder.items.filter(
+    const activeTargetItems = normalOrder.items.filter(
       (it) => it.status !== FfmItemStatus.CANCELLED,
     );
     if (activeTargetItems.length === 0) {
       return NextResponse.json(
-        { error: `Đơn đích ${targetOrder.orderCode} không có dòng sản phẩm nào đang hoạt động.` },
+        { error: `Đơn đích ${normalOrder.orderCode} không có dòng sản phẩm nào đang hoạt động.` },
         { status: 400 },
       );
     }
 
-    const orderIdTag = `Order ID: ${sourceOrder.orderCode}`;
+    const orderIdTag = `Order ID: ${manualOrder.orderCode}`;
     const totalBase = activeSourceItems.reduce((s, it) => s + Number(it.baseCost ?? 0), 0);
     const totalShip = activeSourceItems.reduce((s, it) => s + Number(it.shippingCost ?? 0), 0);
     const totalCostSum = activeSourceItems.reduce((s, it) => s + Number(it.totalCost ?? 0), 0);
@@ -175,34 +182,34 @@ export async function POST(request: Request) {
     const perShips = totalShip > 0 ? splitEven(totalShip) : [];
 
     await prisma.$transaction(async (tx) => {
-      // Backfill missing recipient/address on target order (e.g. Pay For Replacement Order)
+      // Backfill missing recipient/address on target NORMAL order (e.g. Pay For Replacement Order)
       const needsAddrBackfill =
-        !targetOrder.customerName ||
-        targetOrder.customerName === "Unknown" ||
-        !targetOrder.zip ||
-        targetOrder.zip === "—";
-      if (needsAddrBackfill && sourceOrder.customerName && sourceOrder.customerName !== "Unknown") {
+        !normalOrder.customerName ||
+        normalOrder.customerName === "Unknown" ||
+        !normalOrder.zip ||
+        normalOrder.zip === "—";
+      if (needsAddrBackfill && manualOrder.customerName && manualOrder.customerName !== "Unknown") {
         await tx.ffmOrder.update({
-          where: { id: targetOrder.id },
+          where: { id: normalOrder.id },
           data: {
-            ...(!targetOrder.customerName || targetOrder.customerName === "Unknown"
-              ? { customerName: sourceOrder.customerName }
+            ...(!normalOrder.customerName || normalOrder.customerName === "Unknown"
+              ? { customerName: manualOrder.customerName }
               : {}),
-            ...(sourceOrder.customerEmail && !targetOrder.customerEmail
-              ? { customerEmail: sourceOrder.customerEmail }
+            ...(manualOrder.customerEmail && !normalOrder.customerEmail
+              ? { customerEmail: manualOrder.customerEmail }
               : {}),
-            ...(sourceOrder.phone && !targetOrder.phone ? { phone: sourceOrder.phone } : {}),
-            ...(sourceOrder.stateCode && !targetOrder.stateCode
-              ? { stateCode: sourceOrder.stateCode }
+            ...(manualOrder.phone && !normalOrder.phone ? { phone: manualOrder.phone } : {}),
+            ...(manualOrder.stateCode && !normalOrder.stateCode
+              ? { stateCode: manualOrder.stateCode }
               : {}),
-            ...(sourceOrder.address1 && (!targetOrder.address1 || targetOrder.address1 === "—")
-              ? { address1: sourceOrder.address1 }
+            ...(manualOrder.address1 && (!normalOrder.address1 || normalOrder.address1 === "—")
+              ? { address1: manualOrder.address1 }
               : {}),
-            ...(sourceOrder.city && (!targetOrder.city || targetOrder.city === "—")
-              ? { city: sourceOrder.city }
+            ...(manualOrder.city && (!normalOrder.city || normalOrder.city === "—")
+              ? { city: manualOrder.city }
               : {}),
-            ...(sourceOrder.zip && (!targetOrder.zip || targetOrder.zip === "—")
-              ? { zip: sourceOrder.zip }
+            ...(manualOrder.zip && (!normalOrder.zip || normalOrder.zip === "—")
+              ? { zip: manualOrder.zip }
               : {}),
           },
         });
@@ -250,7 +257,7 @@ export async function POST(request: Request) {
         });
       }
 
-      await tx.ffmOrder.delete({ where: { id: sourceOrder.id } });
+      await tx.ffmOrder.delete({ where: { id: manualOrder.id } });
     });
 
     await recordFulfillmentAudit({
@@ -258,10 +265,10 @@ export async function POST(request: Request) {
       actorUserId: auth.session.userId,
       action: "ffm.order.manual_merged",
       resourceType: "ffm_order",
-      resourceId: targetOrder.id,
+      resourceId: normalOrder.id,
       metadata: {
-        sourceOrderCode: sourceOrder.orderCode,
-        targetOrderCode: targetOrder.orderCode,
+        sourceOrderCode: manualOrder.orderCode,
+        targetOrderCode: normalOrder.orderCode,
         updatedCount: recipientsToUpdate.length,
         totalCostMerged: Math.round(totalCostSum * 100) / 100,
       },
@@ -271,8 +278,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       action: "merge",
-      sourceOrderCode: sourceOrder.orderCode,
-      targetOrderCode: targetOrder.orderCode,
+      sourceOrderCode: manualOrder.orderCode,
+      targetOrderCode: normalOrder.orderCode,
       updatedCount: recipientsToUpdate.length,
       deletedManualSource: true,
     });
