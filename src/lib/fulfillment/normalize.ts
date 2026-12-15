@@ -332,12 +332,13 @@ export function extractLastMileFromText(text: string | null | undefined): string
   if (direct) return direct;
 
   // Embedded USPS IMpb barcode: 420 + ZIP5[+4] + 20..26-digit 9...
-  const impb = raw.match(/\b420\d{5}(?:\d{4})?(9\d{19,25})\b/);
+  // Use digit lookaround instead of \b so labels without spaces (e.g. "USPS:420..." or Chinese prefix) still match.
+  const impb = raw.match(/(?<!\d)420\d{5}(?:\d{4})?(9\d{19,25})(?!\d)/);
   if (impb) return impb[1];
 
   // Embedded Yanwen Express, plain USPS, UniUni, UPS
   const embedded = raw.match(
-    /\b(YWE[A-Z0-9]{8,24}|9\d{19,25}|UUS[A-Z0-9]{10,22}|1Z[A-Z0-9]{16})\b/i,
+    /(?<![A-Z0-9])(YWE[A-Z0-9]{8,24}|9\d{19,25}|UUS[A-Z0-9]{10,22}|1Z[A-Z0-9]{16})(?![A-Z0-9])/i,
   );
   if (embedded) return embedded[1].toUpperCase();
 
