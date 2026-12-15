@@ -857,9 +857,11 @@ export async function reconcileTrackingWithShopify(params: {
     `${params.tenantId}:tracking_check_shopify:${storeFilter ?? "ALL"}`,
     120_000,
     async () => {
-      // Check pending rows (WAITING / READY / REVIEW) PLUS previously auto-marked DONE rows
-      // ("Đã có tracking trên Shopify...") to self-heal PARTIALLY_FULFILLED orders (e.g. #TM38500
-      // where a Beeful shirt had tracking on Shopify while the CKF Quilted Tote Bag was still Unfulfilled).
+      // Check pending rows (WAITING / READY / REVIEW) PLUS any DONE/SKIPPED rows from the last
+      // 45 days that were NEVER pushed by Tracking Sync (`pushedById: null`) — regardless of note —
+      // to self-heal PARTIALLY_FULFILLED orders (e.g. #TM38500 where a Beeful shirt had tracking
+      // on Shopify while the CKF Quilted Tote Bag was still Unfulfilled).
+      const reopenCutoff = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
       const candidateRows = await prisma.ffmTrackingQueue.findMany({
         where: {
           tenantId: params.tenantId,
@@ -871,8 +873,12 @@ export async function reconcileTrackingWithShopify(params: {
               },
             },
             {
-              state: FfmTrackingState.DONE,
-              note: { startsWith: "Đã có tracking trên Shopify" },
+              state: { in: [FfmTrackingState.DONE, FfmTrackingState.SKIPPED] },
+              pushedById: null,
+              OR: [
+                { processingDate: { gte: reopenCutoff } },
+                { note: { startsWith: "Đã có tracking trên Shopify" } },
+              ],
             },
           ],
         },
@@ -880,7 +886,7 @@ export async function reconcileTrackingWithShopify(params: {
       });
 
       const initialPendingCount = candidateRows.filter(
-        (r) => r.state !== FfmTrackingState.DONE,
+        (r) => r.state !== FfmTrackingState.DONE && r.state !== FfmTrackingState.SKIPPED,
       ).length;
 
       if (candidateRows.length === 0) {
@@ -1002,10 +1008,15 @@ export async function reconcileTrackingWithShopify(params: {
                 Boolean(row.lastMileNo && allTrackingNums.has(row.lastMileNo.toUpperCase())) ||
                 allTrackingNums.has(row.yanwenNo.toUpperCase());
 
-              // Self-heal PARTIALLY_FULFILLED orders (e.g. #TM38500) that were previously
-              // marked DONE only because another item (Beeful shirt) had tracking on Shopify.
-              if (row.state === FfmTrackingState.DONE) {
-                if (!isFullyFulfilled && !allTrackingNums.has(row.yanwenNo.toUpperCase())) {
+              // Self-heal PARTIALLY_FULFILLED / UNFULFILLED orders (e.g. #TM38500) that were
+              // previously marked DONE or SKIPPED without ever being pushed by Tracking Sync
+              // (e.g. because another factory's shirt had tracking on Shopify).
+              if (row.state === FfmTrackingState.DONE || row.state === FfmTrackingState.SKIPPED) {
+                if (
+                  !row.pushedById &&
+                  !isFullyFulfilled &&
+                  !allTrackingNums.has(row.yanwenNo.toUpperCase())
+                ) {
                   await prisma.ffmTrackingQueue.update({
                     where: { id: row.id },
                     data: {
