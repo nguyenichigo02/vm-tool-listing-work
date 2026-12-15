@@ -83,7 +83,10 @@ export async function GET(request: Request) {
             status: {
               in: [FfmItemStatus.FF_DONE, FfmItemStatus.TRACKING_UPDATED, FfmItemStatus.ROUTED],
             },
-            OR: [{ totalCost: null }, { totalCost: { lte: 0 } }],
+            AND: [
+              { OR: [{ totalCost: null }, { totalCost: { lte: 0 } }] },
+              { OR: [{ costSource: null }, { costSource: { not: "MERGED_PLACEHOLDER" } }] },
+            ],
           }
         : statusParam === "MISSING_ITEM"
           ? {
@@ -321,7 +324,10 @@ export async function GET(request: Request) {
           status: {
             in: [FfmItemStatus.FF_DONE, FfmItemStatus.TRACKING_UPDATED, FfmItemStatus.ROUTED],
           },
-          OR: [{ totalCost: null }, { totalCost: { lte: 0 } }],
+          AND: [
+            { OR: [{ totalCost: null }, { totalCost: { lte: 0 } }] },
+            { OR: [{ costSource: null }, { costSource: { not: "MERGED_PLACEHOLDER" } }] },
+          ],
           order: {
             tenantId: auth.session.tenantId,
             ...(storeCode ? { storeCode } : {}),
@@ -358,6 +364,7 @@ export async function GET(request: Request) {
     if (statusParam === "NEEDS_FF") {
       if (!needsFfStatuses.includes(it.status)) return false;
     } else if (statusParam === "MISSING_COST") {
+      if (it.costSource === "MERGED_PLACEHOLDER") return false;
       const eligible =
         it.status === FfmItemStatus.FF_DONE ||
         it.status === FfmItemStatus.TRACKING_UPDATED ||

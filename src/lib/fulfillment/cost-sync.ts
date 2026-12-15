@@ -1942,6 +1942,61 @@ export async function syncInkhubLiveToFfm(params: {
           }
         }
 
+        // Self-heal previously squashed 1-line placeholder replacement orders (e.g. `#TM39370`
+        // "Pay For Replacement Order" tagged `Order ID: 19831287.39305` when `19831287.39305` has 3
+        // real items on InkHub): convert the placeholder line to `$0` (`MERGED_PLACEHOLDER`) and
+        // re-create `19831287.39305` folded into `#TM39370` (`Gộp vào: #TM39370`) so all 3 real
+        // items appear inside `#TM39370` with individual costs and zero double-counting.
+        let foldCreatedManualIntoOrderCode: string | null = null;
+        if (
+          parentOrder &&
+          wasExplicitlyTaggedParent &&
+          cand.isManualDotOrder &&
+          inkItems.length > 1 &&
+          parentOrder.items.length === 1
+        ) {
+          const soleItem = parentOrder.items[0];
+          const isPlaceholder =
+            /pay for replacement|replacement order|invoice|custom order/i.test(
+              soleItem.parsedTitle,
+            ) ||
+            (!soleItem.color && !soleItem.size && !soleItem.sku);
+          if (isPlaceholder) {
+            const placeholderStatus = tracking
+              ? FfmItemStatus.TRACKING_UPDATED
+              : isDone
+                ? FfmItemStatus.FF_DONE
+                : factory
+                  ? FfmItemStatus.ROUTED
+                  : soleItem.status;
+            const placeholderNote = `Đã gộp chi tiết từ ${cand.primaryCode}`;
+            await prisma.ffmOrderItem.update({
+              where: { id: soleItem.id },
+              data: {
+                ...(factory ? { factoryId: factory.id, factoryCode: factory.code } : {}),
+                status: placeholderStatus,
+                ...(tracking && !soleItem.trackingNumber ? { trackingNumber: tracking } : {}),
+                baseCost: 0,
+                shippingCost: 0,
+                totalCost: 0,
+                costSource: "MERGED_PLACEHOLDER",
+                costUpdatedAt: new Date(),
+                factoryNote: placeholderNote,
+                issueTag: null,
+                updatedBy: params.userId,
+                version: { increment: 1 },
+              },
+            });
+            soleItem.status = placeholderStatus;
+            soleItem.totalCost = 0 as unknown as typeof soleItem.totalCost;
+            soleItem.costSource = "MERGED_PLACEHOLDER";
+            soleItem.factoryNote = placeholderNote;
+            foldCreatedManualIntoOrderCode = parentOrder.orderCode;
+            parentOrder = undefined;
+            itemsUpdated += 1;
+          }
+        }
+
         if (parentOrder && inkItems.length > 0) {
           const matchedParentItemIds = new Set<string>();
           const splitCostByItemId = new Map<
@@ -2438,6 +2493,9 @@ export async function syncInkhubLiveToFfm(params: {
                   : factory
                     ? FfmItemStatus.ROUTED
                     : FfmItemStatus.NEW;
+              const foldedFactoryNote = foldCreatedManualIntoOrderCode
+                ? buildMergedIntoTag(foldCreatedManualIntoOrderCode)
+                : null;
 
               try {
                 await prisma.ffmOrder.create({
@@ -2494,6 +2552,7 @@ export async function syncInkhubLiveToFfm(params: {
                                 costUpdatedAt: new Date(),
                               }
                             : {}),
+                          ...(foldedFactoryNote ? { factoryNote: foldedFactoryNote } : {}),
                           updatedBy: params.userId,
                         };
                       }),
@@ -4199,6 +4258,7 @@ export async function getMonthlyCostReport(params: {
     const hasCost = cost > 0;
     const needsCostCheck =
       !hasCost &&
+      item.costSource !== "MERGED_PLACEHOLDER" &&
       (item.status === FfmItemStatus.FF_DONE ||
         item.status === FfmItemStatus.TRACKING_UPDATED ||
         item.status === FfmItemStatus.ROUTED);

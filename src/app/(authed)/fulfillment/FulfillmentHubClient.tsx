@@ -1080,6 +1080,7 @@ export default function FulfillmentHubClient({
                           const badge = badgeMap[item.status];
                           const img = thumbUrl(item.imageUrl);
                           const isMissingCost =
+                            item.costSource !== "MERGED_PLACEHOLDER" &&
                             (item.totalCost === null || item.totalCost <= 0) &&
                             ["FF_DONE", "TRACKING_UPDATED", "ROUTED"].includes(item.status);
                           const accentBar =
