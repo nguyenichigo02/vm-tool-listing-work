@@ -30,6 +30,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AutoQueueGates, BatchColorMode, ColorTone } from "@/lib/auto-queue/preflight";
 import { computeMaxColorsForSizes } from "@/lib/auto-queue/preflight";
+import { getMockupFrameTopDropRatio } from "@/lib/mockup/top-drop";
 
 interface StoreSummary {
   id: string;
@@ -707,9 +708,15 @@ export default function AutoQueueClient() {
     setCatalogPage(1);
   }, [catalogSearch, catalogFilter, hotSaleMin, catalogMissingTplFilter, winnerPasteText, storeId]);
 
-  const activeStoreDomain = useMemo(
-    () => data?.stores.find((s) => s.id === storeId)?.shopifyDomain ?? null,
+  const activeStore = useMemo(
+    () => data?.stores.find((s) => s.id === storeId) ?? null,
     [data?.stores, storeId],
+  );
+
+  const activeStoreDomain = activeStore?.shopifyDomain ?? null;
+  const activeStoreTopDropPct = useMemo(
+    () => getMockupFrameTopDropRatio(activeStore) * 100,
+    [activeStore],
   );
 
   const reviewTemplateCounts = useMemo(() => {
@@ -2174,11 +2181,11 @@ export default function AutoQueueClient() {
                       const overlayStyle = region
                         ? {
                             left: `${(region.x / refW) * 100}%`,
-                            top: `${(region.y / refH) * 100 + 3}%`,
+                            top: `${(region.y / refH) * 100 + activeStoreTopDropPct}%`,
                             width: `${(region.width / refW) * 100}%`,
                             height: `${(region.height / refH) * 100}%`,
                           }
-                        : { left: "30%", top: "25%", width: "40%", height: "42%" };
+                        : { left: "30%", top: `${22 + activeStoreTopDropPct}%`, width: "40%", height: "42%" };
 
                       return (
                         <div className="p-3.5 pb-2">
@@ -2598,11 +2605,11 @@ export default function AutoQueueClient() {
                 const overlayStyle = region
                   ? {
                       left: `${(region.x / refW) * 100}%`,
-                      top: `${(region.y / refH) * 100 + 3}%`,
+                      top: `${(region.y / refH) * 100 + activeStoreTopDropPct}%`,
                       width: `${(region.width / refW) * 100}%`,
                       height: `${(region.height / refH) * 100}%`,
                     }
-                  : { left: "30%", top: "25%", width: "40%", height: "42%" };
+                  : { left: "30%", top: `${22 + activeStoreTopDropPct}%`, width: "40%", height: "42%" };
 
                 return (
                   <article key={item.id} className="card flex flex-col overflow-hidden">
@@ -4157,11 +4164,11 @@ export default function AutoQueueClient() {
         const overlayStyle = region
           ? {
               left: `${(region.x / refW) * 100}%`,
-              top: `${(region.y / refH) * 100 + 3}%`,
+              top: `${(region.y / refH) * 100 + activeStoreTopDropPct}%`,
               width: `${(region.width / refW) * 100}%`,
               height: `${(region.height / refH) * 100}%`,
             }
-          : { left: "30%", top: "25%", width: "40%", height: "42%" };
+          : { left: "30%", top: `${22 + activeStoreTopDropPct}%`, width: "40%", height: "42%" };
 
         return (
           <div

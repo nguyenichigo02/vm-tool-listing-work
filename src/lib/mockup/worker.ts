@@ -19,6 +19,7 @@ import { isFinalBullMqAttempt, shouldSkipMockupImageProcessing } from "./progres
 import { MOCKUP_QUEUE_NAME, type MockupJobPayload } from "./queue";
 import { resolveMockupSourceBuffer } from "./source";
 import { parseMockupSourceUrl } from "./source-url";
+import { getMockupFrameTopDropRatio } from "./top-drop";
 
 const concurrency = parseInt(process.env.MOCKUP_WORKER_CONCURRENCY || "8", 10);
 
@@ -151,6 +152,13 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
               mockupJob: {
                 select: {
                   draftId: true,
+                  draft: {
+                    select: {
+                      store: {
+                        select: { name: true, shopifyDomain: true },
+                      },
+                    },
+                  },
                 },
               },
             },
@@ -221,10 +229,18 @@ export function startMockupCompositeWorker(): Worker<MockupJobPayload> {
             throw new Error("Custom mockup compositeRegionPx is outside the source image");
           }
 
-          await compositeImageOnCustomMockup(sourceAsset.buffer, designBuffer, region, outputPath, {
-            width: imgW,
-            height: imgH,
-          });
+          const topDropRatio = getMockupFrameTopDropRatio(image.mockupJob.draft.store);
+          await compositeImageOnCustomMockup(
+            sourceAsset.buffer,
+            designBuffer,
+            region,
+            outputPath,
+            {
+              width: imgW,
+              height: imgH,
+            },
+            topDropRatio,
+          );
 
           // Write to MockupImage.compositeUrl only — no write to CustomMockupSource.outputPath
           await markImageCompleted(mockupImageId, outputKey);
