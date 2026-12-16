@@ -204,8 +204,13 @@ export async function GET(request: Request) {
       orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
     });
     const colorNameById = new Map(allStoreColors.map((c) => [c.id, c.name.trim().toLowerCase()]));
-    for (const tm of tplMockups) {
-      if (tm.mockup.view && tm.mockup.view !== "front") continue;
+    // Prefer "front" mockups first; fall back to other views (e.g. "back" for Racerback Tank Top)
+    // when a template has no "front" mockups configured for a color.
+    const orderedMockups = [
+      ...tplMockups.filter((tm) => !tm.mockup.view || tm.mockup.view.toLowerCase() === "front"),
+      ...tplMockups.filter((tm) => tm.mockup.view && tm.mockup.view.toLowerCase() !== "front"),
+    ];
+    for (const tm of orderedMockups) {
       const imgKey = tm.mockup.previewPath || tm.mockup.storagePath;
       if (!imgKey) continue;
       const entry: MockupOverlayEntry = {
