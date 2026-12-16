@@ -19,6 +19,7 @@ import { normalizeCompositeRegionPx, scaleCompositeRegionToImage } from "@/lib/m
 import { isOutOfBounds } from "@/lib/mockup/placement-region";
 import { resolveMockupSourceBuffer } from "@/lib/mockup/source";
 import { parseMockupSourceUrl } from "@/lib/mockup/source-url";
+import { getMockupFrameTopDropRatio } from "@/lib/mockup/top-drop";
 import { DEFAULT_PLACEMENT, type Placement } from "@/lib/placement/types";
 import { getClientForStore } from "@/lib/printify/account";
 import { ensurePrintifyImage } from "@/lib/printify/product";
@@ -418,7 +419,15 @@ export async function executeListingDesignSync(
         outputKey = `custom-mockups/renders/sync-${listing.id}-${timestamp}-${img.id}.webp`;
         outputPath = storage.resolvePath(outputKey);
         await mkdir(dirname(outputPath), { recursive: true });
-        await compositeImageOnCustomMockup(sourceBuffer, designBuffer, region, outputPath);
+        const topDropRatio = getMockupFrameTopDropRatio(listing.store);
+        await compositeImageOnCustomMockup(
+          sourceBuffer,
+          designBuffer,
+          region,
+          outputPath,
+          { width: imgW, height: imgH },
+          topDropRatio,
+        );
       } else {
         outputKey = `mockups/sync-${listing.id}-${timestamp}-${img.id}.png`;
         outputPath = storage.resolvePath(outputKey);

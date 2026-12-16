@@ -6,6 +6,7 @@
 
 import sharp from "sharp";
 import { liftLowDesignToTop } from "../auto-queue/upscale";
+import { DEFAULT_MOCKUP_FRAME_TOP_DROP_RATIO } from "./top-drop";
 import { SHARP_OPTIONS } from "../images/probe";
 import type { Placement } from "../placement/types";
 
@@ -93,21 +94,19 @@ export async function compositeImage(options: CompositeImageOptions): Promise<vo
     .toFile(outputPath);
 }
 
-/** Drop the design frame 3% below the configured top edge so artwork never hugs the T-shirt collar. */
-const MOCKUP_FRAME_TOP_DROP_RATIO = 0.03;
-
 export async function compositeImageOnCustomMockup(
   mockupBuffer: Buffer,
   designBuffer: Buffer,
   region: CustomCompositeRegion,
   outputPath: string,
   mockupDimensions?: { width: number; height: number },
+  topDropRatio: number = DEFAULT_MOCKUP_FRAME_TOP_DROP_RATIO,
 ): Promise<void> {
   // Get actual mockup dimensions to clamp region safely (skip metadata read if caller already probed it)
   const { width: mockupW = 9999, height: mockupH = 9999 } =
     mockupDimensions ?? (await sharp(mockupBuffer, SHARP_OPTIONS).metadata());
 
-  const topDropPx = Math.round(mockupH * MOCKUP_FRAME_TOP_DROP_RATIO);
+  const topDropPx = Math.round(mockupH * topDropRatio);
   const left = Math.max(0, Math.min(Math.round(region.x), mockupW - 1));
   const top  = Math.max(0, Math.min(Math.round(region.y) + topDropPx, mockupH - 1));
   // Clamp design size to not exceed remaining space after offset
