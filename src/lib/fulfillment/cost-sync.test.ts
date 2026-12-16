@@ -1007,6 +1007,58 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
     expect([...res.reclaimedIds]).toEqual([]);
   });
 
+  it("reclaims uncosted ROUTED MERCHIZE apparel items when InkHub fulfills via Printify (e.g. #MC7302)", () => {
+    const res = matchInkhubItemsToFfmItems({
+      inkItems: [
+        { SKU: "3001-HEATHER TEAM PURPLE-XS" },
+        { SKU: "3001-HEATHER RASPBERRY-XS" },
+        { SKU: "3001-DEEP TEAL-XS" },
+      ],
+      ffmItems: [
+        {
+          id: "mc7302-1",
+          sku: "71885038900073835054",
+          color: "Heather Team Purple",
+          size: "XS",
+          parsedTitle: "My Therapy T-shirt",
+          status: FfmItemStatus.ROUTED,
+          factoryCode: "MERCHIZE",
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+        },
+        {
+          id: "mc7302-2",
+          sku: "15679063149552484769",
+          color: "Heather Raspberry",
+          size: "XS",
+          parsedTitle: "Instructor Torturer T-shirt",
+          status: FfmItemStatus.ROUTED,
+          factoryCode: "MERCHIZE",
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+        },
+        {
+          id: "mc7302-3",
+          sku: "23389973350634483313",
+          color: "Deep Teal",
+          size: "XS",
+          parsedTitle: "Everything Is Fine T-shirt",
+          status: FfmItemStatus.ROUTED,
+          factoryCode: "MERCHIZE",
+          costSource: null,
+          totalCost: null,
+          imageUrl: null,
+        },
+      ],
+      inkFactoryCode: "PRINTIFY",
+    });
+
+    expect(res.matchedIds).toEqual(["mc7302-1", "mc7302-2", "mc7302-3"]);
+    expect([...res.reclaimedIds]).toEqual(["mc7302-1", "mc7302-2", "mc7302-3"]);
+  });
+
   it("drops InkHub-duplicate Merchize invoice ($25.67) on #TM39182 while keeping real Merchize Suncatcher invoice ($11.13 RG-33763-42579)", () => {
     const allItems = [
       {

@@ -502,13 +502,14 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
   };
 
   // Also allow an InkHub order to reclaim an uncosted item assigned to ANOTHER InkHub factory
-  // (e.g. Printify with `$ Thiếu!` on #TM39041 Row 4 White/2XL) when SKU or Color+Size matches
+  // (e.g. Printify with `$ Thiếu!` on #TM39041 Row 4 White/2XL, or uncosted ROUTED MERCHIZE
+  // apparel on #MC7302 switched to Printify `In production` $40.18) when SKU or Color+Size matches
   // EXACTLY, BEFORE falling back to a wrong-size color-only match (White/S).
-  // NEVER reclaim an item explicitly set to ROUTED (e.g. staff manually switched #TM39399 from
-  // Beeful -> Printify due to an address issue while Beeful is not yet cancelled on InkHub).
+  // NEVER reclaim a non-MERCHIZE item explicitly set to ROUTED (e.g. staff manually switched #TM39399
+  // from Beeful -> Printify due to an address issue while Beeful is not yet cancelled on InkHub).
   const canReclaimUncostedInkhubFactory = (fi: T, inkSkuRaw: string): boolean => {
     if (fi.status === FfmItemStatus.CANCELLED) return false;
-    if (fi.status === FfmItemStatus.ROUTED) return false;
+    if (fi.status === FfmItemStatus.ROUTED && fi.factoryCode !== "MERCHIZE") return false;
     if (!inkFactoryCode || !fi.factoryCode || fi.factoryCode === inkFactoryCode) return false;
     if (isLockedNonInkhubFactoryItem(fi, inkFactoryCode)) return false;
     if (fi.costSource === "MANUAL") return false;
