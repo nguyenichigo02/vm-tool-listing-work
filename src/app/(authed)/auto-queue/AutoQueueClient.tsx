@@ -969,7 +969,7 @@ export default function AutoQueueClient() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             storeId,
-            limit: 20,
+            limit: 50,
             batchSize: BATCH_SIZE,
             skipExisting: batchIdx > 0,
           }),

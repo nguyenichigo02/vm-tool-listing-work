@@ -190,48 +190,30 @@ export function extractDarkPairBase(name: string): {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[đĐ]/g, "d");
 
-  const prefixPatterns: Array<{ mode: "light" | "dark"; re: RegExp }> = [
-    { mode: "light", re: /^ver[\s_-]*sang[\s_-]+(.+)$/i },
-    { mode: "dark", re: /^ver[\s_-]*toi[\s_-]+(.+)$/i },
+  const markerPatterns: Array<{ mode: "light" | "dark"; re: RegExp }> = [
+    { mode: "dark", re: /(?:^|[\s_\-.(\[])ver[\s_-]*toi(?:$|[\s_\-.)\]])/i },
+    { mode: "light", re: /(?:^|[\s_\-.(\[])ver[\s_-]*sang(?:$|[\s_\-.)\]])/i },
+    { mode: "dark", re: /(?:^|[\s_\-.(\[])(?:toi|dark)(?:$|[\s_\-.)\]])/i },
+    { mode: "light", re: /(?:^|[\s_\-.(\[])(?:sang|light)(?:$|[\s_\-.)\]])/i },
   ];
-  for (const { mode, re } of prefixPatterns) {
-    const match = normalized.match(re);
-    if (match?.[1]) {
-      const cleanDisplay = match[1]
-        .replace(/^[\s_-]+|[\s_-]+$/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-      return {
-        mode,
-        base: cleanDisplay
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, " ")
-          .trim(),
-        displayName: cleanDisplay,
-      };
-    }
-  }
 
-  const suffixPatterns: Array<{ mode: "light" | "dark"; re: RegExp }> = [
-    { mode: "light", re: /^(.+?)[\s_-]+ver[\s_-]*sang$/i },
-    { mode: "dark", re: /^(.+?)[\s_-]+ver[\s_-]*toi$/i },
-  ];
-  for (const { mode, re } of suffixPatterns) {
-    const match = normalized.match(re);
-    if (match?.[1]) {
-      const cleanDisplay = match[1]
-        .replace(/^[\s_-]+|[\s_-]+$/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-      return {
-        mode,
-        base: cleanDisplay
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, " ")
-          .trim(),
-        displayName: cleanDisplay,
-      };
-    }
+  for (const { mode, re } of markerPatterns) {
+    if (!re.test(normalized)) continue;
+    const stripped = normalized
+      .replace(new RegExp(re.source, "gi"), " ")
+      .replace(/[()[\]]+/g, " ")
+      .replace(/(?:\s*-\s*){2,}/g, " - ")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s_\-]+|[\s_\-]+$/g, "")
+      .trim();
+    return {
+      mode,
+      base: stripped
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim(),
+      displayName: stripped,
+    };
   }
 
   const cleanDisplay = withoutExt.replace(/\s+/g, " ").trim();
@@ -240,6 +222,7 @@ export function extractDarkPairBase(name: string): {
     base: cleanDisplay
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[đĐ]/g, "d")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, " ")
       .trim(),

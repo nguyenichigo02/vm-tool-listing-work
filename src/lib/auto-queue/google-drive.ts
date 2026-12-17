@@ -43,20 +43,23 @@ function normalizeForMatch(value: string): string {
     .replace(/\.(?:png|jpe?g|webp)$/i, "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
     .toLowerCase()
-    .replace(/^ver[\s_-]*(?:sang|toi)[\s_-]+/i, "")
-    .replace(/[\s_-]+ver[\s_-]*(?:sang|toi)$/i, "")
+    .replace(/(?:^|[\s_\-.(\[])ver[\s_-]*(?:sang|toi)(?:$|[\s_\-.)\]])/gi, " ")
+    .replace(/(?:^|[\s_\-.(\[])(?:sang|toi|light|dark)(?:$|[\s_\-.)\]])/gi, " ")
     .replace(/\b(?:unisex\s+)?(?:graphic\s+)?(?:t[\s-]?shirts?|tees?)\b/gi, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
 
-function isDarkFileName(name: string): boolean {
-  const norm = name
+export function isDarkVariantFileName(name: string): boolean {
+  const withoutExt = name.replace(/\.(?:png|jpe?g|webp)$/i, "");
+  const norm = withoutExt
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
     .toLowerCase();
-  return /(?:ver[_\s-]*toi|(?:^|[_\s-])toi(?:$|[_\s.-])|(?:^|[_\s-])dark(?:$|[_\s.-]))/.test(norm);
+  return /ver[\s_-]*toi|(?:^|[^a-z0-9])(?:toi|dark)(?:$|[^a-z0-9])/.test(norm);
 }
 
 function isPngBuffer(buf: Buffer): boolean {
@@ -474,7 +477,7 @@ export async function fetchGoogleDriveTransparentPngs(params: {
             buffer: dl.buffer,
             width,
             height,
-            isDark: isDarkFileName(dl.name),
+            isDark: isDarkVariantFileName(dl.name),
             source: "drive" as const,
           };
         } catch {

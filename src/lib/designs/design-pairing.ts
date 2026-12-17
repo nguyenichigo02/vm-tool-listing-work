@@ -1,5 +1,5 @@
-export const LIGHT_TOKENS = ["sang", "light", "bright"];
-export const DARK_TOKENS = ["toi", "dark"];
+export const LIGHT_TOKENS = ["sang", "light", "bright", "versang"];
+export const DARK_TOKENS = ["toi", "dark", "vertoi"];
 const BRACKET_STRIP = /^[[(]|[)\]]$/g;
 const FILE_EXT = /\.[^.]+$/;
 const TOKEN_MATCH = /[^\s_\-–—·]+/g;
@@ -118,7 +118,10 @@ export function parseDesignName(rawName: string): ParsedDesignName | null {
  * Strips diacritics and lowercases so "sáng" and "sang" group together.
  */
 function pairKey(baseName: string): string {
-  return stripDiacritics(baseName.trim().toLocaleLowerCase("vi-VN"));
+  return stripDiacritics(baseName.trim().toLocaleLowerCase("vi-VN"))
+    .replace(/(?:^|\s)ver(?=\s|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function pairDesigns(designs: Array<{ id: string; name: string }>): PairingResult {
