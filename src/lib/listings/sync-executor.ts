@@ -22,6 +22,7 @@ import { parseMockupSourceUrl } from "@/lib/mockup/source-url";
 import { getMockupFrameTopDropRatio } from "@/lib/mockup/top-drop";
 import { DEFAULT_PLACEMENT, type Placement } from "@/lib/placement/types";
 import { getClientForStore } from "@/lib/printify/account";
+import { enrichColorHex } from "@/lib/printify/color-hex";
 import { ensurePrintifyImage } from "@/lib/printify/product";
 import {
   buildMockupAlt,
@@ -279,16 +280,18 @@ export async function executeListingDesignSync(
   const colorToneByName = new Map<string, "light" | "dark">();
   for (const sc of listing.store?.colors ?? []) {
     const key = normalizeColor(sc.name);
-    colorHexByName.set(key, sc.hex);
-    colorToneByName.set(key, inferToneFromHex(sc.hex, sc.colorGroup));
+    const hex = enrichColorHex(sc.name, sc.hex);
+    colorHexByName.set(key, hex);
+    colorToneByName.set(key, inferToneFromHex(hex, sc.colorGroup));
   }
   for (const v of listing.variants) {
     const key = normalizeColor(v.colorName);
+    const hex = enrichColorHex(v.colorName, v.colorHex);
     if (!colorHexByName.has(key)) {
-      colorHexByName.set(key, v.colorHex);
+      colorHexByName.set(key, hex);
     }
     if (!colorToneByName.has(key)) {
-      colorToneByName.set(key, inferToneFromHex(v.colorHex, "auto"));
+      colorToneByName.set(key, inferToneFromHex(hex, "auto"));
     }
   }
 
