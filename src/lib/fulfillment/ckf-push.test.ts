@@ -51,11 +51,13 @@ describe("GoogleSheetsClient.appendRows column-A anchoring", () => {
 });
 
 describe("CKF row builder & product type detection", () => {
-  it("detects SMF for blouses alongside tote, bedding, quilt, and dress", () => {
+  it("detects accurate CKF product codes for blouses (TM vs TLL), tote, long sleeve v-neck, quilt, and dress", () => {
     expect(guessCkfProductType("Crimson Bloom Blouse")).toBe("SMF");
-    expect(guessCkfProductType("Quilted Tote Bag")).toBe("QUILTED-TOTE");
-    expect(guessCkfProductType("Floral Quilt")).toBe("QUILT");
-    expect(guessCkfProductType("Summer Dress")).toBe("DRESS");
+    expect(guessCkfProductType("Midnight Peony Mahjong Blouse", "TLL")).toBe("561SDF");
+    expect(guessCkfProductType("Quilted Tote Bag")).toBe("A02-2024");
+    expect(guessCkfProductType("Patchwork Celebration Long Sleeve V-neck")).toBe("YLU");
+    expect(guessCkfProductType("Floral Quilt")).toBe("A03-13");
+    expect(guessCkfProductType("Summer Dress")).toBe("YCQ");
   });
 
   it("maps all 28 CKF columns accurately and preserves leading-zero zip codes", () => {
@@ -227,14 +229,14 @@ describe("CKF history auto-learning with Col R (Color / Version)", () => {
       }),
     ]);
 
-    expect(lookupCkfHistory(history, "patchwork quilt block blouse", "dark ver", "2xl")).toEqual({
+    expect(lookupCkfHistory(history, "patchwork quilt block blouse", "dark ver", "2xl")).toMatchObject({
       type: "SMF",
       design: "https://drive.google.com/dark-design",
       mockup: "https://drive.google.com/dark-mockup",
     });
 
     // Ver 2 is NOT in history yet -> must NOT copy Ver 1's design/mockup!
-    expect(lookupCkfHistory(history, "winter frost blouse", "ver 2", "2xl")).toEqual({
+    expect(lookupCkfHistory(history, "winter frost blouse", "ver 2", "2xl")).toMatchObject({
       type: "SMF",
       design: "",
       mockup: "",
@@ -242,6 +244,54 @@ describe("CKF history auto-learning with Col R (Color / Version)", () => {
 
     expect(history.existingKeys.has("TM39003|winter frost blouse|2xl|ver 1")).toBe(true);
     expect(history.existingKeys.has("TM39003|winter frost blouse|2xl|ver 2")).toBe(false);
+    expect(history.existingCounts.get("TM39003|winter frost blouse|2xl")).toBe(1);
+    expect(history.existingCounts.get("TM39003|winter frost blouse|*")).toBe(1);
+  });
+
+  it("matches CKF_Push.gs: learns category type/size for new items, enforces exact dim-size designs, and falls back when Col R is unused", () => {
+    const history = buildCkfHistoryIndex([
+      makeCkfRow({
+        order: "#TM39774",
+        type: "A02-2024",
+        size: "38x35",
+        color: "",
+        title: "Patchwork Garden Quilted Tote Bag",
+        design: "https://drive.google.com/tote-38x35",
+        mockup: "https://cdn.shopify.com/tote.webp",
+      }),
+      makeCkfRow({
+        order: "#TM39781",
+        type: "SMF",
+        size: "M",
+        color: "",
+        title: "Patchwork Celebration Blouse",
+        design: "https://drive.google.com/blouse-design",
+        mockup: "https://cdn.shopify.com/blouse.webp",
+      }),
+    ]);
+
+    // 1. Single-version product (hasColor=false) still learns design even if Shopify passes a color
+    expect(lookupCkfHistory(history, "patchwork celebration blouse", "default", "xl")).toMatchObject({
+      type: "SMF",
+      design: "https://drive.google.com/blouse-design",
+      mockup: "https://cdn.shopify.com/blouse.webp",
+    });
+
+    // 2. Dimension size 43x40 does NOT steal 38x35's design, but inherits type + mockup
+    expect(lookupCkfHistory(history, "patchwork garden quilted tote bag", "", "43x40")).toMatchObject({
+      type: "A02-2024",
+      design: "",
+      mockup: "https://cdn.shopify.com/tote.webp",
+    });
+
+    // 3. Brand-new Quilted Tote Bag learns type A02-2024 + default size 38x35 via category suffix
+    expect(lookupCkfHistory(history, "brand new holiday quilted tote bag", "", "")).toMatchObject({
+      type: "A02-2024",
+      design: "",
+      mockup: "",
+      size: "38x35",
+    });
+    expect(history.useHash).toBe(true);
   });
 });
 

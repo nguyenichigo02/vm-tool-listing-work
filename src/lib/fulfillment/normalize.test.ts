@@ -5,6 +5,7 @@ import {
   classifyTrackingCarrier,
   detectMerchizeKind,
   extractOrderNumberInt,
+  inchToCkfSize,
   isCkfAutoTitle,
   isColorMatch,
   isPersonalizedItem,
@@ -101,6 +102,13 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
 
     expect(normalizeSizeKey("4.5 x 4.5 inch")).toBe("4.5x4.5");
     expect(normalizeSizeKey("10 X 10")).toBe("10x10");
+
+    // CKF inch -> cm size mapping (matching CKF_Push.gs ckfInchToCkfSize_)
+    expect(inchToCkfSize('15" x 14" x 4"')).toBe("38x35");
+    expect(inchToCkfSize("17'' x 16'' x 4''")).toBe("43x40");
+    expect(inchToCkfSize("80'' x 90''")).toBe("203x228");
+    expect(inchToCkfSize("38x35")).toBe("38x35");
+    expect(inchToCkfSize("XL")).toBe("XL");
 
     expect(isColorMatch("Heather Navy", "NAVY")).toBe(true);
     expect(isColorMatch("Solid Black", "BLACK")).toBe(true);
@@ -209,6 +217,30 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
       yanwenNo: "UL841854455YP",
       lastMileNo: "",
       status: "Info Received",
+    });
+
+    // US tracking appearing AFTER "Shipment Information" / "Pickup" must still be captured,
+    // and GOFO / SpeedX last-mile numbers must also be recognized
+    const pasteAfterDetailHeading = `
+      UL863611385YP
+      Shipment Information
+      In Transportation
+      420386479214490416422024406284
+      UL863611297YP
+      Pickup
+      GFUS01023456789012
+    `;
+    const parsedAfterHeading = parseYanwenPasteDetailed(pasteAfterDetailHeading);
+    expect(parsedAfterHeading).toHaveLength(2);
+    expect(parsedAfterHeading[0]).toMatchObject({
+      yanwenNo: "UL863611385YP",
+      carrier: "USPS",
+      lastMileNo: "9214490416422024406284",
+    });
+    expect(parsedAfterHeading[1]).toMatchObject({
+      yanwenNo: "UL863611297YP",
+      carrier: "GOFO",
+      lastMileNo: "GFUS01023456789012",
     });
   });
 

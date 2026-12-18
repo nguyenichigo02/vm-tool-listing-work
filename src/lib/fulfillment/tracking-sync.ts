@@ -16,7 +16,7 @@ import {
 import { getFfmShopifyClient } from "./shopify";
 
 const SKIP_TRACKING_STATUSES = ["refund", "return", "cancel", "cancelled"];
-const YANWEN_BATCH_SIZE = 100;
+const YANWEN_BATCH_SIZE = 50;
 
 function parseUsDateSafe(raw: string): Date | null {
   const s = String(raw ?? "").trim();
@@ -127,9 +127,10 @@ export async function syncTrackingFromSupplier(params: {
         grouped.set(key, cur);
       }
 
-      // Flag orders carrying >1 tracking number (split shipment, matching Mã.gs ulPerOrder)
+      // Flag orders carrying >1 active (non-cancelled) tracking number (split shipment, matching Mã.gs ulPerOrder)
       const trackingCountPerOrder = new Map<string, number>();
       for (const entry of grouped.values()) {
+        if (entry.isCancelled) continue;
         const ok = `${store.code}|${normalizeOrderCode(entry.orderCode)}`;
         trackingCountPerOrder.set(ok, (trackingCountPerOrder.get(ok) ?? 0) + 1);
       }
@@ -241,7 +242,7 @@ export async function applyYanwenPaste(params: {
     where: {
       tenantId: params.tenantId,
       yanwenNo: { in: Array.from(byYanwen.keys()) },
-      state: { in: [FfmTrackingState.WAITING, FfmTrackingState.REVIEW] },
+      state: { in: [FfmTrackingState.WAITING, FfmTrackingState.REVIEW, FfmTrackingState.READY] },
     },
   });
 
@@ -358,7 +359,8 @@ export async function getTrackingSummary(tenantId: string) {
   const waitingNoUs: Array<
     (typeof rows)[number] & { daysSinceProcessing: number; isLate: boolean }
   > = [];
-  const needLookupNums: string[] = [];
+  const needLookupEntries: Array<{ yanwenNo: string; days: number }> = [];
+  const needLookupSeen = new Set<string>();
 
   for (const r of rows) {
     const s = byStore.get(r.storeCode) ?? {
@@ -387,27 +389,36 @@ export async function getTrackingSummary(tenantId: string) {
       s.nextOrder = r.orderCode;
     }
 
+    const days = r.processingDate
+      ? Math.floor((nowMs - r.processingDate.getTime()) / (24 * 60 * 60 * 1000))
+      : 0;
+
     if (r.state === FfmTrackingState.REVIEW) {
       needManual.push(r);
-      if (!r.lastMileNo && YANWEN_UL_RE.test(r.yanwenNo) && !needLookupNums.includes(r.yanwenNo)) {
-        needLookupNums.push(r.yanwenNo);
+      if (!r.lastMileNo && YANWEN_UL_RE.test(r.yanwenNo) && !needLookupSeen.has(r.yanwenNo)) {
+        needLookupSeen.add(r.yanwenNo);
+        needLookupEntries.push({ yanwenNo: r.yanwenNo, days });
       }
     }
 
     if (r.state === FfmTrackingState.WAITING) {
-      const days = r.processingDate
-        ? Math.floor((nowMs - r.processingDate.getTime()) / (24 * 60 * 60 * 1000))
-        : 0;
       const isLate = days >= stuckDays;
       if (isLate) s.lateWaiting += 1;
       waitingNoUs.push({ ...r, daysSinceProcessing: days, isLate });
-      if (!r.lastMileNo && YANWEN_UL_RE.test(r.yanwenNo) && !needLookupNums.includes(r.yanwenNo)) {
-        needLookupNums.push(r.yanwenNo);
+      if (!r.lastMileNo && YANWEN_UL_RE.test(r.yanwenNo) && !needLookupSeen.has(r.yanwenNo)) {
+        needLookupSeen.add(r.yanwenNo);
+        needLookupEntries.push({ yanwenNo: r.yanwenNo, days });
       }
     }
 
     byStore.set(r.storeCode, s);
   }
+
+  // Sort oldest-first (matching Mã.gs rowsNeedingLookup_) so Batch 1 always checks the orders
+  // most likely to already have US last-mile tracking.
+  const needLookupNums = needLookupEntries
+    .sort((a, b) => b.days - a.days)
+    .map((e) => e.yanwenNo);
 
   const yanwenBatches: Array<{ index: number; count: number; rangeLabel: string; url: string }> =
     [];
@@ -468,7 +479,7 @@ interface ShopifyFulfillmentCreateResponse {
 
 const FIND_ORDER_FOR_FULFILL_QUERY = `
 query FindOrderForTracking($query: String!) {
-  orders(first: 3, query: $query) {
+  orders(first: 5, query: $query) {
     nodes {
       id
       name
@@ -539,7 +550,7 @@ export async function pushApprovedTrackingToShopify(params: {
         ...(storeFilter ? { storeCode: storeFilter } : {}),
       },
       orderBy: { orderNumberInt: "asc" },
-      take: 100,
+      take: 250,
     });
 
     let pushed = 0;
@@ -1011,24 +1022,37 @@ export async function reconcileTrackingWithShopify(params: {
               // Self-heal PARTIALLY_FULFILLED / UNFULFILLED orders (e.g. #TM38500) that were
               // previously marked DONE or SKIPPED without ever being pushed by Tracking Sync
               // (e.g. because another factory's shirt had tracking on Shopify).
+              // If the row ALREADY has a valid lastMileNo that is NOT on Shopify yet, keep it
+              // and reopen directly into READY so staff don't have to re-paste Yanwen!
               if (row.state === FfmTrackingState.DONE || row.state === FfmTrackingState.SKIPPED) {
                 if (
                   !row.pushedById &&
                   !isFullyFulfilled &&
                   !allTrackingNums.has(row.yanwenNo.toUpperCase())
                 ) {
+                  const hasUnusedLastMile = Boolean(
+                    row.lastMileNo && !allTrackingNums.has(row.lastMileNo.toUpperCase()),
+                  );
                   await prisma.ffmTrackingQueue.update({
                     where: { id: row.id },
                     data: {
-                      state: FfmTrackingState.WAITING,
+                      state: hasUnusedLastMile
+                        ? FfmTrackingState.READY
+                        : FfmTrackingState.WAITING,
                       approved: false,
-                      lastMileNo: null,
-                      lastMileCarrier: null,
-                      trackingUrl: null,
+                      ...(hasUnusedLastMile
+                        ? {}
+                        : {
+                            lastMileNo: null,
+                            lastMileCarrier: null,
+                            trackingUrl: null,
+                          }),
                       pushedAt: null,
                       trackingStatus: shOrder.displayFulfillmentStatus,
                       lastCheckAt: now,
-                      note: "Đơn giao 1 phần (Partially Fulfilled) — item CKF chưa có tracking trên Shopify",
+                      note: hasUnusedLastMile
+                        ? "Đơn giao 1 phần — đã có US tracking sẵn sàng đẩy lên Shopify"
+                        : "Đơn giao 1 phần (Partially Fulfilled) — item CKF chưa có tracking trên Shopify",
                     },
                   });
                   reopened += 1;

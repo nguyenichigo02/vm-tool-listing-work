@@ -37,17 +37,40 @@ export interface CkfPreviewRow {
 }
 
 function formatUsDate(d: Date): string {
-  return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  }).formatToParts(d);
+  const m = parts.find((p) => p.type === "month")?.value ?? String(d.getMonth() + 1);
+  const day = parts.find((p) => p.type === "day")?.value ?? String(d.getDate());
+  const y = parts.find((p) => p.type === "year")?.value ?? String(d.getFullYear());
+  return `${m}/${day}/${y}`;
 }
 
-export function guessCkfProductType(title: string): string {
+export function guessCkfProductType(title: string, storeCode?: string): string {
   const t = normText(title);
-  if (t.includes("tote bag")) return "QUILTED-TOTE";
-  if (t.includes("bedding")) return "BEDDING";
-  if (t.includes("blouse")) return "SMF";
-  if (t.includes("quilt")) return "QUILT";
-  if (t.includes("dress")) return "DRESS";
+  if (t.includes("tote bag")) return "A02-2024";
+  if (t.includes("long sleeve v-neck") || t.includes("long sleeve v neck")) return "YLU";
+  if (t.includes("dress")) return "YCQ";
+  if (t.includes("bedding") || t.includes("quilt")) return "A03-13";
+  if (t.includes("blouse")) return storeCode?.toUpperCase() === "TLL" ? "561SDF" : "SMF";
   return "";
+}
+
+/**
+ * Category suffix keys matching CKF_Push.gs `ckfCatKeys_`:
+ * e.g. "holly christmas patchwork quilted tote bag" ->
+ * ["patchwork quilted tote bag", "quilted tote bag", "tote bag", "bag"]
+ */
+export function ckfCatKeys(titleNorm: string): string[] {
+  const words = titleNorm.split(" ").filter(Boolean);
+  const out: string[] = [];
+  for (let n = Math.min(4, words.length - 1); n >= 1; n--) {
+    out.push(words.slice(-n).join(" "));
+  }
+  return out;
 }
 
 function formatSheetZip(zip: string): string {
@@ -99,13 +122,19 @@ export interface CkfHistoryEntry {
   type: string;
   design: string;
   mockup: string;
+  size?: string;
 }
 
 export interface CkfHistoryIndex {
   existingKeys: Set<string>;
+  existingCounts: Map<string, number>;
   byTitleColorSize: Map<string, CkfHistoryEntry>;
   byTitleColor: Map<string, CkfHistoryEntry>;
+  byTitleSize: Map<string, CkfHistoryEntry>;
   byTitle: Map<string, CkfHistoryEntry>;
+  hasColor: Set<string>;
+  byCategory: Map<string, { type: string; size: string }>;
+  useHash: boolean;
 }
 
 function mergeCkfHistory(
@@ -116,49 +145,99 @@ function mergeCkfHistory(
     type: next.type || prev?.type || "",
     design: next.design || prev?.design || "",
     mockup: next.mockup || prev?.mockup || "",
+    size: next.size || prev?.size || "",
   };
 }
 
 /**
- * Indexes CKF history rows (`A2:AB`) including Col R (`row[17]` = Color / Version such as
- * `Dark Ver`, `Ver 1`, `Ver 2`, `Pink`) so multi-version products never cross-contaminate
- * design/mockup links across versions.
+ * Indexes CKF history rows (`A2:AB`) matching CKF_Push.gs `ckfCollect_`:
+ * - Multi-row deduplication counts (`order|title|size` and `order|title|*`)
+ * - Col R (`Color / Version`) isolation ONLY when the product actually uses Col R (`hasColor`)
+ * - Dimension-size (`38x35`, `43x40`, `203x228`) exact-size design matching
+ * - Category suffix auto-learning (`learnCat`) for brand-new products
+ * - Auto-detection of `#` order code prefix from the last 30 non-empty rows
  */
 export function buildCkfHistoryIndex(ckfValues: string[][]): CkfHistoryIndex {
   const existingKeys = new Set<string>();
+  const existingCounts = new Map<string, number>();
   const byTitleColorSize = new Map<string, CkfHistoryEntry>();
   const byTitleColor = new Map<string, CkfHistoryEntry>();
+  const byTitleSize = new Map<string, CkfHistoryEntry>();
   const byTitle = new Map<string, CkfHistoryEntry>();
+  const hasColor = new Set<string>();
+  const byCategory = new Map<string, { type: string; size: string }>();
+  const recentOrders: string[] = [];
 
   for (const row of ckfValues) {
-    const ord = normalizeOrderCode(row[3]); // D = Order Number
+    const rawOrd = (row[3] ?? "").trim(); // D = Order Number
+    const ord = normalizeOrderCode(rawOrd);
+    if (!ord) continue;
+
+    recentOrders.push(rawOrd);
     const type = (row[15] ?? "").trim(); // P = Product type
-    const size = normText(row[16]); // Q = Size
+    const rawSize = (row[16] ?? "").trim(); // Q = Size
+    const size = normText(rawSize);
     const color = normText(row[17]); // R = Color / Version (e.g. Dark Ver, Ver 2)
     const title = normText(row[19]); // T = Item Name
     const design = (row[26] ?? "").trim(); // AA = Design link
     const mockup = (row[27] ?? "").trim(); // AB = Mockup link
 
-    if (ord && title) {
+    if (title) {
       existingKeys.add(`${ord}|${title}|${size}|${color}`);
+      const kExact = `${ord}|${title}|${size}`;
+      const kAny = `${ord}|${title}|*`;
+      existingCounts.set(kExact, (existingCounts.get(kExact) ?? 0) + 1);
+      existingCounts.set(kAny, (existingCounts.get(kAny) ?? 0) + 1);
     }
+
     if (title && (type || design || mockup)) {
-      const entry: CkfHistoryEntry = { type, design, mockup };
+      const entry: CkfHistoryEntry = { type, design, mockup, size: rawSize };
       const tcsKey = `${title}|${color}|${size}`;
       const tcKey = `${title}|${color}`;
-      byTitleColorSize.set(tcsKey, mergeCkfHistory(byTitleColorSize.get(tcsKey), entry));
-      byTitleColor.set(tcKey, mergeCkfHistory(byTitleColor.get(tcKey), entry));
+      const tsKey = `${title}|${size}`;
+      byTitleSize.set(tsKey, mergeCkfHistory(byTitleSize.get(tsKey), entry));
       byTitle.set(title, mergeCkfHistory(byTitle.get(title), entry));
+      if (color) {
+        byTitleColorSize.set(tcsKey, mergeCkfHistory(byTitleColorSize.get(tcsKey), entry));
+        byTitleColor.set(tcKey, mergeCkfHistory(byTitleColor.get(tcKey), entry));
+        if (type && design) {
+          hasColor.add(title);
+        }
+      }
+    }
+
+    if (title && type) {
+      for (const ck of ckfCatKeys(title)) {
+        byCategory.set(ck, { type, size: rawSize });
+      }
     }
   }
 
-  return { existingKeys, byTitleColorSize, byTitleColor, byTitle };
+  const tail = recentOrders.slice(-30);
+  const hashCount = tail.filter((o) => o.startsWith("#")).length;
+  const useHash = tail.length > 0 ? hashCount * 2 >= tail.length : true;
+
+  return {
+    existingKeys,
+    existingCounts,
+    byTitleColorSize,
+    byTitleColor,
+    byTitleSize,
+    byTitle,
+    hasColor,
+    byCategory,
+    useHash,
+  };
 }
 
 /**
- * Looks up learned CKF `type` / `design` / `mockup` strictly respecting Col R (`color`/version).
- * When an item specifies a color/version (e.g. `Dark Ver`, `Ver 2`), NEVER falls back to another
- * version's design/mockup link — only inherits `productType` so missing new versions are flagged.
+ * Looks up learned CKF `type` / `design` / `mockup` / `size` matching CKF_Push.gs `findMap`:
+ * - When `colorNorm` is present: prefers exact `(title, color, size)`, then `(title, color)` (non-dim).
+ *   If `hasColor` is true for this title, NEVER steals another version's design/mockup.
+ *   If `hasColor` is false (CKF stores this product with blank Col R), falls through to title history!
+ * - For dimension sizes (`38x35`, `43x40`, `203x228`), design must match exact size; otherwise
+ *   inherits `type` + `mockup` and leaves `design` blank to flag missing size-specific design.
+ * - For brand-new titles, infers `type` + default `size` from `byCategory` (`learnCat`).
  */
 export function lookupCkfHistory(
   index: CkfHistoryIndex,
@@ -166,23 +245,50 @@ export function lookupCkfHistory(
   colorNorm: string,
   sizeNorm: string,
 ): CkfHistoryEntry {
-  const exact = index.byTitleColorSize.get(`${titleNorm}|${colorNorm}|${sizeNorm}`);
-  const byColor = index.byTitleColor.get(`${titleNorm}|${colorNorm}`);
+  const isDimSize = /^\d+x\d+$/.test(sizeNorm);
   const anyTitle = index.byTitle.get(titleNorm);
 
   if (colorNorm) {
+    const exactColor = index.byTitleColorSize.get(`${titleNorm}|${colorNorm}|${sizeNorm}`);
+    if (exactColor?.design) return exactColor;
+
+    const byColor = !isDimSize ? index.byTitleColor.get(`${titleNorm}|${colorNorm}`) : undefined;
+    if (byColor?.design) return byColor;
+
+    if (index.hasColor.has(titleNorm)) {
+      return {
+        type: exactColor?.type || byColor?.type || anyTitle?.type || "",
+        design: "",
+        mockup: "",
+        size: "",
+      };
+    }
+  }
+
+  const bySize = index.byTitleSize.get(`${titleNorm}|${sizeNorm}`);
+  if (bySize?.design) return bySize;
+
+  if (isDimSize && anyTitle) {
     return {
-      type: exact?.type || byColor?.type || anyTitle?.type || "",
-      design: exact?.design || byColor?.design || "",
-      mockup: exact?.mockup || byColor?.mockup || "",
+      type: bySize?.type || anyTitle.type || "",
+      design: "",
+      mockup: bySize?.mockup || anyTitle.mockup || "",
+      size: "",
     };
   }
 
-  return {
-    type: exact?.type || byColor?.type || anyTitle?.type || "",
-    design: exact?.design || byColor?.design || anyTitle?.design || "",
-    mockup: exact?.mockup || byColor?.mockup || anyTitle?.mockup || "",
-  };
+  if (anyTitle) {
+    return anyTitle;
+  }
+
+  for (const ck of ckfCatKeys(titleNorm)) {
+    const cat = index.byCategory.get(ck);
+    if (cat) {
+      return { type: cat.type, design: "", mockup: "", size: cat.size };
+    }
+  }
+
+  return { type: "", design: "", mockup: "", size: "" };
 }
 
 export async function previewCkfPush(params: {
@@ -232,6 +338,7 @@ export async function previewCkfPush(params: {
   });
 
   const rows: CkfPreviewRow[] = [];
+  const usedCounts = new Map<string, number>();
   for (const item of candidateItems) {
     const titleNorm = normText(item.parsedTitle || item.itemTitle);
     // Include explicitly routed CKF items PLUS unassigned non-Printify items that match
@@ -247,23 +354,38 @@ export async function previewCkfPush(params: {
       if (!matchesCkfPattern && !matchesCkfHistory) continue;
     }
 
+    // Skip rows without recipient name or address (e.g. "Pay For Replacement Order" invoice rows),
+    // matching CKF_Push.gs (`if (!x.name || !x.addr1) return;`).
+    if (!item.order.customerName?.trim() || !item.order.address1?.trim()) {
+      continue;
+    }
+
     const ordNorm = normalizeOrderCode(item.order.orderCode);
-    const ckfSize = inchToCkfSize(resolveItemSize(item));
-    const sizeNorm = normText(ckfSize);
+    const rawCkfSize = inchToCkfSize(resolveItemSize(item));
+    const sizeNorm = normText(rawCkfSize);
     const colorNorm = normText(item.color);
-    const dupKey = `${ordNorm}|${titleNorm}|${sizeNorm}|${colorNorm}`;
-    const alreadyExists = history.existingKeys.has(dupKey);
+
+    // Exact CKF_Push.gs count-based deduplication: `order|title|(size || "*")`
+    const dedupKey = `${ordNorm}|${titleNorm}|${sizeNorm || "*"}`;
+    const nextUsed = (usedCounts.get(dedupKey) ?? 0) + 1;
+    usedCounts.set(dedupKey, nextUsed);
+    const alreadyExists = nextUsed <= (history.existingCounts.get(dedupKey) ?? 0);
 
     const learned = lookupCkfHistory(history, titleNorm, colorNorm, sizeNorm);
-    const productType = item.productType || learned.type || guessCkfProductType(item.parsedTitle);
+    const effectiveSize = rawCkfSize || learned.size || "";
+    const productType =
+      item.productType || learned.type || guessCkfProductType(item.parsedTitle, storeCode);
     const designLink = item.frontDesignUrl || learned.design || "";
     const mockupLink = item.mockupFrontUrl || learned.mockup || "";
+    const formattedOrderCode = history.useHash
+      ? `#${item.order.orderCode.replace(/^#/, "")}`
+      : item.order.orderCode.replace(/^#/, "");
 
     rows.push({
       itemId: item.id,
       orderId: item.orderId,
       orderDateLabel: formatUsDate(item.order.orderDate),
-      orderCode: item.order.orderCode,
+      orderCode: formattedOrderCode,
       customerName: item.order.customerName,
       address1: item.order.address1,
       address2: item.order.address2 ?? "",
@@ -273,13 +395,13 @@ export async function previewCkfPush(params: {
       zip: item.order.zip,
       itemTitle: item.itemTitle,
       parsedTitle: item.parsedTitle,
-      size: ckfSize,
+      size: effectiveSize,
       color: item.color ?? "",
       quantity: item.quantity,
       productType,
       designLink,
       mockupLink,
-      customerNote: item.factoryNote || item.personalizeText || "",
+      customerNote: item.personalizeText?.trim() || "",
       missingDesign: !designLink || !mockupLink,
       action: alreadyExists ? "SKIP_EXISTS" : "PUSH",
     });
