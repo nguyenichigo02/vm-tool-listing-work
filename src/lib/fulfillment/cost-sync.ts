@@ -354,10 +354,11 @@ export function matchLeftoverInkhubItemsToSiblingOrders<O extends SiblingMergeOr
       return undefined;
     };
 
+    const inkColorForMatch = parseInkhubSkus(inkSkuRaw)[0]?.color || inkSkuRaw;
     found =
       findInExplicit((fi) => doesInkhubSkuMatchFfmItem(inkSkuRaw, fi)) ??
-      (inkSkuNorm
-        ? findInExplicit((fi) => Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)))
+      (inkColorForMatch
+        ? findInExplicit((fi) => Boolean(fi.color && isColorMatch(fi.color, inkColorForMatch)))
         : undefined) ??
       findInExplicit(() => true);
 
@@ -581,12 +582,13 @@ export function matchInkhubItemsToFfmItems<T extends InkhubMatchableFfmItem>(par
       }
 
       // 3. Color-only match on unassigned / same-factory item
-      if (!match && inkSkuNorm) {
+      const inkColorForMatch = parseInkhubSkus(inkSkuRaw)[0]?.color || inkSkuRaw;
+      if (!match && inkColorForMatch) {
         match = ffmItems.find(
           (fi) =>
             !matchedSet.has(fi.id) &&
             isSameOrUnassignedFactory(fi) &&
-            Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)),
+            Boolean(fi.color && isColorMatch(fi.color, inkColorForMatch)),
         );
       }
 
@@ -920,7 +922,12 @@ export function isSameRecipientForSplitOrder(
 
 export function doesInkhubSkuMatchFfmItem(
   inkSkuRaw: string,
-  ffmItem: { sku: string | null; color: string | null; size: string | null },
+  ffmItem: {
+    sku: string | null;
+    color: string | null;
+    size: string | null;
+    parsedTitle?: string | null;
+  },
 ): boolean {
   const inkSku = normText(inkSkuRaw);
   if (!inkSku) return false;
@@ -928,7 +935,18 @@ export function doesInkhubSkuMatchFfmItem(
 
   const parsed = parseInkhubSkus(inkSkuRaw)[0];
   if (!parsed) {
-    return Boolean(ffmItem.color && isColorMatch(ffmItem.color, inkSku));
+    return Boolean(ffmItem.color && isColorMatch(ffmItem.color, inkSkuRaw));
+  }
+
+  // Bella+Canvas 3200 is a 3/4 Sleeve Raglan / Baseball Tee — never match a regular T-shirt /
+  // Sweatshirt / Hoodie unless the title actually mentions 3/4 sleeve / raglan / baseball / 3200.
+  if (parsed.style === "3200" && ffmItem.parsedTitle) {
+    const titleLower = ffmItem.parsedTitle.toLowerCase();
+    const looksRaglan = /3\/4|three.?quarter|raglan|baseball|\b3200\b/.test(titleLower);
+    const looksOtherGarment = /t-?shirt|tee\b|sweatshirt|hoodie|tank|blouse|long\s*sleeve/.test(
+      titleLower,
+    );
+    if (!looksRaglan && looksOtherGarment) return false;
   }
 
   const ffmSize = normalizeSizeKey(ffmItem.size);
@@ -938,7 +956,7 @@ export function doesInkhubSkuMatchFfmItem(
   if (ffmItem.color && parsed.color) {
     return isColorMatch(ffmItem.color, parsed.color) && sizeMatches;
   }
-  if (ffmItem.color && isColorMatch(ffmItem.color, inkSku)) {
+  if (ffmItem.color && isColorMatch(ffmItem.color, inkSkuRaw)) {
     return sizeMatches;
   }
   return Boolean(ffmSize && inkSize && ffmSize === inkSize);
@@ -1922,7 +1940,73 @@ export async function syncInkhubLiveToFfm(params: {
           }
           parentOrder = undefined;
         } else if (parentOrder) {
-          wasExplicitlyTaggedParent = true;
+          // Self-heal previous wrong item-level merges (e.g. `19831287.39489` with
+          // `3200-WHITE/ NAVY-XL` wrongly stamped onto `#TM39856` `Heather Navy / XL` T-shirt
+          // when an older loose color match paired two-tone `WHITE/ NAVY` with `Heather Navy`).
+          if (inkItems.length > 0) {
+            const escapedTag = splitNoteTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            for (const badItem of parentOrder.items) {
+              if (!badItem.factoryNote?.includes(splitNoteTag)) continue;
+              if (badItem.costSource === "MANUAL") continue;
+              const isPlaceholder =
+                /pay for replacement|replacement order|invoice|custom order/i.test(
+                  badItem.parsedTitle,
+                ) ||
+                (!badItem.color && !badItem.size && !badItem.sku);
+              if (isPlaceholder) continue;
+
+              const matchesAnyInkItem = inkItems.some((inkIt) => {
+                const sku = asStr(inkIt.SKU ?? inkIt.sku);
+                if (!sku) return true;
+                if (doesInkhubSkuMatchFfmItem(sku, badItem)) return true;
+                // Allow same-color size swaps (e.g. S -> 2XL) only when color actually matches
+                const parsedColor = parseInkhubSkus(sku)[0]?.color || "";
+                if (badItem.color && parsedColor && isColorMatch(badItem.color, parsedColor)) {
+                  return true;
+                }
+                return false;
+              });
+
+              if (!matchesAnyInkItem) {
+                const cleanedNote = (badItem.factoryNote ?? "")
+                  .replace(new RegExp(`(?:^|\\s*\\|\\s*)${escapedTag}(?=\\s*\\||$)`, "g"), "")
+                  .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+                  .replace(/\s*\|\s*\|\s*/g, " | ")
+                  .trim();
+                await prisma.ffmOrderItem.update({
+                  where: { id: badItem.id },
+                  data: {
+                    factoryId: null,
+                    factoryCode: null,
+                    status: FfmItemStatus.NEW,
+                    trackingNumber: null,
+                    baseCost: null,
+                    shippingCost: null,
+                    totalCost: null,
+                    costSource: null,
+                    costUpdatedAt: null,
+                    factoryNote: cleanedNote || null,
+                    updatedBy: params.userId,
+                    version: { increment: 1 },
+                  },
+                });
+                badItem.factoryId = null;
+                badItem.factoryCode = null;
+                badItem.status = FfmItemStatus.NEW;
+                badItem.trackingNumber = null;
+                badItem.totalCost = null;
+                badItem.costSource = null;
+                badItem.factoryNote = cleanedNote || null;
+                itemsUpdated += 1;
+              }
+            }
+          }
+
+          if (parentOrder.items.some((it) => Boolean(it.factoryNote?.includes(splitNoteTag)))) {
+            wasExplicitlyTaggedParent = true;
+          } else {
+            parentOrder = undefined;
+          }
         }
 
         // 2. Otherwise match by store + recipient name + zip/phone/address + STRICT time direction,
@@ -2114,15 +2198,25 @@ export async function syncInkhubLiveToFfm(params: {
             }
 
             // 3. Color-only match on an open item (handles customer size change on split order, e.g. S -> 2XL)
-            if (!openMatch && inkSkuNorm) {
+            const parsedInkColor = parseInkhubSkus(inkSkuRaw)[0]?.color || "";
+            const colorQueryForMatch = parsedInkColor || inkSkuRaw;
+            if (!openMatch && colorQueryForMatch) {
               openMatch = parentOrder.items.find(
-                (fi) => eligibleOpen(fi) && Boolean(fi.color && isColorMatch(fi.color, inkSkuNorm)),
+                (fi) =>
+                  eligibleOpen(fi) && Boolean(fi.color && isColorMatch(fi.color, colorQueryForMatch)),
               );
             }
 
             // 4. Single-open-item fallback when the remaining open count matches the split order item count
+            //    NEVER blindly merge an InkHub item with an explicit color onto a differently-colored item.
             if (!openMatch && openItemsOnParent.length === inkItems.length) {
-              openMatch = parentOrder.items.find((fi) => eligibleOpen(fi));
+              openMatch = parentOrder.items.find((fi) => {
+                if (!eligibleOpen(fi)) return false;
+                if (fi.color && parsedInkColor && !isColorMatch(fi.color, parsedInkColor)) {
+                  return false;
+                }
+                return true;
+              });
             }
 
             // 5. Last resort: existing tag even if also in Pass 1 (only when NO open items remain)

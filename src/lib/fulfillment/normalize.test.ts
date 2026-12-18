@@ -105,6 +105,12 @@ describe("Fulfillment Hub normalization & standardization rules", () => {
     expect(isColorMatch("Heather Navy", "NAVY")).toBe(true);
     expect(isColorMatch("Solid Black", "BLACK")).toBe(true);
     expect(isColorMatch("Forest Green", "Pink")).toBe(false);
+    // Two-tone raglan colors must NEVER match single-tone colors (e.g. 3200-WHITE/ NAVY-XL vs Heather Navy)
+    expect(isColorMatch("Heather Navy", "WHITE/ NAVY")).toBe(false);
+    expect(isColorMatch("Navy", "WHITE/ NAVY")).toBe(false);
+    expect(isColorMatch("White", "WHITE/ NAVY")).toBe(false);
+    expect(isColorMatch("White / Navy", "WHITE/ NAVY")).toBe(true);
+    expect(isColorMatch("White / Navy", "WHITE/ BLACK")).toBe(false);
 
     expect(parseInkhubSkus("3001-HEATHER TEAM PURPLE-2XL x1; 2400-WHITE-L x2")).toEqual([
       {

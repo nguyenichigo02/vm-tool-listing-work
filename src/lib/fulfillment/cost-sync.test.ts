@@ -1059,6 +1059,26 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
     expect([...res.reclaimedIds]).toEqual(["mc7302-1", "mc7302-2", "mc7302-3"]);
   });
 
+  it("never matches 3200 two-tone raglan (3200-WHITE/ NAVY-XL) onto a single-tone Heather Navy T-shirt (e.g. #TM39856 vs 19831287.39489)", () => {
+    expect(
+      doesInkhubSkuMatchFfmItem("3200-WHITE/ NAVY-XL", {
+        sku: "34774719412961650776",
+        color: "Heather Navy",
+        size: "XL",
+        parsedTitle: "The Golden Stitchers T-shirt",
+      }),
+    ).toBe(false);
+
+    expect(
+      doesInkhubSkuMatchFfmItem("3200-WHITE/ NAVY-XL", {
+        sku: "67124994520985311235",
+        color: "White / Navy",
+        size: "XL",
+        parsedTitle: "Appliqué Garden 3/4 Sleeve T-shirt",
+      }),
+    ).toBe(true);
+  });
+
   it("drops InkHub-duplicate Merchize invoice ($25.67) on #TM39182 while keeping real Merchize Suncatcher invoice ($11.13 RG-33763-42579)", () => {
     const allItems = [
       {
