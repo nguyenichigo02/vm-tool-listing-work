@@ -195,8 +195,34 @@ export function normalizeSizeKey(size: string | null | undefined): string {
   return normText(raw).toUpperCase();
 }
 
+const CKF_INCH_CM: Record<number, number> = {
+  14: 35,
+  15: 38,
+  16: 40,
+  17: 43,
+  18: 45,
+  55: 140,
+  60: 152,
+  70: 177,
+  80: 203,
+  90: 228,
+  104: 264,
+};
+
+const CKF_KNOWN_CM_SIZES = new Set([
+  "38x35",
+  "43x40",
+  "140x152",
+  "152x177",
+  "178x203",
+  "203x228",
+  "228x264",
+]);
+
 /**
- * Map inch size for CKF quilts/bags (ported from ckfInchToCkfSize_).
+ * Map inch size for CKF quilts/bags to cm (ported faithfully from CKF_Push.gs `ckfInchToCkfSize_`):
+ * e.g. `15" x 14" x 4"` -> `38x35`, `17'' x 16'' x 4''` -> `43x40`, `80'' x 90''` -> `203x228`.
+ * Already-cm sizes (e.g. `38x35`, `203x228`) are preserved as-is.
  */
 export function inchToCkfSize(size: string | null | undefined): string {
   const s = String(size ?? "").trim();
@@ -205,7 +231,13 @@ export function inchToCkfSize(size: string | null | undefined): string {
   if (!m) return s;
   const w = Number(m[1]);
   const h = Number(m[2]);
-  return `${w}x${h}`;
+  const rawPair = `${w}x${h}`;
+  const hasInchMark = /(?:"|''|\bin(?:ch|ches)?\b)/i.test(s);
+  if (!hasInchMark && (CKF_KNOWN_CM_SIZES.has(rawPair) || w >= 100 || h >= 100)) {
+    return rawPair;
+  }
+  const toCm = (v: number) => CKF_INCH_CM[v] ?? Math.floor(v * 2.54);
+  return `${toCm(w)}x${toCm(h)}`;
 }
 
 /**
@@ -336,15 +368,23 @@ export function normalizeLastMileNumber(raw: string | null | undefined): string 
     .replace(/\s+/g, "")
     .toUpperCase();
   if (!s) return "";
-  // USPS IMpb barcode on Yanwen: 420 + ZIP5[+4] + 20..26-digit USPS number starting with 9
-  const impb = s.match(/^420\d{5}(?:\d{4})?(9\d{19,25})$/);
+  // USPS IMpb barcode on Yanwen: 420 + ZIP5[+4] + 20..30-digit USPS number starting with 9
+  const impb = s.match(/^420\d{5}(?:\d{4})?(9\d{19,29})$/);
   if (impb) return impb[1];
   // Yanwen Express last-mile
   if (/^YWE[A-Z0-9]{8,24}$/.test(s)) return s;
-  // Plain USPS (20..26 digits starting with 9, e.g. 92..., 93..., 94..., 95..., 96...)
-  if (/^9\d{19,25}$/.test(s)) return s;
+  // Plain USPS (20..30 digits starting with 9, e.g. 92..., 93..., 94..., 95..., 96...)
+  if (/^9\d{19,29}$/.test(s)) return s;
   // UniUni
-  if (/^UUS[A-Z0-9]{10,22}$/.test(s)) return s;
+  if (/^UU[A-Z0-9]{10,24}$/.test(s)) return s;
+  // GOFO Express
+  if (/^GFUS[A-Z0-9]{10,24}$/.test(s)) return s;
+  // SpeedX
+  if (/^SPX[A-Z0-9]{10,24}$/.test(s)) return s;
+  // PiggyShip
+  if (/^PG[A-Z0-9]{10,24}$/.test(s)) return s;
+  // OnTrac / LaserShip
+  if (/^1LS[A-Z0-9]{10,22}$/.test(s)) return s;
   // UPS
   if (/^1Z[A-Z0-9]{16}$/.test(s)) return s;
   return "";
@@ -357,14 +397,14 @@ export function extractLastMileFromText(text: string | null | undefined): string
   const direct = normalizeLastMileNumber(raw);
   if (direct) return direct;
 
-  // Embedded USPS IMpb barcode: 420 + ZIP5[+4] + 20..26-digit 9...
+  // Embedded USPS IMpb barcode: 420 + ZIP5[+4] + 20..30-digit 9...
   // Use digit lookaround instead of \b so labels without spaces (e.g. "USPS:420..." or Chinese prefix) still match.
-  const impb = raw.match(/(?<!\d)420\d{5}(?:\d{4})?(9\d{19,25})(?!\d)/);
+  const impb = raw.match(/(?<!\d)420\d{5}(?:\d{4})?(9\d{19,29})(?!\d)/);
   if (impb) return impb[1];
 
-  // Embedded Yanwen Express, plain USPS, UniUni, UPS
+  // Embedded Yanwen Express, plain USPS, UniUni, GOFO, SpeedX, PiggyShip, OnTrac/LaserShip, UPS
   const embedded = raw.match(
-    /(?<![A-Z0-9])(YWE[A-Z0-9]{8,24}|9\d{19,25}|UUS[A-Z0-9]{10,22}|1Z[A-Z0-9]{16})(?![A-Z0-9])/i,
+    /(?<![A-Z0-9])(YWE[A-Z0-9]{8,24}|9\d{19,29}|UU[A-Z0-9]{10,24}|GFUS[A-Z0-9]{10,24}|SPX[A-Z0-9]{10,24}|PG[A-Z0-9]{10,24}|1LS[A-Z0-9]{10,22}|1Z[A-Z0-9]{16})(?![A-Z0-9])/i,
   );
   if (embedded) return embedded[1].toUpperCase();
 
@@ -387,7 +427,7 @@ export function classifyTrackingCarrier(
       trackingUrl: `https://www.yanwenexpress.com/tracking.html?label=${encodeURIComponent(clean)}`,
     };
   }
-  if (/^9\d{19,25}$/.test(clean)) {
+  if (/^9\d{19,29}$/.test(clean)) {
     return {
       carrier: "USPS",
       lastMileNo: clean,
@@ -405,8 +445,20 @@ export function classifyTrackingCarrier(
       trackingUrl: `https://www.yanwenexpress.com/tracking.html?label=${encodeURIComponent(clean)}`,
     };
   }
-  if (hint.includes("uniuni") || /^UUS/i.test(clean)) {
+  if (hint.includes("uniuni") || /^UU[A-Z0-9]/i.test(clean)) {
     return { carrier: "UniUni", lastMileNo: clean, trackingUrl: "" };
+  }
+  if (hint.includes("gofo") || /^GFUS/i.test(clean)) {
+    return { carrier: "GOFO", lastMileNo: clean, trackingUrl: "" };
+  }
+  if (hint.includes("speedx") || /^SPX/i.test(clean)) {
+    return { carrier: "SpeedX", lastMileNo: clean, trackingUrl: "" };
+  }
+  if (hint.includes("piggy") || /^PG[A-Z0-9]/i.test(clean)) {
+    return { carrier: "PiggyShip", lastMileNo: clean, trackingUrl: "" };
+  }
+  if (hint.includes("ontrac") || hint.includes("lasership") || /^1LS/i.test(clean)) {
+    return { carrier: "OnTrac", lastMileNo: clean, trackingUrl: "" };
   }
   if (hint.includes("fedex")) {
     return { carrier: "FedEx", lastMileNo: clean, trackingUrl: "" };
@@ -453,17 +505,11 @@ export function parseYanwenPasteDetailed(rawText: string): ParsedYanwenBlock[] {
   const blocks = new Map<string, ParsedYanwenBlock>();
   let currentUl: string | null = null;
 
-  const detailBoundaryRe = /^(Pickup|Departed from origin|Shipment Information|Additional Notes)$/i;
   const statusRe =
     /\b(Delivered|In Transit|In Transportation|Info Received|Out for Delivery|Exception|Undelivered|Pick Up|Returned|Not Found|End of Tracking)\b/i;
 
   for (const token of tokens) {
-    if (detailBoundaryRe.test(token)) {
-      currentUl = null;
-      continue;
-    }
-
-    const ulMatch = token.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/);
+    const ulMatch = token.match(/(?<![A-Z0-9])([A-Z]{2}\d{9}[A-Z]{2})(?![A-Z0-9])/i);
     if (ulMatch) {
       currentUl = ulMatch[1].toUpperCase();
       if (!blocks.has(currentUl)) {
