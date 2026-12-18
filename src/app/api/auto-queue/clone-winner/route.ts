@@ -77,17 +77,22 @@ export async function POST(request: Request) {
 
     if (source) {
       storeId = source.storeId ?? storeId;
-      resolvedDesignId =
-        source.designId ??
-        source.wizardDraftDesign?.designId ??
-        source.wizardDraftDesignPair?.lightDesign?.designId ??
-        source.wizardDraftDesignPair?.darkDesign?.designId ??
-        resolvedDesignId;
-      resolvedDarkDesignId =
-        source.wizardDraftDesignPair?.darkDesign?.designId &&
-        source.wizardDraftDesignPair.darkDesign.designId !== resolvedDesignId
-          ? source.wizardDraftDesignPair.darkDesign.designId
-          : resolvedDarkDesignId;
+      // Prefer explicitly supplied active designId / darkDesignId (e.g. after deleting & re-uploading)
+      // and only fall back to the legacy Listing's linked design IDs when none were provided.
+      if (!resolvedDesignId) {
+        resolvedDesignId =
+          source.designId ??
+          source.wizardDraftDesign?.designId ??
+          source.wizardDraftDesignPair?.lightDesign?.designId ??
+          source.wizardDraftDesignPair?.darkDesign?.designId ??
+          null;
+      }
+      if (!resolvedDarkDesignId) {
+        const legacyDarkId = source.wizardDraftDesignPair?.darkDesign?.designId ?? null;
+        if (legacyDarkId && legacyDarkId !== resolvedDesignId) {
+          resolvedDarkDesignId = legacyDarkId;
+        }
+      }
       sourceTitle = source.title;
       sourceDescriptionHtml = source.descriptionHtml;
       sourceTags = source.tags;
@@ -108,18 +113,33 @@ export async function POST(request: Request) {
     );
   }
 
-  const [design, store] = await Promise.all([
+  const [design, darkDesignRecord, store] = await Promise.all([
     prisma.design.findFirst({
-      where: { id: resolvedDesignId, tenantId: session.tenantId, deletedAt: null },
+      where: { id: resolvedDesignId, tenantId: session.tenantId, status: "ACTIVE", deletedAt: null },
       select: { id: true, name: true, dpi: true },
     }),
+    resolvedDarkDesignId
+      ? prisma.design.findFirst({
+          where: {
+            id: resolvedDarkDesignId,
+            tenantId: session.tenantId,
+            status: "ACTIVE",
+            deletedAt: null,
+          },
+          select: { id: true },
+        })
+      : Promise.resolve(null),
     prisma.store.findFirst({
       where: { id: storeId, tenantId: session.tenantId, deletedAt: null },
       select: { id: true, defaultPriceUsd: true },
     }),
   ]);
+  resolvedDarkDesignId = darkDesignRecord?.id ?? null;
   if (!design || !store) {
-    return NextResponse.json({ error: "Linked design or store not found" }, { status: 404 });
+    return NextResponse.json(
+      { error: "Không tìm thấy sẵn file design trong thư viện tool — vui lòng upload đúng design để tiếp tục." },
+      { status: 404 },
+    );
   }
 
   if (!sourceTitle) sourceTitle = design.name;

@@ -352,6 +352,7 @@ export async function GET(request: Request) {
     orderBy: { createdAt: "desc" },
     take: 2000,
   });
+  const activeDesignIdSet = new Set(storeDesigns.map((d) => d.id));
   const designByBaseKey = new Map<
     string,
     { lightId: string | null; darkId: string | null; neutralId: string | null }
@@ -405,21 +406,33 @@ export async function GET(request: Request) {
       const sales30d =
         shopifySales30d.ok && baseKey ? shopifySales30d.salesByDesignBase.get(baseKey) : undefined;
       const matchedLibrary = baseKey ? designByBaseKey.get(baseKey) : undefined;
-      const resolvedDarkId =
-        l.wizardDraftDesignPair?.darkDesign?.designId ??
-        (matchedLibrary?.darkId && matchedLibrary.darkId !== resolvedDesignId
-          ? matchedLibrary.darkId
-          : null);
-      const designPairStatus = (resolvedDarkId ? "both" : "light_only") as
-        | "both"
-        | "light_only"
-        | "dark_only"
-        | "none";
+      // Only treat the listing's linked design IDs as usable if they are still ACTIVE (not deleted)
+      const liveListingPrimaryId =
+        resolvedDesignId && activeDesignIdSet.has(resolvedDesignId) ? resolvedDesignId : null;
+      const rawListingDarkId = l.wizardDraftDesignPair?.darkDesign?.designId ?? null;
+      const liveListingDarkId =
+        rawListingDarkId && activeDesignIdSet.has(rawListingDarkId) ? rawListingDarkId : null;
+
+      const lightOrNeutralId =
+        liveListingPrimaryId ?? matchedLibrary?.lightId ?? matchedLibrary?.neutralId ?? null;
+      const darkCandidateId = liveListingDarkId ?? matchedLibrary?.darkId ?? null;
+      const finalPrimaryId = lightOrNeutralId ?? darkCandidateId ?? "";
+      const finalDarkId =
+        lightOrNeutralId && darkCandidateId && darkCandidateId !== lightOrNeutralId
+          ? darkCandidateId
+          : null;
+      const designPairStatus = (!finalPrimaryId
+        ? "none"
+        : finalDarkId
+          ? "both"
+          : !lightOrNeutralId && darkCandidateId
+            ? "dark_only"
+            : "light_only") as "both" | "light_only" | "dark_only" | "none";
       return {
         listingId: l.id,
         title: l.title,
-        designId: resolvedDesignId!,
-        darkDesignId: resolvedDarkId,
+        designId: finalPrimaryId,
+        darkDesignId: finalDarkId,
         designPairStatus,
         templateId: l.templateId,
         printifyProductId: l.printifyProductId,
@@ -431,7 +444,7 @@ export async function GET(request: Request) {
         availableTemplates,
         totalTemplatesCount: templates.length,
         shopifyVerified: shopifyCatalog.ok,
-        canClone: true,
+        canClone: Boolean(finalPrimaryId),
         sales30dUnits: sales30d?.unitsSold ?? 0,
         sales30dOrders: sales30d?.ordersCount ?? 0,
       };
