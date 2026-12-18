@@ -12,7 +12,12 @@
  */
 
 import sharp from "sharp";
-import { extractGoogleDriveRefs, fetchGoogleDriveTransparentPngs } from "./google-drive";
+import {
+  extractGoogleDriveRefs,
+  fetchGoogleDriveTransparentPngs,
+  isDarkVariantFileName,
+} from "./google-drive";
+export { isDarkVariantFileName };
 
 const LARK_API_BASE = "https://open.larksuite.com/open-apis";
 const TRELLO_API_BASE = "https://api.trello.com/1";
@@ -69,11 +74,6 @@ export function buildTshirtTitle(ideaTitle: string): string {
   const base = ideaTitle.trim().replace(/\s+/g, " ");
   if (/\bt-?shirt$/i.test(base)) return base;
   return `${base} T-shirt`;
-}
-
-export function isDarkVariantFileName(name: string): boolean {
-  const normalized = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  return /ver[\s_-]*toi|\bdark\b|\btoi\b/i.test(normalized);
 }
 
 function normalizeForMatch(value: string): string {

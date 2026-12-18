@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractGoogleDriveRefs, parseEmbeddedFolderHtml } from "./google-drive";
+import {
+  decodeContentDispositionFilename,
+  extractGoogleDriveRefs,
+  isDarkVariantFileName,
+  parseEmbeddedFolderHtml,
+} from "./google-drive";
 
 test("extractGoogleDriveRefs finds unique folder and file links from Trello text & URLs", () => {
   const refs = extractGoogleDriveRefs([
@@ -36,4 +41,25 @@ test("parseEmbeddedFolderHtml extracts PNG file IDs and decoded filenames", () =
     { id: "1FileIdAlphaBeta123", name: "Quilting Dragon Crew_ver sang.png" },
     { id: "2FileIdGammaDelta456", name: "Quilting Dragon Crew_ver toi & final.png" },
   ]);
+});
+
+test("decodeContentDispositionFilename preserves UTF-8 fallback over Google Drive Latin-1 mojibake", () => {
+  const mojibake = Buffer.from("ver tối - HP1216F - wait for me.png", "utf8").toString("latin1");
+  const disp = `attachment; filename="${mojibake}"`;
+
+  const withFolderName = decodeContentDispositionFilename(
+    disp,
+    "ver tối - HP1216F - wait for me.png",
+    "1t8X7T-FZilJwV8MN6lldwi6_34sHmYgk",
+  );
+  assert.equal(withFolderName, "ver tối - HP1216F - wait for me.png");
+  assert.equal(isDarkVariantFileName(withFolderName), true);
+
+  const withSyntheticFallback = decodeContentDispositionFilename(
+    disp,
+    "1t8X7T-FZilJwV8MN6lldwi6_34sHmYgk.png",
+    "1t8X7T-FZilJwV8MN6lldwi6_34sHmYgk",
+  );
+  assert.equal(withSyntheticFallback, "ver tối - HP1216F - wait for me.png");
+  assert.equal(isDarkVariantFileName(withSyntheticFallback), true);
 });

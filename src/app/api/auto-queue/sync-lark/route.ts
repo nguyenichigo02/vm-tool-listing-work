@@ -42,7 +42,7 @@ import { getStorage } from "@/lib/storage/local-disk";
 
 const syncLarkSchema = z.object({
   storeId: z.string().min(1),
-  limit: z.number().int().min(1).max(50).default(20),
+  limit: z.number().int().min(1).max(100).default(20),
   batchSize: z.number().int().min(1).max(20).default(4),
   skipExisting: z.boolean().default(false),
 });
@@ -462,6 +462,17 @@ export async function POST(request: Request) {
                 dWidth = darkScaled.width;
                 dHeight = darkScaled.height;
                 dDpi = darkScaled.dpi;
+              } else if (config.autoTrimWhitespace) {
+                const lifted = await liftLowDesignToTop(darkAtt.buffer, {
+                  maxTopPaddingRatio: 0.03,
+                  targetDpi: dDpi,
+                });
+                if (lifted.lifted) {
+                  darkBuffer = lifted.buffer;
+                  darkMime = "image/png";
+                  dWidth = lifted.width;
+                  dHeight = lifted.height;
+                }
               }
               const darkKey = `designs/upscaled/${row.recordId}_dark_${dWidth}x${dHeight}_${Date.now()}.png`;
               await storage.putBuffer(darkKey, darkBuffer, darkMime);
@@ -523,8 +534,8 @@ export async function POST(request: Request) {
               });
               replacedCount++;
             }
-          } catch {
-            // non-fatal backfill attempt
+          } catch (backfillErr) {
+            console.warn("[LarkSync] Dark backfill warning:", backfillErr);
           }
         }
         skippedCount++;
@@ -562,6 +573,22 @@ export async function POST(request: Request) {
       dpi: number | null;
       storagePath: string;
     } | null = null;
+    if (design) {
+      darkDesign = await prisma.design.findFirst({
+        where: {
+          tenantId: session.tenantId,
+          storeId,
+          name: { equals: `${row.ideaTitle}_ver toi`, mode: "insensitive" },
+          status: "ACTIVE",
+          deletedAt: null,
+          AND: [
+            { NOT: { storagePath: { startsWith: "designs/lark/" } } },
+            { NOT: { previewPath: { startsWith: "designs/lark/" } } },
+          ],
+        },
+        select: { id: true, name: true, width: true, height: true, dpi: true, storagePath: true },
+      });
+    }
     const shortLink = parseTrelloShortLink(row.linkDesign);
     const directDriveRefs = !shortLink
       ? extractGoogleDriveRefs([row.linkDesign, row.note, row.storeTitleNote])

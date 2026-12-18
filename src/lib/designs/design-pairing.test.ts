@@ -139,3 +139,21 @@ test("pairDesigns treats designs without markers as independent", () => {
   assert.deepEqual(result.independent.map((e) => e.id), ["a", "b"]);
   assert.equal(result.hasPairIntent, false);
 });
+
+test("pairDesigns pairs vertoi/versang and mixed 'ver tối' + 'sáng' across formats", () => {
+  const result = pairDesigns([
+    { id: "l1", name: "HP1216F - wait for me - sáng.png" },
+    { id: "d1", name: "ver tối - HP1216F - wait for me.png" },
+    { id: "l2", name: "versang_Cat.png" },
+    { id: "d2", name: "vertoi_Cat.png" },
+  ]);
+  assert.equal(result.pairs.length, 2);
+  assert.deepEqual(result.unpaired, []);
+  assert.deepEqual(
+    result.pairs.map((p) => [p.lightDesignId, p.darkDesignId]),
+    [
+      ["l2", "d2"],
+      ["l1", "d1"],
+    ],
+  );
+});

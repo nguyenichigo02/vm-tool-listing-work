@@ -28,7 +28,11 @@ test("isDarkVariantFileName detects ver_toi / ver tối / dark files", () => {
   assert.equal(isDarkVariantFileName("Knitter_&_Maker_ver_toi.png"), true);
   assert.equal(isDarkVariantFileName("ver tối - HP1212A - Be kind.png"), true);
   assert.equal(isDarkVariantFileName("ver to\u0302\u0301i - HP1212A - Be kind.png"), true);
+  assert.equal(isDarkVariantFileName("HP1216F_toi.png"), true);
+  assert.equal(isDarkVariantFileName("HP1216F_dark.png"), true);
+  assert.equal(isDarkVariantFileName("HP1216F (ver tối).png"), true);
   assert.equal(isDarkVariantFileName("ver sang - HP1212A - Be kind.png"), false);
+  assert.equal(isDarkVariantFileName("toilet_humor.png"), false);
   assert.equal(isDarkVariantFileName("Santa's Fabric Stash.png"), false);
 });
 

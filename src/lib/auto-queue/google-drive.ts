@@ -43,20 +43,23 @@ function normalizeForMatch(value: string): string {
     .replace(/\.(?:png|jpe?g|webp)$/i, "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
     .toLowerCase()
-    .replace(/^ver[\s_-]*(?:sang|toi)[\s_-]+/i, "")
-    .replace(/[\s_-]+ver[\s_-]*(?:sang|toi)$/i, "")
+    .replace(/(?:^|[\s_\-.(\[])ver[\s_-]*(?:sang|toi)(?:$|[\s_\-.)\]])/gi, " ")
+    .replace(/(?:^|[\s_\-.(\[])(?:sang|toi|light|dark)(?:$|[\s_\-.)\]])/gi, " ")
     .replace(/\b(?:unisex\s+)?(?:graphic\s+)?(?:t[\s-]?shirts?|tees?)\b/gi, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
 
-function isDarkFileName(name: string): boolean {
-  const norm = name
+export function isDarkVariantFileName(name: string): boolean {
+  const withoutExt = name.replace(/\.(?:png|jpe?g|webp)$/i, "");
+  const norm = withoutExt
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
     .toLowerCase();
-  return /(?:ver[_\s-]*toi|(?:^|[_\s-])toi(?:$|[_\s.-])|(?:^|[_\s-])dark(?:$|[_\s.-]))/.test(norm);
+  return /ver[\s_-]*toi|(?:^|[^a-z0-9])(?:toi|dark)(?:$|[^a-z0-9])/.test(norm);
 }
 
 function isPngBuffer(buf: Buffer): boolean {
@@ -198,6 +201,47 @@ async function listDriveFolderFiles(
   }
 }
 
+export function decodeContentDispositionFilename(
+  disp: string,
+  fallbackName: string,
+  fileId?: string,
+): string {
+  const utf8Match = disp.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim());
+      if (decoded) return decoded;
+    } catch {
+      // fall through
+    }
+  }
+
+  // Prefer known folder/API filename over raw Content-Disposition filename="...",
+  // because Google Drive sends UTF-8 bytes as ISO-8859-1 mojibake (e.g. "ver tá»‘i")
+  // when filename*=UTF-8'' is omitted.
+  const hasRealFallback =
+    Boolean(fallbackName.trim()) && (!fileId || fallbackName !== `${fileId}.png`);
+  if (hasRealFallback) {
+    return fallbackName;
+  }
+
+  const plainMatch = disp.match(/filename="?([^";]+)"?/i);
+  if (plainMatch?.[1]) {
+    const raw = plainMatch[1].trim();
+    if (/[\u0080-\u00ff]/.test(raw) && !/[\u0100-\uffff]/.test(raw)) {
+      const utf8 = Buffer.from(raw, "latin1").toString("utf8");
+      if (utf8 && !utf8.includes("\ufffd")) return utf8;
+    }
+    try {
+      return decodeURIComponent(raw) || fallbackName;
+    } catch {
+      return raw || fallbackName;
+    }
+  }
+
+  return fallbackName;
+}
+
 async function downloadDriveFile(
   fileId: string,
   fallbackName: string,
@@ -232,11 +276,7 @@ async function downloadDriveFile(
       if (!isPngBuffer(buf)) continue;
 
       const disp = res.headers.get("content-disposition") || "";
-      const filenameMatch =
-        disp.match(/filename\*=UTF-8''([^;]+)/i) ?? disp.match(/filename="?([^";]+)"?/i);
-      const parsedName = filenameMatch?.[1]
-        ? decodeURIComponent(filenameMatch[1].trim())
-        : fallbackName;
+      const parsedName = decodeContentDispositionFilename(disp, fallbackName, fileId);
 
       return { buffer: buf, name: parsedName || fallbackName, isPrivate: false };
     } catch {
@@ -474,7 +514,7 @@ export async function fetchGoogleDriveTransparentPngs(params: {
             buffer: dl.buffer,
             width,
             height,
-            isDark: isDarkFileName(dl.name),
+            isDark: isDarkVariantFileName(dl.name),
             source: "drive" as const,
           };
         } catch {
