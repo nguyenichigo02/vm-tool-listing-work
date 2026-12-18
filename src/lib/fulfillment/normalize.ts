@@ -228,7 +228,7 @@ export function resolveItemSize(item: {
   return "";
 }
 
-export function isColorMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+function isSingleColorMatch(a: string, b: string): boolean {
   const na = normAlnum(a);
   const nb = normAlnum(b);
   if (!na || !nb) return false;
@@ -242,6 +242,32 @@ export function isColorMatch(a: string | null | undefined, b: string | null | un
   const sa = stripHeather(na);
   const sb = stripHeather(nb);
   return Boolean(sa && sb && (sa === sb || sa.includes(sb) || sb.includes(sa)));
+}
+
+export function isColorMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const rawA = String(a ?? "").trim();
+  const rawB = String(b ?? "").trim();
+  if (!rawA || !rawB) return false;
+
+  const hasSlashA = rawA.includes("/");
+  const hasSlashB = rawB.includes("/");
+  // Two-tone colors (e.g. "WHITE/ NAVY" on 3200 Raglan) must NEVER match single-tone colors
+  // (e.g. "Heather Navy", "Navy", "White" on regular T-shirts).
+  if (hasSlashA !== hasSlashB) return false;
+  if (hasSlashA && hasSlashB) {
+    const partsA = rawA
+      .split("/")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const partsB = rawB
+      .split("/")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (partsA.length !== partsB.length || partsA.length === 0) return false;
+    return partsA.every((pa, idx) => isSingleColorMatch(pa, partsB[idx]));
+  }
+
+  return isSingleColorMatch(rawA, rawB);
 }
 
 export interface ParsedInkhubSku {
