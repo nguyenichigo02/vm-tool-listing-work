@@ -363,7 +363,7 @@ const SHOPIFY_SWAP_PRODUCTS_QUERY = `
 export async function loadShopifyProductsForMockupSwap(
   storeId: string,
   shopifyDomain: string,
-  shopifyTokenEncrypted: string,
+  shopifyTokenEncrypted: Parameters<typeof decrypt>[0],
   forceRefresh: boolean,
 ): Promise<CachedShopifySwapProduct[]> {
   if (!forceRefresh) {
