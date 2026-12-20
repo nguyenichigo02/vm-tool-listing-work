@@ -108,6 +108,69 @@ export function extractShopifyNumericId(shopifyProductId: string): string {
   return match ? match[1] : shopifyProductId.trim();
 }
 
+export function normalizeBulkSearchToken(value: string): string {
+  const trimmed = value.trim();
+  const handleMatch = trimmed.match(/\/products\/([^/?#\s]+)/i);
+  const raw = handleMatch?.[1] ? handleMatch[1].replace(/-/g, " ") : trimmed;
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function parseBulkNameQueries(rawInput: string | string[]): string[] {
+  const lines = Array.isArray(rawInput) ? rawInput : rawInput.split(/\r?\n|;/);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const norm = normalizeBulkSearchToken(trimmed);
+    if (!trimmed || !norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function matchBulkProductQueries<T extends { id: string; title: string; handle: string }>(
+  products: T[],
+  rawQueries: string[],
+): { matched: T[]; unmatchedQueries: string[] } {
+  const prepared = products.map((product) => ({
+    product,
+    normTitle: normalizeBulkSearchToken(product.title),
+    normHandle: normalizeBulkSearchToken(product.handle.replace(/-/g, " ")),
+  }));
+
+  const matched: T[] = [];
+  const seenProductIds = new Set<string>();
+  const unmatchedQueries: string[] = [];
+
+  for (const rawQuery of rawQueries) {
+    const normQuery = normalizeBulkSearchToken(rawQuery);
+    if (!normQuery) continue;
+
+    let hitCount = 0;
+    for (const entry of prepared) {
+      if (entry.normTitle.includes(normQuery) || entry.normHandle.includes(normQuery)) {
+        hitCount += 1;
+        if (!seenProductIds.has(entry.product.id)) {
+          seenProductIds.add(entry.product.id);
+          matched.push(entry.product);
+        }
+      }
+    }
+    if (hitCount === 0) {
+      unmatchedQueries.push(rawQuery);
+    }
+  }
+
+  return { matched, unmatchedQueries };
+}
+
 export function extractVariantColorName(
   selectedOptions: Array<{ name: string; value: string }>,
 ): string | null {

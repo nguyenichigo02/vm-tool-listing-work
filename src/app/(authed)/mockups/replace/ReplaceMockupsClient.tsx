@@ -7,12 +7,14 @@ import {
   ChevronRight,
   ExternalLink,
   Image as ImageIcon,
+  ListFilter,
   Loader2,
   RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
   Upload,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -116,6 +118,10 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
   const [storeId, setStoreId] = useState<string>(initialStoreId ?? "");
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [showBulkInput, setShowBulkInput] = useState(false);
+  const [bulkInputText, setBulkInputText] = useState("");
+  const [activeBulkNames, setActiveBulkNames] = useState<string[]>([]);
+  const [unmatchedNames, setUnmatchedNames] = useState<string[]>([]);
   const [garmentFilter, setGarmentFilter] = useState("all");
   const [designFilter, setDesignFilter] = useState<"all" | "ready" | "missing">("all");
   const [page, setPage] = useState(1);
@@ -145,24 +151,51 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
   const designById = useMemo(() => new Map(designs.map((d) => [d.id, d])), [designs]);
   const templateById = useMemo(() => new Map(templates.map((t) => [t.id, t])), [templates]);
 
+  const parsedBulkLineCount = useMemo(
+    () =>
+      bulkInputText
+        .split(/\r?\n|;/)
+        .map((s) => s.trim())
+        .filter(Boolean).length,
+    [bulkInputText],
+  );
+
   const fetchProducts = useCallback(
-    async (opts?: { refresh?: boolean; targetPage?: number }) => {
+    async (opts?: { refresh?: boolean; targetPage?: number; bulkNamesOverride?: string[] }) => {
       if (!storeId) return;
       setLoading(true);
       setError(null);
       const nextPage = opts?.targetPage ?? page;
+      const bulkNamesToUse = opts?.bulkNamesOverride ?? activeBulkNames;
       try {
-        const qs = new URLSearchParams({
-          storeId,
-          page: String(nextPage),
-          limit: "20",
-          garment: garmentFilter,
-          designFilter,
-        });
-        if (searchQuery.trim()) qs.set("q", searchQuery.trim());
-        if (opts?.refresh) qs.set("refresh", "1");
+        let res: Response;
+        if (bulkNamesToUse.length > 0) {
+          res = await fetch("/api/mockups/replace/products", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              storeId,
+              bulkNames: bulkNamesToUse,
+              garment: garmentFilter,
+              designFilter,
+              page: nextPage,
+              limit: 200,
+              refresh: Boolean(opts?.refresh),
+            }),
+          });
+        } else {
+          const qs = new URLSearchParams({
+            storeId,
+            page: String(nextPage),
+            limit: "20",
+            garment: garmentFilter,
+            designFilter,
+          });
+          if (searchQuery.trim()) qs.set("q", searchQuery.trim());
+          if (opts?.refresh) qs.set("refresh", "1");
+          res = await fetch(`/api/mockups/replace/products?${qs.toString()}`);
+        }
 
-        const res = await fetch(`/api/mockups/replace/products?${qs.toString()}`);
         const json = await res.json().catch(() => null);
         if (!res.ok) {
           throw new Error(json?.error || `Không tải được sản phẩm Shopify (HTTP ${res.status})`);
@@ -174,6 +207,7 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
         setPage(Number(json.page ?? nextPage));
         setJumpPageInput(String(json.page ?? nextPage));
         setGarmentCounts(json.garmentCounts ?? {});
+        setUnmatchedNames(Array.isArray(json.unmatchedNames) ? json.unmatchedNames : []);
         setTemplates(json.templates ?? []);
         setDesigns(json.designs ?? []);
       } catch (err) {
@@ -183,7 +217,7 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
         setLoading(false);
       }
     },
-    [storeId, page, garmentFilter, designFilter, searchQuery],
+    [storeId, page, garmentFilter, designFilter, searchQuery, activeBulkNames],
   );
 
   useEffect(() => {
@@ -203,6 +237,8 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
       setGarmentFilter("all");
       setDesignFilter("all");
       setBatchTemplateId("");
+      setActiveBulkNames([]);
+      setUnmatchedNames([]);
     }
   }, [storeId]);
 
@@ -535,6 +571,8 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setActiveBulkNames([]);
+            setUnmatchedNames([]);
             setPage(1);
             setSearchQuery(searchInput);
           }}
@@ -601,6 +639,33 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
 
         <button
           type="button"
+          onClick={() => setShowBulkInput((v) => !v)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "8px 14px",
+            borderRadius: 8,
+            border:
+              showBulkInput || activeBulkNames.length > 0
+                ? "1px solid #059669"
+                : "1px solid var(--border, #cbd5e1)",
+            fontSize: 13,
+            fontWeight: 600,
+            cursor: "pointer",
+            background:
+              activeBulkNames.length > 0 ? "rgba(16, 185, 129, 0.12)" : "var(--background, #fff)",
+            color: activeBulkNames.length > 0 ? "#047857" : "inherit",
+          }}
+        >
+          <ListFilter size={14} />
+          {activeBulkNames.length > 0
+            ? `Đang lọc ${activeBulkNames.length} tên mẫu`
+            : "Dán danh sách tên mẫu"}
+        </button>
+
+        <button
+          type="button"
           onClick={() => void fetchProducts({ refresh: true })}
           disabled={loading}
           style={{
@@ -619,6 +684,157 @@ export default function ReplaceMockupsClient({ stores, initialStoreId }: Props) 
           <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Làm mới Shopify
         </button>
       </div>
+
+      {/* Bulk Name List Search Drawer */}
+      {(showBulkInput || activeBulkNames.length > 0) && (
+        <div
+          style={{
+            padding: 14,
+            borderRadius: 12,
+            border: "1px solid rgba(16, 185, 129, 0.35)",
+            background: "var(--card, #ffffff)",
+            marginBottom: 14,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: 8,
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: 13 }}>
+                Tìm hàng loạt theo danh sách tên mẫu (mỗi dòng 1 tên sản phẩm hoặc link Shopify)
+              </strong>
+              <div style={{ fontSize: 12, color: "#64748b" }}>
+                Dán 20–100 tên mẫu từ Excel / Lark / Shopify cùng lúc — hệ thống gom toàn bộ kết quả
+                vào 1 danh sách để chọn và thay mockup hàng loạt.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBulkInput(false)}
+              style={{
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                color: "#64748b",
+                padding: 4,
+              }}
+              title="Thu gọn"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          {showBulkInput && (
+            <>
+              <textarea
+                rows={5}
+                value={bulkInputText}
+                onChange={(e) => setBulkInputText(e.target.value)}
+                placeholder={`Ví dụ:\nSimple Woman T-shirt\nJumpboard Rating T-shirt\nDon't Stop Pilates Lady V-neck\nhttps://mindcloth.com/products/pilates-heal-me-t-shirt`}
+                style={{
+                  width: "100%",
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  border: "1px solid #cbd5e1",
+                  fontSize: 13,
+                  fontFamily: "inherit",
+                  resize: "vertical",
+                }}
+              />
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  marginTop: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={parsedBulkLineCount === 0 || loading}
+                  onClick={() => {
+                    const list = bulkInputText
+                      .split(/\r?\n|;/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    setActiveBulkNames(list);
+                    setSearchQuery("");
+                    setSearchInput("");
+                    setPage(1);
+                    setSelectedIds(new Set());
+                  }}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: 8,
+                    border: "none",
+                    background: parsedBulkLineCount > 0 ? "#059669" : "#94a3b8",
+                    color: "#fff",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: parsedBulkLineCount > 0 ? "pointer" : "not-allowed",
+                  }}
+                >
+                  Lọc theo danh sách ({parsedBulkLineCount} tên)
+                </button>
+
+                {(activeBulkNames.length > 0 || bulkInputText.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkInputText("");
+                      setActiveBulkNames([]);
+                      setUnmatchedNames([]);
+                      setPage(1);
+                      setSelectedIds(new Set());
+                    }}
+                    style={{
+                      padding: "7px 12px",
+                      borderRadius: 8,
+                      border: "1px solid #cbd5e1",
+                      background: "#fff",
+                      fontSize: 12,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Xóa danh sách (về chế độ mặc định)
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {activeBulkNames.length > 0 && (
+            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ fontSize: 12, color: "#047857", fontWeight: 600 }}>
+                ✓ Đang hiển thị {total} sản phẩm khớp từ {activeBulkNames.length} tên mẫu đã dán
+                (theo đúng thứ tự bạn dán).
+              </div>
+              {unmatchedNames.length > 0 && (
+                <div
+                  style={{
+                    padding: "6px 10px",
+                    borderRadius: 8,
+                    background: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    color: "#b45309",
+                    fontSize: 12,
+                  }}
+                >
+                  Không tìm thấy ({unmatchedNames.length} tên): {unmatchedNames.join(" · ")}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Garment Type Filter Pills */}
       <div

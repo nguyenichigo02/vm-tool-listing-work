@@ -4,6 +4,8 @@ import {
   computeMediaIdsToDelete,
   extractProductColorsFromOptions,
   extractVariantColorName,
+  matchBulkProductQueries,
+  parseBulkNameQueries,
   planShopifyMockupSwapColors,
   selectDesignForTone,
   type SwapColorOption,
@@ -120,4 +122,27 @@ test("selectDesignForTone chooses dark design for dark shirts and falls back cle
     selectDesignForTone({ tone: "dark", lightDesignPath: "light.png", darkDesignPath: null }),
     "light.png",
   );
+});
+
+test("parseBulkNameQueries & matchBulkProductQueries match multiple titles and product URLs in pasted order", () => {
+  const queries = parseBulkNameQueries(`
+    Simple Woman T-shirt
+    https://mindcloth.com/products/dont-stop-pilates-lady-v-neck
+    Nonexistent Design
+    Simple Woman T-shirt
+  `);
+  assert.equal(queries.length, 3);
+
+  const products = [
+    { id: "p1", title: "Don't Stop Pilates Lady V-neck", handle: "dont-stop-pilates-lady-v-neck" },
+    { id: "p2", title: "Simple Woman T-shirt", handle: "simple-woman-t-shirt" },
+    { id: "p3", title: "Jumpboard Rating T-shirt", handle: "jumpboard-rating-t-shirt" },
+  ];
+
+  const { matched, unmatchedQueries } = matchBulkProductQueries(products, queries);
+  assert.deepEqual(
+    matched.map((p) => p.id),
+    ["p2", "p1"],
+  );
+  assert.deepEqual(unmatchedQueries, ["Nonexistent Design"]);
 });

@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { extractDarkPairBase, getStoreColorToneMap } from "@/lib/auto-queue/service";
 import {
   classifyGarmentKind,
@@ -12,28 +13,41 @@ import { readAppliesToColorIds } from "@/lib/mockup/global-library";
 import {
   extractShopifyNumericId,
   loadShopifyProductsForMockupSwap,
+  matchBulkProductQueries,
   normalizeColorKey,
+  parseBulkNameQueries,
 } from "@/lib/shopify/mockup-swap";
 
-export async function GET(request: NextRequest) {
-  const { session, response } = await requireFeature("mockup_library");
-  if (response) return response;
+const BulkProductsQuerySchema = z.object({
+  storeId: z.string().min(1),
+  q: z.string().optional().default(""),
+  bulkNames: z.union([z.string(), z.array(z.string())]).optional(),
+  garment: z.string().optional().default("all"),
+  designFilter: z.string().optional().default("all"),
+  refresh: z.boolean().optional().default(false),
+  page: z.number().int().min(1).optional().default(1),
+  limit: z.number().int().min(10).max(200).optional().default(200),
+});
 
-  const { searchParams } = request.nextUrl;
-  const storeId = searchParams.get("storeId")?.trim() || "";
-  const q = (searchParams.get("q") || "").trim().toLowerCase();
-  const garment = (searchParams.get("garment") || "all").trim().toLowerCase();
-  const designFilter = (searchParams.get("designFilter") || "all").trim().toLowerCase();
-  const refresh = searchParams.get("refresh") === "1";
-  const page = Math.max(1, Number.parseInt(searchParams.get("page") || "1", 10) || 1);
-  const limit = Math.min(50, Math.max(10, Number.parseInt(searchParams.get("limit") || "20", 10) || 20));
+async function handleProductsLookup(params: {
+  tenantId: string;
+  storeId: string;
+  q: string;
+  bulkNames: string[];
+  garment: string;
+  designFilter: string;
+  refresh: boolean;
+  page: number;
+  limit: number;
+}) {
+  const { tenantId, storeId, q, bulkNames, garment, designFilter, refresh, page, limit } = params;
 
   if (!storeId) {
     return NextResponse.json({ error: "Vui lòng chọn store" }, { status: 400 });
   }
 
   const store = await prisma.store.findFirst({
-    where: { id: storeId, tenantId: session.tenantId, deletedAt: null },
+    where: { id: storeId, tenantId, deletedAt: null },
     include: { credentials: true },
   });
   if (!store) {
@@ -69,10 +83,10 @@ export async function GET(request: NextRequest) {
             },
           },
         }),
-        getStoreColorToneMap(store.id, session.tenantId, null),
+        getStoreColorToneMap(store.id, tenantId, null),
         prisma.design.findMany({
           where: {
-            tenantId: session.tenantId,
+            tenantId,
             storeId: store.id,
             status: "ACTIVE",
             deletedAt: null,
@@ -83,7 +97,7 @@ export async function GET(request: NextRequest) {
         }),
         prisma.listing.findMany({
           where: {
-            tenantId: session.tenantId,
+            tenantId,
             storeId: store.id,
             archivedAt: null,
             shopifyProductId: { not: null },
@@ -257,7 +271,7 @@ export async function GET(request: NextRequest) {
       garmentCounts[item.garmentKind] = (garmentCounts[item.garmentKind] ?? 0) + 1;
     }
 
-    const filtered = enriched.filter((item) => {
+    const baseFiltered = enriched.filter((item) => {
       if (garment !== "all" && item.garmentKind !== garment) return false;
       if (designFilter === "ready" && !item.matchedLightDesign && !item.matchedDarkDesign) {
         return false;
@@ -265,12 +279,22 @@ export async function GET(request: NextRequest) {
       if (designFilter === "missing" && (item.matchedLightDesign || item.matchedDarkDesign)) {
         return false;
       }
-      if (q) {
-        const hay = `${item.title} ${item.handle} ${item.productType} ${item.colors.join(" ")}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
       return true;
     });
+
+    let filtered = baseFiltered;
+    let unmatchedNames: string[] = [];
+
+    if (bulkNames.length > 0) {
+      const bulkResult = matchBulkProductQueries(baseFiltered, bulkNames);
+      filtered = bulkResult.matched;
+      unmatchedNames = bulkResult.unmatchedQueries;
+    } else if (q) {
+      filtered = baseFiltered.filter((item) => {
+        const hay = `${item.title} ${item.handle} ${item.productType} ${item.colors.join(" ")}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
 
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -291,6 +315,7 @@ export async function GET(request: NextRequest) {
       limit,
       totalPages,
       garmentCounts,
+      unmatchedNames,
       templates: formattedTemplates,
       designs: formattedDesigns.slice(0, 500),
     });
@@ -300,4 +325,50 @@ export async function GET(request: NextRequest) {
       { status: 502 },
     );
   }
+}
+
+export async function GET(request: NextRequest) {
+  const { session, response } = await requireFeature("mockup_library");
+  if (response) return response;
+
+  const { searchParams } = request.nextUrl;
+  return handleProductsLookup({
+    tenantId: session.tenantId,
+    storeId: searchParams.get("storeId")?.trim() || "",
+    q: (searchParams.get("q") || "").trim().toLowerCase(),
+    bulkNames: [],
+    garment: (searchParams.get("garment") || "all").trim().toLowerCase(),
+    designFilter: (searchParams.get("designFilter") || "all").trim().toLowerCase(),
+    refresh: searchParams.get("refresh") === "1",
+    page: Math.max(1, Number.parseInt(searchParams.get("page") || "1", 10) || 1),
+    limit: Math.min(50, Math.max(10, Number.parseInt(searchParams.get("limit") || "20", 10) || 20)),
+  });
+}
+
+export async function POST(request: NextRequest) {
+  const { session, response } = await requireFeature("mockup_library");
+  if (response) return response;
+
+  const parsed = BulkProductsQuerySchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Dữ liệu tìm kiếm hàng loạt không hợp lệ", details: parsed.error.flatten() },
+      { status: 400 },
+    );
+  }
+
+  const data = parsed.data;
+  const bulkNames = data.bulkNames ? parseBulkNameQueries(data.bulkNames) : [];
+
+  return handleProductsLookup({
+    tenantId: session.tenantId,
+    storeId: data.storeId.trim(),
+    q: data.q.trim().toLowerCase(),
+    bulkNames,
+    garment: data.garment.trim().toLowerCase(),
+    designFilter: data.designFilter.trim().toLowerCase(),
+    refresh: data.refresh,
+    page: data.page,
+    limit: bulkNames.length > 0 ? Math.min(200, Math.max(50, data.limit)) : Math.min(50, data.limit),
+  });
 }
