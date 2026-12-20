@@ -14,6 +14,7 @@ import {
   Palette,
   Plus,
   Puzzle,
+  RefreshCw,
   Settings,
   Shield,
   ShoppingBag,
@@ -67,6 +68,13 @@ const PRODUCTION_ITEMS: NavItemConfig[] = [
     icon: <Image size={17} />,
     feature: "mockup_library",
     hint: "Phôi áo, màu sắc & vùng in",
+  },
+  {
+    label: "Thay Mockup (Shopify)",
+    href: "/mockups/replace",
+    icon: <RefreshCw size={17} />,
+    feature: "mockup_library",
+    hint: "Đổi ảnh mockup trực tiếp lên Shopify, không đụng Printify",
   },
   {
     label: "Tạo Listing (Wizard)",
