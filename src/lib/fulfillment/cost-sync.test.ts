@@ -1079,6 +1079,36 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
     ).toBe(true);
   });
 
+  it("re-allocates full InkHub order total across ALL matched items when normalizeInkhubOrderCosts leaves some items uncosted (e.g. #BT12820 $54.80 across 5 shirts)", () => {
+    // Reproduces #BT12820: 5 Beeful shirts, InkHub total $54.80 (5480 cents).
+    // Provider metadata only matched 3 of 5 lines ($18.26, $18.28, $18.26 = $54.80),
+    // leaving 2 items uncosted (`$ Thiếu!`) while total allocatedCents still equaled 5480.
+    const lineCostByItemId = new Map<
+      string,
+      { base: number | null; ship: number | null; total: number | null }
+    >([
+      ["bt-1", { base: 14.0, ship: 4.26, total: 18.26 }],
+      ["bt-3", { base: 14.0, ship: 4.28, total: 18.28 }],
+      ["bt-4", { base: 14.0, ship: 4.26, total: 18.26 }],
+    ]);
+
+    reconcileInkhubLineCosts({
+      matchedIds: ["bt-1", "bt-2", "bt-3", "bt-4", "bt-5"],
+      inkItemCount: 5,
+      lineCostByItemId,
+      orderTotalCents: 5480,
+      orderFulfillmentCents: 4200,
+      orderShippingCents: 1280,
+    });
+
+    expect(lineCostByItemId.size).toBe(5);
+    const totals = ["bt-1", "bt-2", "bt-3", "bt-4", "bt-5"].map(
+      (id) => lineCostByItemId.get(id)?.total ?? 0,
+    );
+    expect(totals).toEqual([10.96, 10.96, 10.96, 10.96, 10.96]);
+    expect(totals.reduce((a, b) => a + b, 0)).toBeCloseTo(54.8, 2);
+  });
+
   it("drops InkHub-duplicate Merchize invoice ($25.67) on #TM39182 while keeping real Merchize Suncatcher invoice ($11.13 RG-33763-42579)", () => {
     const allItems = [
       {

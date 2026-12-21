@@ -130,15 +130,18 @@ export function reconcileInkhubLineCosts(params: {
   if (orderTotalCents === null || orderTotalCents <= 0 || matchedIds.length === 0) return;
 
   let allocatedCents = 0;
+  let itemsWithPositiveCost = 0;
   for (const id of matchedIds) {
     const c = lineCostByItemId.get(id);
-    if (c && c.total !== null) {
+    if (c && c.total !== null && c.total > 0) {
       allocatedCents += Math.round(c.total * 100);
+      itemsWithPositiveCost += 1;
     }
   }
 
   const needsFullOrderAllocation =
     lineCostByItemId.size === 0 ||
+    itemsWithPositiveCost < matchedIds.length ||
     inkItemCount > matchedIds.length ||
     Math.abs(allocatedCents - orderTotalCents) >= 2;
 
