@@ -1110,9 +1110,17 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
     expect(totals.reduce((a, b) => a + b, 0)).toBeCloseTo(54.8, 2);
   });
 
-  it("recognizes Ultimate Pilates Box as a Merchize bundle and resolves #MC7292* (RR-98728-75668) back to MC7292", () => {
+  it("recognizes Ultimate Pilates Box & Pilates Crew Pack as Merchize bundles and resolves #MC7292* / #MC7337* back to parent orders", () => {
     expect(isMerchizeSpecialtyItem({ parsedTitle: "Ultimate Pilates Box" })).toBe(true);
+    expect(isMerchizeSpecialtyItem({ parsedTitle: "Pilates Crew Pack" })).toBe(true);
     expect(isMerchizeSpecialtyItem({ parsedTitle: "Mystery Box" })).toBe(true);
+
+    const ids337 = extractMerchizeOrderIdentifiers({
+      code: "#RR-32487-67862",
+      external_number: "#MC7337*",
+    });
+    expect(ids337.matchCodes).toContain("MC7337");
+    expect(ids337.matchCodes).toContain("RR-32487-67862");
 
     const ids = extractMerchizeOrderIdentifiers({
       code: "#RR-98728-75668",

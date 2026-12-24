@@ -171,7 +171,7 @@ const MERCHIZE_SPECIALTY_RE =
 const STANDARD_APPAREL_RE =
   /\b(hoodie|sweatshirt|t-?shirt|tee|long\s*sleeve|tank\s*top|crewneck|pullover|zip\s*hoodie|v-?neck|raglan)\b/i;
 const MERCHIZE_BUNDLE_RE =
-  /\b(christmas\s*duo|cozy\s*christmas\s*box|pilates\s*box|mystery\s*box|duo\s*set|gift\s*box|bundle\s*box)\b/i;
+  /\b(christmas\s*duo|cozy\s*christmas\s*box|pilates\s*(?:box|pack|crew\s*pack)|crew\s*pack|mystery\s*box|duo\s*set|gift\s*(?:box|pack)|bundle\s*(?:box|pack))\b/i;
 
 export function isMerchizeSpecialtyItem(item: { parsedTitle: string }): boolean {
   const title = item.parsedTitle || "";
@@ -3665,11 +3665,20 @@ export async function syncMerchizeCostsFromApi(params: {
           merchizeCode: string;
           matchedItems: typeof candidates;
           invoiceTotal: number | null;
+          isExplicitManualSuffix: boolean;
         }>
       >();
+      // Track orders where `isMerchizeInvoiceDuplicateOfInkhub` ALREADY dropped the InkHub->Mechanize
+      // mirror invoice so the second-stage mirror guard NEVER drops a real Merchize Direct order
+      // (e.g. `#MC7337` where InkHub Mechanize=$64.67 was dropped, leaving real `#MC7337*` RR-32487-67862).
+      const alreadyDroppedMirrorOrderIds = new Set<string>();
 
       for (const mo of activeMerchizeOrders) {
         const { merchizeCode, matchCodes } = extractMerchizeOrderIdentifiers(mo);
+        const rawExt = asStr(
+          mo.external_number ?? mo.external_id ?? asRec(mo.metadata).external_number,
+        ).trim();
+        const isExplicitManualSuffix = /(?:\*+|(?:r|re|rs|-1)\*?)$/i.test(rawExt);
 
         // Tier 1: Match by external_number / reference / code (e.g. "#TM39329*" -> "TM39329")
         let matchedItems: typeof candidates | undefined;
@@ -3706,18 +3715,26 @@ export async function syncMerchizeCostsFromApi(params: {
         const targetOrder = matchedItems[0].order;
         const costs = extractMerchizeOrderCosts(mo);
         if (
+          !isExplicitManualSuffix &&
           isMerchizeInvoiceDuplicateOfInkhub({
             orderCodeNorm: targetOrder.orderCodeNorm,
             invoiceTotal: costs.total,
             allOrderItems: targetOrder.items,
           })
         ) {
+          alreadyDroppedMirrorOrderIds.add(targetOrder.id);
           if (merchizeCode) cancelledMerchizeCodes.add(merchizeCode.toUpperCase());
           continue;
         }
 
         const bucket = resolvedByOrderId.get(targetOrder.id) ?? [];
-        bucket.push({ mo, merchizeCode, matchedItems, invoiceTotal: costs.total });
+        bucket.push({
+          mo,
+          merchizeCode,
+          matchedItems,
+          invoiceTotal: costs.total,
+          isExplicitManualSuffix,
+        });
         resolvedByOrderId.set(targetOrder.id, bucket);
       }
 
@@ -3737,34 +3754,40 @@ export async function syncMerchizeCostsFromApi(params: {
         );
 
         // If this parent order has InkHub->Mechanize items (e.g. #TLL4667 shirt via InkHub Mechanize),
-        // Merchize API ALWAYS includes 1 mirror invoice for that InkHub->Mechanize order (even if
-        // its total differs slightly from InkHub due to peak surcharge / import tax). Drop that 1
-        // mirror invoice (picking the one closest to InkHub's total) so it NEVER hijacks unfulfilled
-        // Ornaments/Suncatchers on the same order!
+        // Merchize API includes 1 mirror invoice for that InkHub->Mechanize order (even if its total
+        // differs slightly from InkHub due to peak surcharge / import tax).
+        // ONLY drop a plain (non-`*` / non-manual-suffix) mirror candidate if we haven't ALREADY
+        // dropped the mirror in stage 1 — NEVER drop an explicit `#MC7337*` / `#MC7292*` manual order!
         if (
+          !alreadyDroppedMirrorOrderIds.has(targetOrder.id) &&
           inkhubMechanizeItems.length > 0 &&
           !isMerchizeOrderCode(targetOrder.orderCodeNorm) &&
           bucket.length > 0
         ) {
-          const inkMechSum = inkhubMechanizeItems.reduce(
-            (s, it) => s + Number(it.totalCost ?? 0),
-            0,
-          );
-          let mirrorIdx = 0;
-          if (bucket.length > 1 && inkMechSum > 0) {
-            let bestDiff = Number.POSITIVE_INFINITY;
-            for (let i = 0; i < bucket.length; i++) {
-              const t = bucket[i].invoiceTotal ?? 0;
-              const diff = Math.abs(t - inkMechSum);
-              if (diff < bestDiff) {
-                bestDiff = diff;
-                mirrorIdx = i;
+          const mirrorCandidateIndices = bucket
+            .map((entry, idx) => ({ entry, idx }))
+            .filter(({ entry }) => !entry.isExplicitManualSuffix);
+          if (mirrorCandidateIndices.length > 0) {
+            const inkMechSum = inkhubMechanizeItems.reduce(
+              (s, it) => s + Number(it.totalCost ?? 0),
+              0,
+            );
+            let mirrorIdx = mirrorCandidateIndices[0].idx;
+            if (mirrorCandidateIndices.length > 1 && inkMechSum > 0) {
+              let bestDiff = Number.POSITIVE_INFINITY;
+              for (const { entry, idx } of mirrorCandidateIndices) {
+                const t = entry.invoiceTotal ?? 0;
+                const diff = Math.abs(t - inkMechSum);
+                if (diff < bestDiff) {
+                  bestDiff = diff;
+                  mirrorIdx = idx;
+                }
               }
             }
-          }
-          const dropped = bucket.splice(mirrorIdx, 1)[0];
-          if (dropped?.merchizeCode) {
-            cancelledMerchizeCodes.add(dropped.merchizeCode.toUpperCase());
+            const dropped = bucket.splice(mirrorIdx, 1)[0];
+            if (dropped?.merchizeCode) {
+              cancelledMerchizeCodes.add(dropped.merchizeCode.toUpperCase());
+            }
           }
         }
 
