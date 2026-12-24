@@ -115,12 +115,18 @@ export default function ActualCostMetricCard({
     model: EMPTY_MODEL,
   });
 
+  const currentFrom = currentRange.from;
+  const currentTo = currentRange.to;
+  const comparisonFrom = comparisonRange?.from ?? null;
+  const comparisonTo = comparisonRange?.to ?? null;
+
   useEffect(() => {
     const controller = new AbortController();
-    const currentUrl = actualCostRequestUrl(currentRange, selectedShopId);
-    const comparisonUrl = comparisonRange
-      ? actualCostRequestUrl(comparisonRange, selectedShopId)
-      : null;
+    const currentUrl = actualCostRequestUrl({ from: currentFrom, to: currentTo }, selectedShopId);
+    const comparisonUrl =
+      comparisonFrom && comparisonTo
+        ? actualCostRequestUrl({ from: comparisonFrom, to: comparisonTo }, selectedShopId)
+        : null;
 
     setState((previous) => ({ ...previous, loading: true }));
 
@@ -138,7 +144,7 @@ export default function ActualCostMetricCard({
           return;
         }
 
-        const comparisonRequested = comparisonRange !== null;
+        const comparisonRequested = comparisonFrom !== null && comparisonTo !== null;
         const comparisonError = comparisonRequested && comparisonResult.status === "rejected";
         const comparison = comparisonResult.status === "fulfilled" ? comparisonResult.value : null;
 
@@ -156,7 +162,7 @@ export default function ActualCostMetricCard({
     );
 
     return () => controller.abort();
-  }, [comparisonRange, currentRange, selectedShopId]);
+  }, [comparisonFrom, comparisonTo, currentFrom, currentTo, selectedShopId]);
 
   return (
     <ActualCostMetricCardView

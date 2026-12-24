@@ -497,11 +497,22 @@ export default function TripleWhaleClient() {
             </p>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button onClick={() => setShowAdd(true)} className="btn btn-ghost">
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+          <button
+            onClick={() => setShowAdd(true)}
+            className="btn btn-secondary"
+            style={{ whiteSpace: "nowrap" }}
+            type="button"
+          >
             <Plus size={14} /> Add Shop
           </button>
-          <button onClick={syncAll} disabled={syncingAll} className="btn btn-primary">
+          <button
+            onClick={syncAll}
+            disabled={syncingAll}
+            className="btn btn-primary"
+            style={{ whiteSpace: "nowrap" }}
+            type="button"
+          >
             {syncingAll ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             Sync All
           </button>

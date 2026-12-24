@@ -744,7 +744,7 @@ export default function ListingsClient({ initialListings, initialTotal, stores }
 
       {!loading && listings.length > 0 && (
         <>
-          <div className="card" style={{ overflow: "hidden" }}>
+          <div className="card" style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr

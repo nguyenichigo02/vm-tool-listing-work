@@ -217,6 +217,11 @@ const PAGE_META: Array<{ prefix: string; title: string; subtitle: string }> = [
     subtitle: "Quản lý thư viện file thiết kế theo từng cửa hàng",
   },
   {
+    prefix: "/mockups/replace",
+    title: "Thay Mockup (Shopify)",
+    subtitle: "Đổi ảnh mockup trực tiếp lên Shopify, không ảnh hưởng Printify",
+  },
+  {
     prefix: "/mockups",
     title: "Thư viện Mockup",
     subtitle: "Quản lý phôi sản phẩm, màu sắc & vùng đặt design",
@@ -240,6 +245,31 @@ const PAGE_META: Array<{ prefix: string; title: string; subtitle: string }> = [
     prefix: "/stores",
     title: "Cửa hàng (Stores)",
     subtitle: "Kết nối Shopify, Printify và thiết lập mặc định cho từng store",
+  },
+  {
+    prefix: "/fulfillment",
+    title: "Fulfillment Hub",
+    subtitle: "Điều phối đơn hàng, chọn xưởng, tracking & đối soát chi phí",
+  },
+  {
+    prefix: "/auto-fulfill",
+    title: "Auto Fulfill",
+    subtitle: "Tự động đẩy đơn và đồng bộ InkHub",
+  },
+  {
+    prefix: "/mailboxes",
+    title: "Hộp thư (Mailboxes)",
+    subtitle: "Quản lý hội thoại CSKH Gmail & theo dõi phản hồi",
+  },
+  {
+    prefix: "/ai-hub",
+    title: "AI Hub",
+    subtitle: "Không gian làm việc trợ lý AI nội bộ",
+  },
+  {
+    prefix: "/docs",
+    title: "Tài liệu hướng dẫn",
+    subtitle: "Hướng dẫn thiết lập ứng dụng & kết nối nền tảng",
   },
   {
     prefix: "/integrations",
@@ -289,7 +319,10 @@ function NavItem({
   pathname: string;
   onNavigate: () => void;
 }) {
-  const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+  const isActive =
+    pathname === item.href ||
+    (pathname.startsWith(`${item.href}/`) &&
+      !(item.href === "/mockups" && pathname.startsWith("/mockups/replace")));
   return (
     <Link
       href={item.href}
@@ -445,7 +478,7 @@ export default function AuthedShell({
 
       {/* Sidebar */}
       <aside
-        className={`sidebar fixed lg:sticky top-0 z-50 transition-transform duration-200 ${
+        className={`sidebar fixed lg:sticky top-0 h-screen shrink-0 z-50 transition-transform duration-200 ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
         }`}
       >
