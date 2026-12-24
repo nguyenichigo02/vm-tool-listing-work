@@ -12,7 +12,7 @@ const upsertSchema = z.object({
 });
 
 export async function PUT(req: Request, { params }: { params: Promise<{ storeId: string }> }) {
-  const { session, response } = await requireFeature("stores");
+  const { session, response } = await requireFeature("integrations");
   if (response) return response;
 
   const { storeId: credentialId } = await params;
@@ -57,7 +57,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ storeId:
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ storeId: string }> }) {
-  const { session, response } = await requireFeature("stores");
+  const { session, response } = await requireFeature("integrations");
   if (response) return response;
 
   const { storeId: credentialId } = await params;

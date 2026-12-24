@@ -9,13 +9,14 @@ const prisma = new PrismaClient({ adapter });
 
 const ADMIN_DEFAULTS = [
   "stores", "designs", "wizard", "listings", "auto_fulfill",
-  "mockup_library", "users", "pricing", "integrations", "ai_settings",
-  "mailboxes",
+  "fulfillment_hub", "mockup_library", "mailboxes", "ai_hub",
+  "users", "pricing", "integrations", "ai_settings", "inkhub_config",
+  "fulfillment_config",
 ];
 
 const OPERATOR_DEFAULTS = [
-  "designs", "wizard", "listings", "auto_fulfill", "mockup_library",
-  "mailboxes",
+  "designs", "wizard", "listings", "auto_fulfill",
+  "fulfillment_hub", "mockup_library", "mailboxes", "ai_hub",
 ];
 
 async function main() {

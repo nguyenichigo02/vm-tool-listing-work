@@ -5,7 +5,7 @@
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { lockDesignAssetRetention } from "@/lib/assets/retention-lock";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { formatDescriptionHtml } from "@/lib/content/description-html";
 import { prisma } from "@/lib/db";
 import { normalizeMoneyValue, resolveBaseTemplatePrice } from "@/lib/pricing/template-pricing";
@@ -319,10 +319,8 @@ function resolveSelectedDraftDesigns(draft: any): DraftDesignSelection[] {
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
 
   const { id: draftId } = await params;
   const body = (await request.json().catch(() => ({}))) as {

@@ -336,19 +336,8 @@ export function WizardMockupSourcePanel({
       });
 
       if (!res.ok) {
-        // Fallback: try direct pick PATCH
-        const pickRes = await fetch(
-          `/api/wizard/drafts/${draftId}/mockup-library-picks/${pickId}`,
-          {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ compositeRegionPx: regionToSave }),
-          },
-        );
-        if (!pickRes.ok) {
-          const body = await pickRes.json().catch(() => null);
-          throw new Error(body?.error || "Không lưu được vùng ghép");
-        }
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.error || "Không lưu được vùng ghép");
       }
 
       // Mark mockups stale

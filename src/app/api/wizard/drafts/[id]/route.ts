@@ -6,7 +6,7 @@
  */
 
 import { NextResponse } from "next/server";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { hasActiveMockupJob, regenerateMockupsForDraft } from "@/lib/mockup/regenerate";
 import { groupSizes } from "@/lib/printify/variant-catalog";
@@ -25,10 +25,8 @@ import { deleteDraft, getDraft, updateDraft } from "@/lib/wizard/state";
 import { buildChecklist } from "./checklist";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response: authResponse } = await requireFeature("wizard");
+  if (authResponse) return authResponse;
 
   const { id } = await params;
   const draft = await getDraft(id, session.tenantId);
@@ -118,10 +116,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 }
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
 
   const { id } = await params;
   const body = await request.json();
@@ -164,10 +160,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 }
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
 
   const { id } = await params;
 

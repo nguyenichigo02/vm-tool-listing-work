@@ -18,10 +18,11 @@ export async function GET() {
     const [mailboxAggregate, oldestSync, queueHealth, rtHealth] = await Promise.all([
       prisma.mailbox.groupBy({
         by: ["syncStatus"],
+        where: { tenantId: session.tenantId },
         _count: { _all: true },
       }),
       prisma.mailbox.findFirst({
-        where: { isActive: true, lastSyncAt: { not: null } },
+        where: { tenantId: session.tenantId, isActive: true, lastSyncAt: { not: null } },
         orderBy: { lastSyncAt: "asc" },
         select: { lastSyncAt: true },
       }),

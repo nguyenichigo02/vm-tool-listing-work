@@ -1,21 +1,22 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { hasFeature } from "@/lib/auth/roles";
 import { validateSession } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
-import { hasFeature } from "@/lib/auth/roles";
-import Link from "next/link";
 
 export default async function AutoFulfillPage() {
   const session = await validateSession();
+  if (!session) redirect("/login");
+
+  const allowed = await hasFeature(session.tenantId, session.role, "auto_fulfill");
+  if (!allowed) redirect("/dashboard");
 
   // Check if InkHub credentials are configured
-  const row = session
-    ? await prisma.inkhubCredential.findUnique({ where: { tenantId: session.tenantId } })
-    : null;
+  const row = await prisma.inkhubCredential.findUnique({ where: { tenantId: session.tenantId } });
   const isConfigured = !!row;
 
   if (!isConfigured) {
-    const canConfig = session
-      ? await hasFeature(session.tenantId, session.role, "inkhub_config")
-      : false;
+    const canConfig = await hasFeature(session.tenantId, session.role, "inkhub_config");
 
     return (
       <div

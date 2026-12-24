@@ -26,6 +26,25 @@ export async function requireFeature(feature: Feature): Promise<GuardResult> {
   return { session, response: null };
 }
 
+export async function requireAnyFeature(features: Feature[]): Promise<GuardResult> {
+  const session = await validateSession();
+  if (!session) {
+    return {
+      session: null,
+      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
+  for (const feature of features) {
+    if (await hasFeature(session.tenantId, session.role, feature)) {
+      return { session, response: null };
+    }
+  }
+  return {
+    session: null,
+    response: NextResponse.json({ error: "Forbidden" }, { status: 403 }),
+  };
+}
+
 export async function requireSuperAdmin(): Promise<GuardResult> {
   const session = await validateSession();
   if (!session) {

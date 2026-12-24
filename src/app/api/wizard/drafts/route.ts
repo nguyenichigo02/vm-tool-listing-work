@@ -4,14 +4,12 @@
  */
 
 import { NextResponse } from "next/server";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { createDraft, listDrafts } from "@/lib/wizard/state";
 
 export async function POST() {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
 
   const draft = await createDraft(session.tenantId);
 
@@ -19,10 +17,8 @@ export async function POST() {
 }
 
 export async function GET() {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
 
   const drafts = await listDrafts(session.tenantId);
 

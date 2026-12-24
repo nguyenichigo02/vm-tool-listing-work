@@ -27,8 +27,11 @@ function isAdminRole(role: string): boolean {
 
 export async function GET() {
   const session = await validateSession();
-  if (!session || !isAdminRole(session.role)) {
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isAdminRole(session.role)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const [overrides, colorRows] = await Promise.all([
@@ -105,8 +108,11 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   const session = await validateSession();
-  if (!session || !isAdminRole(session.role)) {
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isAdminRole(session.role)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const body = await request.json();

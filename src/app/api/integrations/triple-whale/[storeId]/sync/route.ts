@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { enqueueTripleWhaleSync } from "@/lib/triple-whale/queue";
 
 export async function POST(_req: Request, { params }: { params: Promise<{ storeId: string }> }) {
-  const { session, response } = await requireFeature("stores");
+  const { session, response } = await requireFeature("integrations");
   if (response) return response;
 
   const { storeId: credentialId } = await params;

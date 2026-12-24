@@ -5,7 +5,7 @@
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { lockDesignAssetRetention, lockWizardAssetRetention } from "@/lib/assets/retention-lock";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 
 import { acquireListingPublishLock } from "@/lib/publish/listing-lock";
@@ -112,10 +112,8 @@ async function retainListingDesignAssets(
 }
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("listings");
+  if (response) return response;
 
   const { id } = await params;
 

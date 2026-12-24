@@ -37,8 +37,10 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "features must be an array" }, { status: 400 });
   }
 
-  const validFeatures = features.filter((f): f is Feature =>
-    (FEATURES as readonly string[]).includes(f),
+  const validFeatures = Array.from(
+    new Set(
+      features.filter((f): f is Feature => (FEATURES as readonly string[]).includes(f)),
+    ),
   );
 
   await prisma.$transaction([
@@ -51,6 +53,7 @@ export async function PATCH(request: Request) {
         role: role as any,
         feature,
       })),
+      skipDuplicates: true,
     }),
   ]);
 

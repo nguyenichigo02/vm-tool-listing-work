@@ -212,25 +212,7 @@ export function ColorMockupCard({
         if (onSaveTemplatePlacement) {
           await onSaveTemplatePlacement(source.id, roundedRegion);
         } else {
-          // Fallback: clone template source → new DRAFT source (legacy)
-          if (!bgUrl) throw new Error("Không tìm thấy ảnh mockup");
-          const imgRes = await fetch(bgUrl);
-          if (!imgRes.ok) throw new Error("Không tải được ảnh mockup");
-          const blob = await imgRes.blob();
-          const form = new FormData();
-          form.set("file", blob, "mockup.jpg");
-          form.set("colorId", color.id);
-          form.set("view", "front");
-          form.set("sceneType", "flat_lay");
-          form.set("renderMode", "COMPOSITE");
-          form.set("isPrimary", "false");
-          form.set("sortOrder", "0");
-          form.set("compositeRegionPx", JSON.stringify(roundedRegion));
-          const res = await fetch(`/api/wizard/drafts/${draftId}/mockup-sources`, {
-            method: "POST",
-            body: form,
-          });
-          if (!res.ok) throw new Error((await res.json()).error || "Lỗi lưu vị trí");
+          throw new Error("Không tìm thấy endpoint lưu vị trí mockup cho template");
         }
       } else if (onSaveTemplatePlacement) {
         // Draft-only mockups use the same draft pick endpoint as template

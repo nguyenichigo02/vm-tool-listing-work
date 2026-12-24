@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { enqueueBatchMockupsForDraft } from "@/lib/mockup/batch-enqueue";
 import { MockupGenerationError } from "@/lib/mockup/generation";
 import { getDraftAccessState } from "@/lib/wizard/state";
 
 export async function POST(request: Request) {
-  const session = await validateSession();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
 
   const body = await request.json();
   const { draftId, mode = "auto", requestId } = body;

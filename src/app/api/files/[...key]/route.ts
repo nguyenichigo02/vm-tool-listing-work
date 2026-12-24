@@ -4,10 +4,11 @@
  * In production, Nginx handles this via X-Accel-Redirect
  */
 
+import { readFile, stat } from "node:fs/promises";
 import { NextResponse } from "next/server";
+import { requireFeature } from "@/lib/auth/guards";
 import { validateSession } from "@/lib/auth/session";
 import { getStorage } from "@/lib/storage/local-disk";
-import { readFile, stat } from "node:fs/promises";
 
 export const runtime = "nodejs";
 
@@ -39,8 +40,14 @@ export async function GET(
   const isImage = ext in MIME_MAP;
   const isPrivatePrefix = PRIVATE_PREFIXES.some((prefix) => filePath.startsWith(prefix));
 
-  // Private files (e.g. mailbox attachments) and non-image files always require an authenticated session
-  if (isPrivatePrefix || !isImage) {
+  // Private files (e.g. mailbox attachments) require mailbox RBAC + tenant ownership
+  if (isPrivatePrefix) {
+    const { session, response } = await requireFeature("mailboxes");
+    if (response) return response;
+    if (key[1] !== session.tenantId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+  } else if (!isImage) {
     const session = await validateSession();
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

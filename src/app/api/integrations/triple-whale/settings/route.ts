@@ -9,7 +9,7 @@ const settingsSchema = z.object({
 });
 
 export async function PATCH(req: Request) {
-  const { session, response } = await requireFeature("stores");
+  const { session, response } = await requireFeature("integrations");
   if (response) return response;
 
   const parsed = settingsSchema.safeParse(await req.json());

@@ -10,15 +10,19 @@ const WORKSPACE_FEATURES = [
   { key: "wizard", label: "Wizard" },
   { key: "listings", label: "Listings" },
   { key: "auto_fulfill", label: "Auto Fulfill" },
+  { key: "fulfillment_hub", label: "Fulfillment Hub" },
   { key: "mockup_library", label: "Mockup Library" },
+  { key: "mailboxes", label: "Mailboxes" },
   { key: "ai_hub", label: "AI Hub" },
 ] as const;
 
 const ADMIN_FEATURES = [
   { key: "users", label: "Users" },
+  { key: "pricing", label: "Pricing" },
   { key: "integrations", label: "Integrations" },
   { key: "ai_settings", label: "AI Settings" },
   { key: "inkhub_config", label: "InkHub Config" },
+  { key: "fulfillment_config", label: "Fulfillment Config" },
 ] as const;
 
 const OPERATOR_DEFAULTS = [
@@ -26,7 +30,9 @@ const OPERATOR_DEFAULTS = [
   "wizard",
   "listings",
   "auto_fulfill",
+  "fulfillment_hub",
   "mockup_library",
+  "mailboxes",
   "ai_hub",
 ];
 
@@ -131,7 +137,7 @@ export default function AclClient({ initialAdminFeatures }: Props) {
               <span
                 className="text-caption"
                 style={{
-                  color: "rgba(255,255,255,0.4)",
+                  color: "var(--text-muted)",
                   fontWeight: 600,
                   textTransform: "uppercase",
                   letterSpacing: "0.08em",

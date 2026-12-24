@@ -7,7 +7,7 @@ import { fetchSummaryData, TWAuthError } from "@/lib/triple-whale/client";
 import { DEFAULT_TRIPLE_WHALE_TIMEZONE } from "@/lib/triple-whale/timezone";
 
 export async function GET() {
-  const { session, response } = await requireFeature("stores");
+  const { session, response } = await requireFeature("integrations");
   if (response) return response;
 
   const [credentials, shopifyStores, tenant] = await Promise.all([
@@ -65,7 +65,7 @@ const createSchema = z.object({
 });
 
 export async function POST(req: Request) {
-  const { session, response } = await requireFeature("stores");
+  const { session, response } = await requireFeature("integrations");
   if (response) return response;
 
   const parsed = createSchema.safeParse(await req.json());

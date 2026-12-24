@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { isTerminalMockupJobStatus } from "@/lib/mockup/job-sync";
 import {
@@ -11,14 +11,17 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = await validateSession();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { session, response } = await requireFeature("wizard");
+  if (response) return response;
 
   const { id } = await params;
 
   const job = await prisma.mockupJob.findUnique({
     where: { id },
     include: {
+      draft: {
+        select: { tenantId: true },
+      },
       draftDesign: {
         include: {
           design: true,
@@ -31,7 +34,9 @@ export async function GET(
     }
   });
 
-  if (!job) return NextResponse.json({ error: "Job not found" }, { status: 404 });
+  if (!job || job.draft.tenantId !== session.tenantId) {
+    return NextResponse.json({ error: "Job not found" }, { status: 404 });
+  }
 
   if (
     shouldFailStalledMockupJob({

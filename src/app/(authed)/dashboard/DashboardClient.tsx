@@ -9,6 +9,7 @@ const QUICK_STEPS = [
     title: "Kết nối Cửa hàng",
     desc: "Liên kết Shopify & Printify và đặt giá bán mặc định",
     href: "/stores",
+    feature: "stores",
     icon: Store,
   },
   {
@@ -16,6 +17,7 @@ const QUICK_STEPS = [
     title: "Tải lên Thiết kế",
     desc: "Upload file PNG/JPG vào thư viện Design theo store",
     href: "/designs",
+    feature: "designs",
     icon: Palette,
   },
   {
@@ -23,29 +25,57 @@ const QUICK_STEPS = [
     title: "Tạo Listing nhanh",
     desc: "Chọn mockup, tối ưu SEO & đẩy lên Shopify + Printify",
     href: "/wizard",
+    feature: "wizard",
     icon: Wand2,
   },
 ];
 
-export default function DashboardClient({ twTimezone }: { twTimezone: string }) {
+interface DashboardClientProps {
+  twTimezone: string;
+  canViewStoreAnalytics?: boolean;
+  allowedFeatures?: string[];
+}
+
+export default function DashboardClient({
+  twTimezone,
+  canViewStoreAnalytics = true,
+  allowedFeatures,
+}: DashboardClientProps) {
+  const visibleSteps = allowedFeatures
+    ? QUICK_STEPS.filter((step) => allowedFeatures.includes(step.feature))
+    : QUICK_STEPS;
+
   return (
     <div className="space-y-6">
-      <TripleWhaleDashboard timezone={twTimezone} />
+      {canViewStoreAnalytics ? (
+        <TripleWhaleDashboard timezone={twTimezone} />
+      ) : (
+        <section className="card">
+          <h2 style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--text-primary)" }}>
+            Chào mừng đến với VMG Tool Listing
+          </h2>
+          <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginTop: 4 }}>
+            Tài khoản của bạn hiện không có quyền xem thống kê doanh thu cửa hàng. Vui lòng chọn
+            các khu vực làm việc bên dưới hoặc trên thanh điều hướng.
+          </p>
+        </section>
+      )}
 
-      <section className="card">
-        <div className="flex items-center justify-between gap-2 mb-3.5">
-          <div>
-            <h2 style={{ fontSize: "1rem", fontWeight: 700, color: "var(--text-primary)" }}>
-              Quy trình bắt đầu nhanh
-            </h2>
-            <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: 2 }}>
-              3 bước cơ bản để tạo và đăng bán sản phẩm mới
-            </p>
+      {visibleSteps.length > 0 && (
+        <section className="card">
+          <div className="flex items-center justify-between gap-2 mb-3.5">
+            <div>
+              <h2 style={{ fontSize: "1rem", fontWeight: 700, color: "var(--text-primary)" }}>
+                Quy trình bắt đầu nhanh
+              </h2>
+              <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: 2 }}>
+                Các bước cơ bản để tạo và đăng bán sản phẩm mới
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {QUICK_STEPS.map((action) => {
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {visibleSteps.map((action) => {
             const Icon = action.icon;
             return (
               <Link
@@ -97,8 +127,9 @@ export default function DashboardClient({ twTimezone }: { twTimezone: string }) 
               </Link>
             );
           })}
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

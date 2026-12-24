@@ -15,7 +15,7 @@ export async function GET() {
   }
 
   const expired = await prisma.store.findMany({
-    where: { tenantId: session.tenantId, status: "TOKEN_EXPIRED" },
+    where: { tenantId: session.tenantId, status: "TOKEN_EXPIRED", deletedAt: null },
     select: { id: true, name: true, shopifyDomain: true },
   });
 

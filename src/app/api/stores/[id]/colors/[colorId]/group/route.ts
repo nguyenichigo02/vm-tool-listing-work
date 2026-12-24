@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { validateSession } from "@/lib/auth/session";
+import { requireFeature } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 
 const VALID_COLOR_GROUPS = new Set(["auto", "light", "dark"]);
@@ -8,10 +8,8 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string; colorId: string }> },
 ) {
-  const session = await validateSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const { session, response } = await requireFeature("stores");
+  if (response) return response;
 
   const { id: storeId, colorId } = await params;
   const body = await request.json();
