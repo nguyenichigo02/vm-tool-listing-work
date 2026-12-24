@@ -84,7 +84,7 @@ export async function getAggregateListingOrderStats(
   const filters = [Prisma.sql`l.tenant_id = ${tenantId}`, Prisma.sql`l.archived_at IS NULL`];
 
   if (storeId) filters.push(Prisma.sql`l.store_id = ${storeId}`);
-  if (status && status !== "all") filters.push(Prisma.sql`l.status = ${status}`);
+  if (status && status !== "all") filters.push(Prisma.sql`l.status::text = ${status}`);
 
   const rows = await prisma.$queryRaw<AggregateListingOrderRow[]>(Prisma.sql`
     SELECT

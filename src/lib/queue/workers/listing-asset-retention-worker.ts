@@ -54,7 +54,7 @@ export async function startListingAssetRetentionWorker(): Promise<Worker> {
       }
       return result;
     },
-    { connection: redisConnection, concurrency: 1 },
+    { connection: redisConnection, concurrency: 1, lockDuration: 180_000 },
   );
 
   worker.on("failed", (job, error) => {

@@ -41,14 +41,16 @@ export function startFulfillmentAutoSyncWorker(): Worker {
       }
       return null;
     },
-    { connection: redisConnection, concurrency: 1 },
+    { connection: redisConnection, concurrency: 1, lockDuration: 180_000 },
   );
 
   worker.on("failed", (_job, error) => {
     console.error("[FulfillmentAutoSync] Job failed:", error.message);
   });
 
-  void scheduleFulfillmentAutoSync();
+  void scheduleFulfillmentAutoSync().catch((error) => {
+    console.error("[FulfillmentAutoSync] Failed to schedule repeatable sync:", error);
+  });
   globalForFulfillmentAutoSyncWorker.fulfillmentAutoSyncWorker = worker;
   return worker;
 }

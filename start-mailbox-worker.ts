@@ -1,7 +1,8 @@
 import "./src/lib/env/standalone-worker-env";
 
-import Redis from "ioredis";
 import type { Worker } from "bullmq";
+import Redis from "ioredis";
+import { prisma } from "./src/lib/db";
 import {
   startGmailLabelOperationsWorker,
   startGmailThreadActionWorker,
@@ -111,6 +112,7 @@ async function shutdown() {
     mailboxReplyWorker?.close(),
     mailboxReplyConfirmationWorker?.close(),
   ]);
+  await prisma.$disconnect();
   process.exit(0);
 }
 

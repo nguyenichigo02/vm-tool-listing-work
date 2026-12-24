@@ -228,7 +228,12 @@ export function startGmailLabelOperationsWorker() {
     GMAIL_LABEL_OPERATIONS_QUEUE_NAME,
     (job: Job<GmailLabelOperationJobPayload>, token) =>
       withMailboxJobDeferral(job, token, () => processGmailLabelOperation(job.data.operationId)),
-    { connection: redisConnection, concurrency: GMAIL_LABEL_OPERATIONS_WORKER_CONCURRENCY },
+    {
+      connection: redisConnection,
+      concurrency: GMAIL_LABEL_OPERATIONS_WORKER_CONCURRENCY,
+      lockDuration: MAILBOX_SYNC_WORKER_LOCK_DURATION_MS,
+      maxStalledCount: 1,
+    },
   );
   return globalForMailboxWorkers.gmailLabelOperationsWorker;
 }

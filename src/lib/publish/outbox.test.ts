@@ -5,9 +5,12 @@ import { describe, it } from "node:test";
 const source = readFileSync(new URL("./outbox.ts", import.meta.url), "utf8");
 
 describe("publish outbox contract", () => {
-  it("claims pending rows atomically with SKIP LOCKED", () => {
+  it("claims pending rows atomically with SKIP LOCKED and UTC timestamp parameter", () => {
     assert.match(source, /FOR UPDATE SKIP LOCKED/);
     assert.match(source, /attempts = attempts \+ 1/);
+    assert.match(source, /locked_at = \$\{now\}/);
+    assert.match(source, /next_attempt_at <= \$\{now\}/);
+    assert.doesNotMatch(source, /next_attempt_at <= now\(\)/);
     assert.match(
       source,
       /RETURNING id, listing_id, wizard_draft_id, tenant_id, publish_attempt_id, attempts/,

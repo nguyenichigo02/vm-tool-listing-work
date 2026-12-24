@@ -21,6 +21,7 @@ describe("dashboard order analytics query", () => {
     });
 
     const query = queryRaw.mock.calls.at(-1)?.[0] as { sql?: string } | undefined;
+    expect(query?.sql).toContain("(o.created_at AT TIME ZONE 'UTC') AT TIME ZONE");
     expect(query?.sql).toContain("GROUP BY 1");
     expect(query?.sql).toContain("ORDER BY 1 ASC");
     expect(query?.sql).not.toContain("GROUP BY DATE_TRUNC");

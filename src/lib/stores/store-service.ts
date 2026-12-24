@@ -331,7 +331,7 @@ export async function deleteStore(storeId: string) {
   return prisma.$transaction(async (tx) => {
     await tx.wizardDraftMockupItem.deleteMany({
       where: {
-        draft: { storeId },
+        OR: [{ draft: { storeId } }, { mockup: { storeId } }],
       },
     });
 
@@ -627,6 +627,12 @@ export async function deleteTemplate(templateId: string) {
     if (!template) {
       throw new Error(`Template ${templateId} not found`);
     }
+
+    await tx.wizardDraftMockupLibraryPick.deleteMany({
+      where: {
+        templateMockupItem: { templateId },
+      },
+    });
 
     await tx.storeMockupTemplate.delete({ where: { id: templateId } });
 

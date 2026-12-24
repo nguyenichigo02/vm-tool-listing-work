@@ -60,6 +60,7 @@ export function startTripleWhaleSyncWorker(): Worker<TWSyncJobPayload> {
     {
       connection: redisConnection,
       concurrency: 1,
+      lockDuration: 180_000,
     },
   );
 
@@ -70,7 +71,9 @@ export function startTripleWhaleSyncWorker(): Worker<TWSyncJobPayload> {
     );
   });
 
-  void scheduleTripleWhaleSyncDispatcher();
+  void scheduleTripleWhaleSyncDispatcher().catch((error) => {
+    console.error("[TripleWhaleSync] Failed to schedule dispatcher:", error);
+  });
   globalForTWSyncWorker.tripleWhaleSyncWorker = worker;
   return worker;
 }

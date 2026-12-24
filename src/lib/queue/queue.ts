@@ -35,7 +35,7 @@ export const redisConnection = parseRedisUrl(REDIS_URL);
 // HMR-safe singleton queues — survives Turbopack module re-evaluation
 const globalForQueues = globalThis as unknown as {
   healthCheckQueue?: Queue;
-  mockupQueue?: Queue;
+  legacyMockupQueue?: Queue;
   tripleWhaleSyncQueue?: Queue;
   inkhubOrderSyncQueue?: Queue;
   fulfillmentAutoSyncQueue?: Queue;
@@ -81,8 +81,8 @@ export function getHealthCheckQueue(): Queue {
  * Phase 6.10: replaces in-process fire-and-forget
  */
 export function getMockupQueue(): Queue {
-  if (!globalForQueues.mockupQueue) {
-    globalForQueues.mockupQueue = new Queue("mockup-generation", {
+  if (!globalForQueues.legacyMockupQueue) {
+    globalForQueues.legacyMockupQueue = new Queue("mockup-generation", {
       connection: redisConnection,
       defaultJobOptions: {
         ...DEFAULT_JOB_OPTIONS,
@@ -90,11 +90,11 @@ export function getMockupQueue(): Queue {
         backoff: { type: "exponential", delay: 2000 },
       },
     });
-    globalForQueues.mockupQueue.on("error", (err) => {
+    globalForQueues.legacyMockupQueue.on("error", (err) => {
       console.error("[Queue/mockup] Redis error:", err.message);
     });
   }
-  return globalForQueues.mockupQueue;
+  return globalForQueues.legacyMockupQueue;
 }
 
 export const TW_SYNC_QUEUE_NAME = "triple-whale-sync";

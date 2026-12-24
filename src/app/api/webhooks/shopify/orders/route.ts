@@ -4,6 +4,7 @@
  * Per-store HMAC verification → dedupe → insert Order + LineItems
  */
 
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyAndLogWebhook } from "@/lib/webhooks/shopify";
@@ -45,58 +46,90 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, action: "updated" });
     }
 
-    // Map line items → find matching Listings
-    const lineItems = (payload.line_items || []).map((item: Record<string, unknown>) => {
+    // Match all Shopify product IDs in this order to Listings in one query
+    const rawLineItems: Array<Record<string, unknown>> = Array.isArray(payload.line_items)
+      ? payload.line_items
+      : [];
+    const productGids = Array.from(
+      new Set(
+        rawLineItems
+          .map((item) => (item.product_id != null ? `gid://shopify/Product/${String(item.product_id)}` : null))
+          .filter((gid): gid is string => Boolean(gid)),
+      ),
+    );
+
+    const listingByProductGid = new Map<string, string>();
+    if (productGids.length > 0) {
+      const matchedListings = await prisma.listing.findMany({
+        where: {
+          shopifyProductId: { in: productGids },
+          tenantId,
+        },
+        select: { id: true, shopifyProductId: true },
+      });
+      for (const listing of matchedListings) {
+        if (listing.shopifyProductId && !listingByProductGid.has(listing.shopifyProductId)) {
+          listingByProductGid.set(listing.shopifyProductId, listing.id);
+        }
+      }
+    }
+
+    const lineItems = rawLineItems.map((item) => {
+      const productGid =
+        item.product_id != null ? `gid://shopify/Product/${String(item.product_id)}` : null;
       return {
         title: String(item.title || ""),
         quantity: Number(item.quantity || 1),
         priceUsd: parseFloat(String(item.price || "0")),
-        // Try to match listing variant by Shopify product/variant ID
+        listingId: productGid ? (listingByProductGid.get(productGid) ?? null) : null,
         listingVariantId: null as string | null,
       };
     });
 
-    // Try to find listingId by matching Shopify product IDs
-    const productIds = (payload.line_items || [])
-      .map((item: Record<string, unknown>) => String(item.product_id))
-      .filter(Boolean);
+    const listingId = lineItems.find((item) => item.listingId)?.listingId ?? null;
+    const fulfillmentStatus = mapFulfillmentStatus(payload.fulfillment_status);
 
-    let listingId: string | null = null;
-    if (productIds.length > 0) {
-      // Look for listing with matching shopifyProductId
-      const listing = await prisma.listing.findFirst({
-        where: {
-          shopifyProductId: { in: productIds.map((id: string) => `gid://shopify/Product/${id}`) },
+    // Insert order + line items (handle concurrent orders/create + orders/updated race)
+    try {
+      await prisma.order.create({
+        data: {
           tenantId,
+          storeId,
+          listingId,
+          shopifyOrderId,
+          shopifyOrderNumber: String(payload.order_number || payload.name || ""),
+          customerEmail: payload.email || null,
+          totalUsd: parseFloat(String(payload.total_price || "0")),
+          currency: String(payload.currency || "USD"),
+          fulfillmentStatus,
+          lineItems: {
+            create: lineItems.map((item) => ({
+              title: item.title,
+              quantity: item.quantity,
+              priceUsd: item.priceUsd,
+              listingId: item.listingId,
+              listingVariantId: item.listingVariantId,
+            })),
+          },
         },
       });
-      listingId = listing?.id || null;
+
+      return NextResponse.json({ ok: true, action: "created" });
+    } catch (createError) {
+      if (
+        createError instanceof Prisma.PrismaClientKnownRequestError &&
+        createError.code === "P2002"
+      ) {
+        if (result.topic === "orders/updated") {
+          await prisma.order.update({
+            where: { shopifyOrderId },
+            data: { fulfillmentStatus },
+          });
+        }
+        return NextResponse.json({ ok: true, action: "updated" });
+      }
+      throw createError;
     }
-
-    // Insert order + line items
-    await prisma.order.create({
-      data: {
-        tenantId,
-        storeId,
-        listingId,
-        shopifyOrderId,
-        shopifyOrderNumber: String(payload.order_number || payload.name || ""),
-        customerEmail: payload.email || null,
-        totalUsd: parseFloat(String(payload.total_price || "0")),
-        currency: String(payload.currency || "USD"),
-        fulfillmentStatus: mapFulfillmentStatus(payload.fulfillment_status),
-        lineItems: {
-          create: lineItems.map((item: { title: string; quantity: number; priceUsd: number; listingVariantId: string | null }) => ({
-            title: item.title,
-            quantity: item.quantity,
-            priceUsd: item.priceUsd,
-            listingVariantId: item.listingVariantId,
-          })),
-        },
-      },
-    });
-
-    return NextResponse.json({ ok: true, action: "created" });
   } catch (error) {
     console.error("[Webhook Orders] Error:", error);
     return NextResponse.json(

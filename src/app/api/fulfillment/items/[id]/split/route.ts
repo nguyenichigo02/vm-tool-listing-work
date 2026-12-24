@@ -28,26 +28,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
   }
 
-  const existing = await prisma.ffmOrderItem.findFirst({
-    where: { id, tenantId: auth.session.tenantId },
-    include: { order: { include: { items: { select: { lineIndex: true } } } } },
-  });
-  if (!existing) {
-    return NextResponse.json({ error: "Không tìm thấy dòng sản phẩm." }, { status: 404 });
-  }
-  if (existing.quantity < 2) {
-    return NextResponse.json(
-      { error: "Chỉ có thể tách dòng có số lượng từ 2 trở lên." },
-      { status: 400 },
-    );
-  }
-  if (parsed.data.splitQuantity >= existing.quantity) {
-    return NextResponse.json(
-      { error: `Số lượng tách phải nhỏ hơn tổng hiện tại (${existing.quantity}).` },
-      { status: 400 },
-    );
-  }
-
   let targetFactoryId: string | null = null;
   let targetFactoryCode: string | null = null;
   if (parsed.data.targetFactoryCode?.trim()) {
@@ -65,19 +45,48 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
   }
 
-  const remainingQty = existing.quantity - parsed.data.splitQuantity;
-  const maxLineIdx = existing.order.items.reduce((m, it) => Math.max(m, it.lineIndex), 0);
+  const txResult = await prisma.$transaction(async (tx) => {
+    const existing = await tx.ffmOrderItem.findFirst({
+      where: { id, tenantId: auth.session.tenantId },
+      include: { order: { include: { items: { select: { lineIndex: true } } } } },
+    });
+    if (!existing) {
+      return { status: 404 as const, error: "Không tìm thấy dòng sản phẩm." };
+    }
+    if (existing.quantity < 2) {
+      return { status: 400 as const, error: "Chỉ có thể tách dòng có số lượng từ 2 trở lên." };
+    }
+    if (parsed.data.splitQuantity >= existing.quantity) {
+      return {
+        status: 400 as const,
+        error: `Số lượng tách phải nhỏ hơn tổng hiện tại (${existing.quantity}).`,
+      };
+    }
 
-  const [updatedOriginal, createdSplit] = await prisma.$transaction([
-    prisma.ffmOrderItem.update({
-      where: { id: existing.id },
+    const remainingQty = existing.quantity - parsed.data.splitQuantity;
+    const maxLineIdx = existing.order.items.reduce((m, it) => Math.max(m, it.lineIndex), 0);
+
+    const updated = await tx.ffmOrderItem.updateMany({
+      where: {
+        id: existing.id,
+        tenantId: auth.session.tenantId,
+        version: existing.version,
+      },
       data: {
         quantity: remainingQty,
         updatedBy: auth.session.userId,
         version: { increment: 1 },
       },
-    }),
-    prisma.ffmOrderItem.create({
+    });
+
+    if (updated.count === 0) {
+      return {
+        status: 409 as const,
+        error: "Dòng sản phẩm vừa được cập nhật bởi thao tác khác. Vui lòng tải lại.",
+      };
+    }
+
+    const createdSplit = await tx.ffmOrderItem.create({
       data: {
         tenantId: auth.session.tenantId,
         orderId: existing.orderId,
@@ -102,28 +111,41 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         splitFromItemId: existing.id,
         updatedBy: auth.session.userId,
       },
-    }),
-  ]);
+    });
+
+    return {
+      status: 200 as const,
+      existingId: existing.id,
+      orderCode: existing.order.orderCode,
+      originalQty: existing.quantity,
+      remainingQty,
+      newItemId: createdSplit.id,
+    };
+  });
+
+  if (txResult.status !== 200) {
+    return NextResponse.json({ error: txResult.error }, { status: txResult.status });
+  }
 
   await recordFulfillmentAudit({
     tenantId: auth.session.tenantId,
     actorUserId: auth.session.userId,
     action: "ffm.item.split",
     resourceType: "ffm_order_item",
-    resourceId: existing.id,
+    resourceId: txResult.existingId,
     metadata: {
-      orderCode: existing.order.orderCode,
-      originalQty: existing.quantity,
-      remainingQty,
+      orderCode: txResult.orderCode,
+      originalQty: txResult.originalQty,
+      remainingQty: txResult.remainingQty,
       splitQuantity: parsed.data.splitQuantity,
-      newItemId: createdSplit.id,
+      newItemId: txResult.newItemId,
     },
     request,
   });
 
   return NextResponse.json({
     ok: true,
-    originalItemId: updatedOriginal.id,
-    newItemId: createdSplit.id,
+    originalItemId: txResult.existingId,
+    newItemId: txResult.newItemId,
   });
 }

@@ -39,14 +39,16 @@ export function startInkhubOrderSyncWorker(): Worker<InkhubOrderSyncJob> {
       await job.updateProgress({ status: "complete", results });
       return { success: true, results };
     },
-    { connection: redisConnection, concurrency: 1 },
+    { connection: redisConnection, concurrency: 1, lockDuration: 180_000 },
   );
 
   worker.on("failed", (job, error) => {
     console.error(`[InkhubOrderSync] Job failed for store ${job?.data.storeId}:`, error.message);
   });
 
-  void scheduleInkhubOrderSyncDispatcher();
+  void scheduleInkhubOrderSyncDispatcher().catch((error) => {
+    console.error("[InkhubOrderSync] Failed to schedule dispatcher:", error);
+  });
   globalForInkhubOrderSyncWorker.inkhubOrderSyncWorker = worker;
   return worker;
 }

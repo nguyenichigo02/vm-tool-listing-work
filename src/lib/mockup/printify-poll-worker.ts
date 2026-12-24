@@ -32,6 +32,7 @@ export function startPrintifyMockupPollWorker(): Worker<PrintifyMockupPollPayloa
     {
       connection: redisConnection,
       concurrency,
+      lockDuration: 180_000,
     },
   );
 

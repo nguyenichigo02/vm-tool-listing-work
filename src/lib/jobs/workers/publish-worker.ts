@@ -571,6 +571,7 @@ export function startPublishWorker(): Worker<PublishJobPayload> {
     {
       connection: redisConnection,
       concurrency: Number(process.env.PUBLISH_WORKER_CONCURRENCY ?? 3),
+      lockDuration: Number(process.env.PUBLISH_WORKER_LOCK_DURATION_MS ?? 180_000),
       maxStartedAttempts: Number(process.env.PUBLISH_WORKER_MAX_STARTED_ATTEMPTS ?? 500),
     },
   );

@@ -92,18 +92,19 @@ export async function dispatchPendingPublishOutbox(
 }
 
 async function claimPendingPublishOutbox(limit: number): Promise<ClaimedPublishOutboxRow[]> {
+  const now = new Date();
   return prisma.$queryRaw<ClaimedPublishOutboxRow[]>(
     Prisma.sql`
       UPDATE "publish_outbox"
       SET status = 'DISPATCHING',
-          locked_at = now(),
+          locked_at = ${now},
           locked_by = ${publishOutboxLockedBy()},
           attempts = attempts + 1
       WHERE id IN (
         SELECT id
         FROM "publish_outbox"
         WHERE status = 'PENDING'
-          AND next_attempt_at <= now()
+          AND next_attempt_at <= ${now}
         ORDER BY next_attempt_at ASC
         FOR UPDATE SKIP LOCKED
         LIMIT ${limit}

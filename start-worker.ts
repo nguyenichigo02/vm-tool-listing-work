@@ -1,6 +1,7 @@
 import type { Worker } from "bullmq";
 import Redis from "ioredis";
 import "./src/lib/env/standalone-worker-env";
+import { prisma } from "./src/lib/db";
 import { startFulfillmentAutoSyncWorker } from "./src/lib/jobs/workers/fulfillment-sync-worker";
 import { startInkhubOrderSyncWorker } from "./src/lib/jobs/workers/inkhub-order-sync-worker";
 import {
@@ -206,6 +207,7 @@ async function shutdown() {
     publishOutboxDispatcher?.close(),
     listingAssetRetentionWorker?.close(),
   ]);
+  await prisma.$disconnect();
   process.exit(0);
 }
 

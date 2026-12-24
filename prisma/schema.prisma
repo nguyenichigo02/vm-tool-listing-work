@@ -2073,6 +2073,7 @@ model FfmOrderItem {
   factory FfmFactory? @relation(fields: [factoryId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, status])
+  @@index([tenantId, status, totalCost], map: "ffm_order_items_tenant_cost_idx")
   @@index([tenantId, factoryCode, status])
   @@index([orderId, lineIndex])
   @@map("ffm_order_items")

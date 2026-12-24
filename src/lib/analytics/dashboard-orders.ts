@@ -122,7 +122,7 @@ export async function getDashboardOrderAnalytics(
 
   const rows = await prisma.$queryRaw<DashboardOrderDbRow[]>(Prisma.sql`
     SELECT
-      DATE_TRUNC('day', o.created_at AT TIME ZONE ${input.timezone})::date AS "date",
+      DATE_TRUNC('day', (o.created_at AT TIME ZONE 'UTC') AT TIME ZONE ${input.timezone})::date AS "date",
       COUNT(DISTINCT o.id)::int AS "orderCount",
       SUM(
         CASE
