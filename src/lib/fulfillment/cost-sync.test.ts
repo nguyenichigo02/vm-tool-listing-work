@@ -14,6 +14,7 @@ import {
   isMerchizeInvoiceDuplicateOfInkhub,
   isMerchizeOrderCancelled,
   isMerchizeOrderFulfilled,
+  isMerchizeSpecialtyItem,
   isOpenSplitTargetItem,
   isSameRecipientForSplitOrder,
   isSplitOrderDateCompatible,
@@ -1107,6 +1108,65 @@ describe("same-address combined order reconciliation (e.g. #TM39575 merged into 
     );
     expect(totals).toEqual([10.96, 10.96, 10.96, 10.96, 10.96]);
     expect(totals.reduce((a, b) => a + b, 0)).toBeCloseTo(54.8, 2);
+  });
+
+  it("recognizes Ultimate Pilates Box as a Merchize bundle and resolves #MC7292* (RR-98728-75668) back to MC7292", () => {
+    expect(isMerchizeSpecialtyItem({ parsedTitle: "Ultimate Pilates Box" })).toBe(true);
+    expect(isMerchizeSpecialtyItem({ parsedTitle: "Mystery Box" })).toBe(true);
+
+    const ids = extractMerchizeOrderIdentifiers({
+      code: "#RR-98728-75668",
+      external_number: "#MC7292*",
+    });
+    expect(ids.merchizeCode).toBe("#RR-98728-75668");
+    expect(ids.matchCodes).toContain("MC7292");
+    expect(ids.matchCodes).toContain("RR-98728-75668");
+
+    const targets = selectMerchizeTargetItems({
+      orderCodeNorm: "MC7292",
+      merchizeCode: "RR-98728-75668",
+      allOrderItems: [
+        {
+          id: "mc-1",
+          parsedTitle: "Just Breathe Pilates T-shirt",
+          factoryCode: "MERCHIZE",
+          status: FfmItemStatus.TRACKING_UPDATED,
+          totalCost: 12.94,
+          costSource: "INKHUB",
+          factoryNote: null,
+        },
+        {
+          id: "mc-2",
+          parsedTitle: "Ultimate Pilates Box",
+          factoryCode: "MERCHIZE",
+          status: FfmItemStatus.FF_DONE,
+          totalCost: 53.52,
+          costSource: "MERCHIZE_API",
+          factoryNote: null,
+        },
+        {
+          id: "mc-3",
+          parsedTitle: "5 Truggle With Counting T-shirt",
+          factoryCode: "MERCHIZE",
+          status: FfmItemStatus.TRACKING_UPDATED,
+          totalCost: 12.93,
+          costSource: "INKHUB",
+          factoryNote: null,
+        },
+      ],
+      candidateItems: [
+        {
+          id: "mc-2",
+          parsedTitle: "Ultimate Pilates Box",
+          factoryCode: "MERCHIZE",
+          status: FfmItemStatus.FF_DONE,
+          totalCost: 53.52,
+          costSource: "MERCHIZE_API",
+          factoryNote: null,
+        },
+      ],
+    });
+    expect(targets.map((t) => t.id)).toEqual(["mc-2"]);
   });
 
   it("drops InkHub-duplicate Merchize invoice ($25.67) on #TM39182 while keeping real Merchize Suncatcher invoice ($11.13 RG-33763-42579)", () => {

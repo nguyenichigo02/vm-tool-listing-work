@@ -170,7 +170,8 @@ const MERCHIZE_SPECIALTY_RE =
   /\b(mug|ornament|suncatcher|sun\s*catcher|blind\s*box|tumbler|blanket|pillow|coaster|keychain|ceramic|acrylic|glass\s*can|tote\s*bag|flag|doormat|plaque|magnet)\b/i;
 const STANDARD_APPAREL_RE =
   /\b(hoodie|sweatshirt|t-?shirt|tee|long\s*sleeve|tank\s*top|crewneck|pullover|zip\s*hoodie|v-?neck|raglan)\b/i;
-const MERCHIZE_BUNDLE_RE = /\b(christmas\s*duo|cozy\s*christmas\s*box|duo\s*set|gift\s*box)\b/i;
+const MERCHIZE_BUNDLE_RE =
+  /\b(christmas\s*duo|cozy\s*christmas\s*box|pilates\s*box|mystery\s*box|duo\s*set|gift\s*box|bundle\s*box)\b/i;
 
 export function isMerchizeSpecialtyItem(item: { parsedTitle: string }): boolean {
   const title = item.parsedTitle || "";
@@ -3514,6 +3515,9 @@ export async function syncMerchizeCostsFromApi(params: {
         } else {
           pushPayload("", k);
           pushPayload("", `#${k}`);
+          // Also query trailing `*` split/extra Merchize orders (e.g. "#MC7292*" -> RR-98728-75668)
+          pushPayload("", `${k}*`);
+          pushPayload("", `#${k}*`);
           // Query replacement/reship/split variants (`r`, `re`, `re*`, `rs`, `-1`) for orders
           // with uncosted Merchize or Merchize-specialty items (e.g. TM38481r, #TM38421re*, TLL3109r)
           if (hasUncostedMerchizeOrSpecialty) {
@@ -3773,6 +3777,26 @@ export async function syncMerchizeCostsFromApi(params: {
         }
       }
 
+      // Accumulate across ALL active Merchize invoices targeting the same FFM item
+      // (e.g. `#MC7292` "Ultimate Pilates Box" split into 2 Merchize orders: main box + `#MC7292*`
+      // `RR-98728-75668`) so costs are SUMMED and all `Order ID:` tags + tracking are preserved
+      // instead of the second invoice overwriting the first.
+      const accByItemId = new Map<
+        string,
+        {
+          item: (typeof candidates)[number]["order"]["items"][number];
+          totalCents: number;
+          baseCents: number;
+          shipCents: number;
+          hasCost: boolean;
+          hasBase: boolean;
+          hasShip: boolean;
+          tracking: string;
+          isDone: boolean;
+          orderIdTags: string[];
+        }
+      >();
+
       for (const { mo, merchizeCode, matchedItems } of resolvedActiveInvoices) {
         const targetOrder = matchedItems[0].order;
         const targetItems = selectMerchizeTargetItems({
@@ -3808,97 +3832,137 @@ export async function syncMerchizeCostsFromApi(params: {
           const perBase = costs.base !== null ? (perBases[idx] ?? null) : null;
           const perShip = costs.shipping !== null ? (perShips[idx] ?? null) : null;
 
-          const shouldSetFactory = Boolean(merchizeFactory && !item.factoryCode);
-          const shouldSetTracking = Boolean(tracking && !item.trackingNumber);
-          const nextStatus =
-            tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
-              ? FfmItemStatus.TRACKING_UPDATED
-              : isDone &&
-                  (item.status === FfmItemStatus.NEW ||
-                    item.status === FfmItemStatus.ROUTED ||
-                    item.status === FfmItemStatus.PENDING)
-                ? FfmItemStatus.FF_DONE
-                : shouldSetFactory && item.status === FfmItemStatus.NEW
-                  ? FfmItemStatus.ROUTED
-                  : item.status;
-          const shouldSetStatus = nextStatus !== item.status;
-          const existingTotalNum = item.totalCost !== null ? Number(item.totalCost) : null;
-          const shouldSetCost = Boolean(
-            perTotal !== null &&
-              item.costSource !== "MANUAL" &&
-              (item.costSource !== "MERCHIZE_API" ||
-                existingTotalNum === null ||
-                Math.abs(existingTotalNum - perTotal) >= 0.01),
-          );
-
-          const existingNote = item.factoryNote ?? "";
-          const cleanedBaseNote = stripCancelledMerchizeTags(
-            stripMissingItemSyncNote(existingNote) ?? "",
-          );
-          // Only stamp Order ID tag if this Merchize invoice actually carries cost or tracking
-          const shouldAddOrderIdTag = Boolean(
-            orderIdTag && (hasCost || tracking) && !cleanedBaseNote.includes(orderIdTag),
-          );
-          const nextNote = shouldAddOrderIdTag
-            ? cleanedBaseNote
-              ? `${orderIdTag} | ${cleanedBaseNote}`
-              : orderIdTag
-            : cleanedBaseNote || null;
-          const shouldSetNote = (nextNote ?? null) !== (item.factoryNote ?? null);
-          const shouldClearIssue =
-            item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC ||
-            (shouldSetCost && item.issueTag === FfmIssueTag.MISSING_COST);
-
-          if (
-            !shouldSetFactory &&
-            !shouldSetStatus &&
-            !shouldSetTracking &&
-            !shouldSetCost &&
-            !shouldSetNote &&
-            !shouldClearIssue
-          ) {
-            continue;
+          const acc = accByItemId.get(item.id) ?? {
+            item,
+            totalCents: 0,
+            baseCents: 0,
+            shipCents: 0,
+            hasCost: false,
+            hasBase: false,
+            hasShip: false,
+            tracking: "",
+            isDone: false,
+            orderIdTags: [] as string[],
+          };
+          if (perTotal !== null) {
+            acc.totalCents += Math.round(perTotal * 100);
+            acc.hasCost = true;
           }
-
-          await prisma.ffmOrderItem.update({
-            where: { id: item.id },
-            data: {
-              ...(shouldSetFactory && merchizeFactory
-                ? { factoryId: merchizeFactory.id, factoryCode: merchizeFactory.code }
-                : {}),
-              ...(shouldSetStatus ? { status: nextStatus } : {}),
-              ...(shouldSetTracking ? { trackingNumber: tracking } : {}),
-              ...(shouldSetCost && perTotal !== null
-                ? {
-                    baseCost: perBase,
-                    shippingCost: perShip,
-                    totalCost: perTotal,
-                    costSource: "MERCHIZE_API",
-                    costUpdatedAt: new Date(),
-                  }
-                : {}),
-              ...(shouldSetNote ? { factoryNote: nextNote } : {}),
-              ...(shouldClearIssue ? { issueTag: null } : {}),
-              updatedBy: params.userId,
-              version: { increment: 1 },
-            },
-          });
-          itemsUpdated += 1;
-          if (shouldSetCost) costsUpdated += 1;
-          // Keep in-memory state fresh so subsequent Merchize invoices on the same parent order
-          // (e.g. #TM38421 having RK-68893-77575 + RD-55686-33832) see updated cost & Order ID.
-          if (shouldSetFactory && merchizeFactory) {
-            item.factoryId = merchizeFactory.id;
-            item.factoryCode = merchizeFactory.code;
+          if (perBase !== null) {
+            acc.baseCents += Math.round(perBase * 100);
+            acc.hasBase = true;
           }
-          if (shouldSetStatus) item.status = nextStatus;
-          if (shouldSetTracking) item.trackingNumber = tracking;
-          if (shouldSetCost && perTotal !== null) {
-            item.totalCost = perTotal as unknown as typeof item.totalCost;
-            item.costSource = "MERCHIZE_API";
+          if (perShip !== null) {
+            acc.shipCents += Math.round(perShip * 100);
+            acc.hasShip = true;
           }
-          if (shouldSetNote) item.factoryNote = nextNote;
+          if (tracking && !acc.tracking) {
+            acc.tracking = tracking;
+          }
+          if (isDone) {
+            acc.isDone = true;
+          }
+          if (orderIdTag && (hasCost || tracking) && !acc.orderIdTags.includes(orderIdTag)) {
+            acc.orderIdTags.push(orderIdTag);
+          }
+          accByItemId.set(item.id, acc);
         }
+      }
+
+      for (const acc of accByItemId.values()) {
+        const { item } = acc;
+        const perTotal = acc.hasCost ? Math.round(acc.totalCents) / 100 : null;
+        const perBase = acc.hasBase ? Math.round(acc.baseCents) / 100 : null;
+        const perShip = acc.hasShip ? Math.round(acc.shipCents) / 100 : null;
+        const tracking = acc.tracking;
+        const isDone = acc.isDone;
+
+        const shouldSetFactory = Boolean(merchizeFactory && !item.factoryCode);
+        const shouldSetTracking = Boolean(tracking && !item.trackingNumber);
+        const nextStatus =
+          tracking && item.status !== FfmItemStatus.TRACKING_UPDATED
+            ? FfmItemStatus.TRACKING_UPDATED
+            : isDone &&
+                (item.status === FfmItemStatus.NEW ||
+                  item.status === FfmItemStatus.ROUTED ||
+                  item.status === FfmItemStatus.PENDING)
+              ? FfmItemStatus.FF_DONE
+              : shouldSetFactory && item.status === FfmItemStatus.NEW
+                ? FfmItemStatus.ROUTED
+                : item.status;
+        const shouldSetStatus = nextStatus !== item.status;
+        const existingTotalNum = item.totalCost !== null ? Number(item.totalCost) : null;
+        const shouldSetCost = Boolean(
+          perTotal !== null &&
+            perTotal > 0 &&
+            item.costSource !== "MANUAL" &&
+            (item.costSource !== "MERCHIZE_API" ||
+              existingTotalNum === null ||
+              Math.abs(existingTotalNum - perTotal) >= 0.01),
+        );
+
+        const existingNote = item.factoryNote ?? "";
+        let nextNoteText = stripCancelledMerchizeTags(
+          stripMissingItemSyncNote(existingNote) ?? "",
+        );
+        for (const tag of acc.orderIdTags) {
+          if (!nextNoteText.includes(tag)) {
+            nextNoteText = nextNoteText ? `${tag} | ${nextNoteText}` : tag;
+          }
+        }
+        const nextNote = nextNoteText || null;
+        const shouldSetNote = nextNote !== (item.factoryNote ?? null);
+        const shouldClearIssue =
+          item.issueTag === FfmIssueTag.MISSING_ITEM_SYNC ||
+          (shouldSetCost && item.issueTag === FfmIssueTag.MISSING_COST);
+
+        if (
+          !shouldSetFactory &&
+          !shouldSetStatus &&
+          !shouldSetTracking &&
+          !shouldSetCost &&
+          !shouldSetNote &&
+          !shouldClearIssue
+        ) {
+          continue;
+        }
+
+        await prisma.ffmOrderItem.update({
+          where: { id: item.id },
+          data: {
+            ...(shouldSetFactory && merchizeFactory
+              ? { factoryId: merchizeFactory.id, factoryCode: merchizeFactory.code }
+              : {}),
+            ...(shouldSetStatus ? { status: nextStatus } : {}),
+            ...(shouldSetTracking ? { trackingNumber: tracking } : {}),
+            ...(shouldSetCost && perTotal !== null
+              ? {
+                  baseCost: perBase,
+                  shippingCost: perShip,
+                  totalCost: perTotal,
+                  costSource: "MERCHIZE_API",
+                  costUpdatedAt: new Date(),
+                }
+              : {}),
+            ...(shouldSetNote ? { factoryNote: nextNote } : {}),
+            ...(shouldClearIssue ? { issueTag: null } : {}),
+            updatedBy: params.userId,
+            version: { increment: 1 },
+          },
+        });
+        itemsUpdated += 1;
+        if (shouldSetCost) costsUpdated += 1;
+        if (shouldSetFactory && merchizeFactory) {
+          item.factoryId = merchizeFactory.id;
+          item.factoryCode = merchizeFactory.code;
+        }
+        if (shouldSetStatus) item.status = nextStatus;
+        if (shouldSetTracking) item.trackingNumber = tracking;
+        if (shouldSetCost && perTotal !== null) {
+          item.totalCost = perTotal as unknown as typeof item.totalCost;
+          item.costSource = "MERCHIZE_API";
+        }
+        if (shouldSetNote) item.factoryNote = nextNote;
       }
 
       // Handle cancelled Merchize orders that have NO active replacement order yet:
